@@ -36,6 +36,7 @@ import numpy as np  # noqa: E402
 from scripts.benchmark_dno_fusion import G1_FP32_TRIALS, TUNED_TRIALS, build_variant  # noqa: E402
 from scripts.benchmark_classical import classical_hat  # noqa: E402
 from scripts.benchmark_cufft_library import graph_fft  # noqa: E402
+from scripts.classical_persistent import persistent_rollout  # noqa: E402
 from scripts.benchmark_surrogate_rhs import physical_from_spectral, rhs_nonlinear_if_spectral, rollout_if_trial, shared_m1_hat  # noqa: E402
 from solver.evals.eval_suite import FAMILY_CONFIGS  # noqa: E402
 from solver.evals.model_rollout import Predictor, build_predict_gxi_batched, load_run, rollout_surrogate  # noqa: E402
@@ -167,7 +168,8 @@ if __name__ == "__main__":
     parser.add_argument("--profile", action="store_true", help="Save compiled HLO and trace the measured execution; profiling timings are not clean latency measurements.")
     parser.add_argument("--ept", type=int, choices=(4, 8, 16), default=8)
     parser.add_argument("--pad-factor", type=int, default=8, help="Padding for classical DNO and shared-M1 baseline; model-local baselines are unchanged.")
-    parser.add_argument("--classical-backend", choices=("cufft", "interleaved_cufftdx"), default="cufft")
+    parser.add_argument("--classical-backend", choices=("cufft", "interleaved_cufftdx", "persistent"), default="cufft",
+                        help="persistent: whole classical rollout in one cooperative FP64 kernel (batch one, pad 1).")
     parser.add_argument("--candidate-run", type=Path, help="Include another checkpoint as the compact model.")
     parser.add_argument("--checkpoint", choices=("best", "best_weight_ema", "latest", "final", "weight_ema", "weight_ema_secondary"), default="best")
     parser.add_argument("--checkpoint-dir", type=Path, help="Preserved candidate checkpoint directory; best_weight_ema reads its primary EMA.")
@@ -285,7 +287,7 @@ if __name__ == "__main__":
                 pad_factor=args.pad_factor, filter_fraction=cfg.filter_fraction,
             )
             if method.startswith("M"):
-                if args.classical_backend == "interleaved_cufftdx":
+                if args.classical_backend in ("interleaved_cufftdx", "persistent"):
                     spectral_predict = partial(
                         classical_hat, k=params.k[:params.nx // 2 + 1],
                         g0=params.g0[..., :params.nx // 2 + 1], nx=params.nx,
@@ -305,6 +307,10 @@ if __name__ == "__main__":
                             if "carry" in options or "local" in options else partial(ti.rollout, params=params, save_gxi=True,
                                    substeps_per_interval=cfg.substeps, method="gl2_if",
                                    implicit_iterations=4, zero_mean_xi=True))
+                if args.classical_backend == "persistent":
+                    assert spectral_predict is not None
+                    function = partial(persistent_rollout, params=params, substeps=cfg.substeps,
+                                       predict_hat=spectral_predict)
             else:
                 predict = (cast(Predictor, build_variant(
                     loaded["compact" if method in FUSION_VARIANTS else method], jnp.log(depth), initial.eta.shape[-1],

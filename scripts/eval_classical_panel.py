@@ -3,11 +3,14 @@
 Same rollout as scripts/eval_cs_orders.py, but initial states, depths and the M6 truth come from a saved
 reference archive (REFERENCE/<family>_trajs.npz) instead of recomputing M6. One JSON per family; orders
 already present in it are skipped. The median is over cases that stay finite with positive depth.
+--persistent evaluates the timed configuration instead: the pad-1 persistent kernel
+(scripts/classical_persistent.py), one case at a time.
 
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/eval_classical_panel.py --families stokes tanaka \
         --output outputs/hero37_classical_panel_20261027
 """
 import argparse
+from functools import partial
 import json
 import os
 import sys
@@ -22,6 +25,8 @@ import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 
+from scripts.benchmark_classical import classical_hat  # noqa: E402
+from scripts.classical_persistent import persistent_rollout  # noqa: E402
 from solver.evals.eval_suite import FAMILY_CONFIGS  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
 
@@ -32,6 +37,7 @@ parser.add_argument("--families", nargs="+", required=True)
 parser.add_argument("--orders", type=int, nargs="+", default=[1, 2, 3, 4, 5])
 parser.add_argument("--frames", type=int, default=251)
 parser.add_argument("--output", type=Path, required=True)
+parser.add_argument("--persistent", action="store_true", help="Pad-1 persistent kernel, batch one per case.")
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
 for family in args.families:
@@ -46,13 +52,25 @@ for family in args.families:
     for order in args.orders:
         if str(order) in record["orders"]:
             continue
-        params = ti.make_solver_params(1024, 2 * np.pi, jnp.asarray(depths)[:, None], dno_order=order,
-                                       pad_factor=8, filter_fraction=cfg.filter_fraction)
-        runner = jax.jit(lambda state, saved_times, p=params: ti.rollout(
-            state, saved_times, p, save_gxi=False, substeps_per_interval=cfg.substeps, method="gl2_if",
-            implicit_iterations=4, zero_mean_xi=True)["eta"][-1])
         started = time.perf_counter()
-        eta = np.asarray(jax.block_until_ready(runner(initial, times)))
+        if args.persistent:
+            eta = []
+            for case in range(depths.shape[0]):
+                params = ti.make_solver_params(1024, 2 * np.pi, jnp.asarray(depths[case:case + 1])[:, None],
+                                               dno_order=order, pad_factor=1, filter_fraction=cfg.filter_fraction)
+                predict = partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024, order=order,
+                                  pad_factor=1, backend="interleaved_cufftdx", precision="fp64")
+                state = ti.State(initial.eta[case:case + 1], initial.xi[case:case + 1])
+                eta.append(np.asarray(jax.jit(partial(persistent_rollout, params=params, substeps=cfg.substeps,
+                                                      predict_hat=predict))(state, times)["eta"][-1, 0]))
+            eta = np.stack(eta)
+        else:
+            params = ti.make_solver_params(1024, 2 * np.pi, jnp.asarray(depths)[:, None], dno_order=order,
+                                           pad_factor=8, filter_fraction=cfg.filter_fraction)
+            runner = jax.jit(lambda state, saved_times, p=params: ti.rollout(
+                state, saved_times, p, save_gxi=False, substeps_per_interval=cfg.substeps, method="gl2_if",
+                implicit_iterations=4, zero_mean_xi=True)["eta"][-1])
+            eta = np.asarray(jax.block_until_ready(runner(initial, times)))
         finite = np.isfinite(eta).all(axis=-1) & ((eta + depths[:, None]).min(axis=-1) > 0)
         with np.errstate(invalid="ignore", over="ignore"):
             errors = np.linalg.norm(eta - truth, axis=-1) / np.linalg.norm(truth, axis=-1)

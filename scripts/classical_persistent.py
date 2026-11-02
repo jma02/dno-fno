@@ -1,0 +1,170 @@
+"""Persistent FP64 classical rollout (scripts/classical_persistent.cu): one cooperative launch per trajectory.
+
+Same equations, FP64 precision, pad-1 interleaved M1-M6 recurrence, 2N Bernoulli grid, four GL2 iterations,
+local integrating factors and spectral carry as the timed classical path
+(rollout_if_trial(..., carry_spectral=True, local_if=True, predict_hat=classical_hat(..., backend="interleaved_cufftdx",
+pad_factor=1))). Batch one only. Saved-frame Gxi is evaluated afterwards exactly as rollout_if_trial does.
+
+    uv run --no-sync python scripts/classical_persistent.py --build
+    CUDA_VISIBLE_DEVICES=1 uv run --no-sync python scripts/classical_persistent.py --check --families stokes tanaka
+"""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable
+import ctypes
+from functools import cache, partial
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import jax  # noqa: E402
+import jax.numpy as jnp  # noqa: E402
+import numpy as np  # noqa: E402
+
+from solver.solvers import time_integrator as ti  # noqa: E402
+
+SOURCE = ROOT / "scripts/classical_persistent.cu"
+LIBRARY = ROOT / "outputs/classical_persistent_20261102/classical_persistent.so"
+MAXORDER, MAXPROD = 6, 8
+SCHED_STRIDE = 3 + 2 * MAXPROD
+WORKSPACE_BYTES = 256 + 16 * (2 * 2 * 4096 + 2 * 2048 + 2 * 513)
+
+
+def build(sm: int = 89) -> None:
+    LIBRARY.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([shutil.which("nvcc") or "/usr/local/cuda-12.9/bin/nvcc", "-std=c++17", "-O3",
+                    f"-arch=sm_{sm}", "--shared", "-Xcompiler", "-fPIC", f"-I{jax.ffi.include_dir()}",
+                    str(SOURCE), "-o", str(LIBRARY)], check=True)
+
+
+@cache
+def register() -> None:
+    library = ctypes.CDLL(str(LIBRARY))
+    jax.ffi.register_ffi_target("classical_persistent_rollout",
+                                jax.ffi.pycapsule(library.classical_persistent_rollout), platform="CUDA")
+
+
+def schedule(k: jax.Array, g0: jax.Array, order: int) -> tuple[np.ndarray, jax.Array]:
+    """The interleaved recurrence's products and symbols, with physical slots E, X, Q0..Q_{M-1}, P2..P_M."""
+    def q(j: int) -> int:
+        return 2 + j
+
+    def power(j: int) -> int:
+        return 0 if j == 1 else order + j
+
+    table = np.zeros(1 + MAXORDER * SCHED_STRIDE, dtype=np.int32)
+    table[0] = order
+    all_symbols = []
+    for m in range(1, order + 1):
+        products = [(power(m), 1)]
+        if m % 2 == 0:
+            r = m // 2
+            symbols = [g0 * k ** (2 * (r - 1)) * (1j * k)]
+            for s in range(r):
+                products.extend(((power(2 * (r - s)), q(2 * s)), (power(2 * (r - s) - 1), q(2 * s + 1))))
+                symbols.extend((k ** (2 * (r - s)), g0 * k ** (2 * (r - s - 1))))
+        else:
+            r = (m + 1) // 2
+            symbols = [k ** (2 * (r - 1)) * (1j * k)]
+            for s in range(r - 1):
+                products.extend(((power(2 * (r - s) - 1), q(2 * s)), (power(2 * (r - s - 1)), q(2 * s + 1))))
+                symbols.extend((g0 * k ** (2 * (r - s - 1)), k ** (2 * (r - s - 1))))
+            products.append((power(1), q(2 * (r - 1))))
+            symbols.append(g0)
+        if m < order:
+            products.append((0, power(m)))
+        row = 1 + (m - 1) * SCHED_STRIDE
+        table[row:row + 3] = (len(products), len(symbols), len(all_symbols))
+        table[row + 3:row + 3 + 2 * len(products)] = np.asarray(products, dtype=np.int32).ravel()
+        all_symbols.extend(jnp.broadcast_to(symbol, k.shape).astype(jnp.complex128) for symbol in symbols)
+    return table, jnp.stack(all_symbols)
+
+
+def persistent_rollout(initial: ti.State, times: jax.Array, *, params: ti.SolverParams, substeps: int,
+                       predict_hat: Callable[[jax.Array, jax.Array], jax.Array]) -> dict[str, jax.Array]:
+    """Batch-one rollout; predict_hat evaluates the saved-frame Gxi like rollout_if_trial."""
+    if params.nx != 1024 or params.pad_factor != 1 or params.nonlinear_ramp_time is not None or initial.eta.shape[0] != 1:
+        raise ValueError("persistent rollout supports batch one [1, 1024], pad 1 and no nonlinear ramp")
+    register()
+    nx = params.nx
+    initial = ti.project_zero_mean_xi(initial)
+    full = ti.myfft(jnp.stack(initial)[:, 0], nx)
+    reflected = jnp.concatenate((full[..., :1], full[..., :0:-1]), axis=-1)
+    raw = full[..., :nx // 2 + 1]
+    sym = (0.5 * (full + jnp.conj(reflected)))[..., :nx // 2 + 1]
+    k = params.k[:nx // 2 + 1]
+    g0 = jnp.reshape(params.g0, (-1, nx))[0, :nx // 2 + 1]
+    root3 = jnp.sqrt(jnp.asarray(3.0, dtype=jnp.float64))
+    c = jnp.array([0.5 - root3 / 6, 0.5 + root3 / 6])
+    weights = jnp.array([0.25, 0.25 - root3 / 6, 0.25 + root3 / 6, 0.25])
+    dt = (times[1:] - times[:-1]) / substeps
+    tau = dt[:, None] * jnp.concatenate((c, jnp.ones(1)))
+    omega = jnp.sqrt(params.gravity * g0)
+    cosine = jnp.cos(omega * tau[..., None])
+    sine = jnp.where(omega > 0, jnp.sin(omega * tau[..., None]) / omega, 0.0)
+    mask = (jnp.abs(k) <= params.filter_fraction * jnp.max(jnp.abs(params.k))).astype(jnp.float64)
+    table, symbols = schedule(k, g0, params.dno_order)
+    frames, _ = jax.ffi.ffi_call("classical_persistent_rollout", (
+        jax.ShapeDtypeStruct((dt.shape[0], 2, nx // 2 + 1), jnp.complex128),
+        jax.ShapeDtypeStruct((WORKSPACE_BYTES,), jnp.uint8),
+    ))(raw, sym, cosine, sine, dt, g0, k, mask, symbols, jnp.asarray(table), weights, substeps=np.int64(substeps))
+    fields = jnp.fft.irfft(frames, n=nx)[:, :, None]
+    eta = jnp.concatenate((initial.eta[None], fields[:, 0]))
+    xi = jnp.concatenate((initial.xi[None], fields[:, 1]))
+    spectra = jnp.fft.rfft(jnp.stack((eta, xi), axis=-2), axis=-1).at[..., nx // 2].set(0)
+    gxi = jnp.fft.irfft(predict_hat(spectra[..., 0, :], spectra[..., 1, :]), n=nx)
+    if params.filter_fraction < 1.0:
+        gxi = ti.apply_lowpass(gxi, params.k, params.filter_fraction)
+    return {"times": times, "eta": eta, "xi": xi, "gxi": gxi}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", action="store_true")
+    parser.add_argument("--check", action="store_true", help="Compare with rollout_if_trial on saved first cases.")
+    parser.add_argument("--families", nargs="+", default=["stokes"])
+    parser.add_argument("--orders", nargs="+", type=int, default=[1, 2, 3, 4, 5, 6])
+    parser.add_argument("--steps", type=int, default=0, help="0 uses the full saved trajectory.")
+    args = parser.parse_args()
+    if args.build:
+        build()
+    if args.check:
+        from scripts.benchmark_classical import classical_hat
+        from scripts.benchmark_surrogate_rhs import rollout_if_trial
+        from solver.evals.eval_suite import FAMILY_CONFIGS
+
+        jax.config.update("jax_enable_x64", True)
+        for family in args.families:
+            cfg = FAMILY_CONFIGS[family]
+            source = next((ROOT / "outputs/c27_tanaka_hard128_full_equal_local_20260918").glob(
+                f"eval_best_current_test_stratified_n32*/{family}_trajs.npz"))
+            with np.load(source) as saved:
+                frames = args.steps // cfg.substeps + 1 if args.steps else len(saved["times"])
+                times = jnp.asarray(saved["times"][:frames])
+                initial = ti.State(jnp.asarray(saved["truth_eta"][0, :1]), jnp.asarray(saved["truth_xi"][0, :1]))
+                depth = jnp.asarray(saved["depths"][:1])
+            for order in args.orders:
+                params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=order, pad_factor=1,
+                                               filter_fraction=cfg.filter_fraction)
+                predict = partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024, order=order,
+                                  pad_factor=1, backend="interleaved_cufftdx", precision="fp64", ept=8)
+                reference = jax.jit(partial(rollout_if_trial, params=params, substeps=cfg.substeps,
+                                            carry_spectral=True, local_if=True, predict_hat=predict,
+                                            unroll_stages=True, bernoulli_fft="cufftdx_both",
+                                            materialize_spectra=True))(initial, times)
+                candidate = jax.jit(partial(persistent_rollout, params=params, substeps=cfg.substeps,
+                                            predict_hat=predict))(initial, times)
+                differences = {}
+                for key in ("eta", "xi", "gxi"):
+                    a, b = np.asarray(candidate[key]), np.asarray(reference[key])
+                    differences[key] = float((np.linalg.norm(a - b, axis=-1)
+                                              / np.linalg.norm(b, axis=-1).clip(1e-300)).max())
+                print(f"{family} M{order} frames {frames}: max relative eta/xi/gxi "
+                      f"{differences['eta']:.3e}/{differences['xi']:.3e}/{differences['gxi']:.3e}", flush=True)
