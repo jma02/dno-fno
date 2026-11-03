@@ -4,7 +4,8 @@ Same rollout as scripts/eval_cs_orders.py, but initial states, depths and the M6
 reference archive (REFERENCE/<family>_trajs.npz) instead of recomputing M6. One JSON per family; orders
 already present in it are skipped. The median is over cases that stay finite with positive depth.
 --persistent evaluates the timed configuration instead: the pad-1 persistent kernel
-(scripts/classical_persistent.py), one case at a time.
+(scripts/classical_persistent.py), one case at a time. --hero-nnet adds the epoch-37 hero on that kernel as "hero".
+Substeps follow the archive's frame spacing (internal step 0.01), so longer-horizon archives work unchanged.
 
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/eval_classical_panel.py --families stokes tanaka \
         --output outputs/hero37_classical_panel_20261027
@@ -26,7 +27,9 @@ import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 
 from scripts.benchmark_classical import classical_hat  # noqa: E402
-from scripts.classical_persistent import persistent_rollout  # noqa: E402
+from scripts.benchmark_dno_fusion import build_variant  # noqa: E402
+from scripts.classical_persistent import HERO, hero_network, persistent_rollout  # noqa: E402
+from solver.evals.model_rollout import load_run  # noqa: E402
 from solver.evals.eval_suite import FAMILY_CONFIGS  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
 
@@ -38,7 +41,10 @@ parser.add_argument("--orders", type=int, nargs="+", default=[1, 2, 3, 4, 5])
 parser.add_argument("--frames", type=int, default=251)
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--persistent", action="store_true", help="Pad-1 persistent kernel, batch one per case.")
+parser.add_argument("--hero-nnet", type=int, default=0, help="Also evaluate the epoch-37 hero with this many network CTAs.")
 args = parser.parse_args()
+hero_run = ROOT / "outputs/c27_nested_b16_ema_low_lr_ep60_20261014"
+hero = load_run(hero_run, checkpoint="best_weight_ema", checkpoint_dir=hero_run / "rollout_best_epoch37_ckpt") if args.hero_nnet else None
 args.output.mkdir(parents=True, exist_ok=True)
 for family in args.families:
     cfg = FAMILY_CONFIGS[family]
@@ -47,28 +53,34 @@ for family in args.families:
         depths = np.asarray(saved["depths"])
         truth = np.asarray(saved["truth_eta"][args.frames - 1])
         initial = ti.State(eta=jnp.asarray(saved["truth_eta"][0]), xi=jnp.asarray(saved["truth_xi"][0]))
+    substeps = round(float(times[1] - times[0]) / 0.01)
     out = args.output / f"{family}.json"
     record = json.loads(out.read_text()) if out.exists() else {"family": family, "frames": args.frames, "orders": {}}
-    for order in args.orders:
+    for order in [*args.orders, *(["hero"] if hero else [])]:
         if str(order) in record["orders"]:
             continue
         started = time.perf_counter()
-        if args.persistent:
+        if args.persistent or order == "hero":
             eta = []
             for case in range(depths.shape[0]):
-                params = ti.make_solver_params(1024, 2 * np.pi, jnp.asarray(depths[case:case + 1])[:, None],
-                                               dno_order=order, pad_factor=1, filter_fraction=cfg.filter_fraction)
-                predict = partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024, order=order,
-                                  pad_factor=1, backend="interleaved_cufftdx", precision="fp64")
+                depth = jnp.asarray(depths[case:case + 1])
+                params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=1 if order == "hero" else order,
+                                               pad_factor=1, filter_fraction=cfg.filter_fraction)
+                kernel = (dict(predict_hat=build_variant(hero, jnp.log(depth), 1024, HERO, fft_ept=8,
+                                                         solver_g0=params.g0[..., :513]),
+                               network=hero_network(hero, jnp.log(depth)), nnet=args.hero_nnet) if order == "hero" and hero else
+                          dict(predict_hat=partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024,
+                                                   order=int(order), pad_factor=1, backend="interleaved_cufftdx",
+                                                   precision="fp64")))
                 state = ti.State(initial.eta[case:case + 1], initial.xi[case:case + 1])
-                eta.append(np.asarray(jax.jit(partial(persistent_rollout, params=params, substeps=cfg.substeps,
-                                                      predict_hat=predict))(state, times)["eta"][-1, 0]))
+                eta.append(np.asarray(jax.jit(partial(persistent_rollout, params=params, substeps=substeps,
+                                                      **kernel))(state, times)["eta"][-1, 0]))
             eta = np.stack(eta)
         else:
             params = ti.make_solver_params(1024, 2 * np.pi, jnp.asarray(depths)[:, None], dno_order=order,
                                            pad_factor=8, filter_fraction=cfg.filter_fraction)
             runner = jax.jit(lambda state, saved_times, p=params: ti.rollout(
-                state, saved_times, p, save_gxi=False, substeps_per_interval=cfg.substeps, method="gl2_if",
+                state, saved_times, p, save_gxi=False, substeps_per_interval=substeps, method="gl2_if",
                 implicit_iterations=4, zero_mean_xi=True)["eta"][-1])
             eta = np.asarray(jax.block_until_ready(runner(initial, times)))
         finite = np.isfinite(eta).all(axis=-1) & ((eta + depths[:, None]).min(axis=-1) > 0)
@@ -81,5 +93,5 @@ for family in args.families:
             "wall_s": time.perf_counter() - started,
         }
         out.write_text(json.dumps(record, indent=1))
-        print(f"{family} M{order}: finite {finite.sum()}/32 median {record['orders'][str(order)]['median_finite']:.4e} "
+        print(f"{family} {order}: finite {finite.sum()}/32 median {record['orders'][str(order)]['median_finite']:.4e} "
               f"wall {record['orders'][str(order)]['wall_s']:.1f}s", flush=True)

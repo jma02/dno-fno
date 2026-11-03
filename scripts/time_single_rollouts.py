@@ -13,6 +13,7 @@ Overlap trials require XLA_FLAGS=--xla_gpu_experimental_stream_annotation=true.
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from contextlib import ExitStack, nullcontext
 from functools import partial
 import json
@@ -149,6 +150,8 @@ if __name__ == "__main__":
                         help="Precision for both cached multipliers and runtime matrix products.")
     parser.add_argument("--families", nargs="+", choices=FAMILY_CONFIGS, default=list(FAMILY_CONFIGS))
     parser.add_argument("--steps", type=int, default=0, help="0 uses each family's full saved trajectory.")
+    parser.add_argument("--trajectories", type=Path, help="Directory of <family>_trajs.npz to time instead of the saved test cohort;"
+                        " substeps follow its frame spacing.")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--batch-size", type=int, choices=range(1, 33), default=1)
     parser.add_argument("--require-idle-gpu", action="store_true", help="Exit 75 if another process uses the selected GPU before or during timings.")
@@ -257,8 +260,10 @@ if __name__ == "__main__":
         cfg = FAMILY_CONFIGS[family]
         if args.steps and (args.steps % cfg.substeps or args.steps * 0.01 > cfg.tmax):
             parser.error("steps must fit the saved trajectory and be divisible by the family's substeps")
-        source = next(RUNS["full"].glob(f"eval_best_current_test_stratified_n32*/{family}_trajs.npz"))
+        source = (args.trajectories / f"{family}_trajs.npz" if args.trajectories else
+                  next(RUNS["full"].glob(f"eval_best_current_test_stratified_n32*/{family}_trajs.npz")))
         with np.load(source) as saved:
+            cfg = replace(cfg, substeps=round(float(saved["times"][1] - saved["times"][0]) / 0.01))
             if len(saved["simulation_ids"]) < args.batch_size:
                 parser.error(f"{family} has fewer than {args.batch_size} saved cases")
             frames = args.steps // cfg.substeps + 1 if args.steps else len(saved["times"])
