@@ -30,7 +30,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timings", type=Path, default=ROOT / "outputs/hero_persistent_20261103")
     parser.add_argument("--classical", type=Path, default=ROOT / "outputs/classical_persistent_20261102/accuracy_pad8")
-    parser.add_argument("--output-name", default="12e-hero-persistent")
+    parser.add_argument("--output-name", default="12e-nn-vs-classical")
     parser.add_argument("--title", default="Figure 12e · Neural network model vs classical solvers")
     parser.add_argument("--hero-label", default="128-case median", help="Case count behind the hero error, for the legend.")
     args = parser.parse_args()
