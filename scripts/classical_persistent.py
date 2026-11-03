@@ -1,4 +1,6 @@
 """Persistent FP64 classical rollout (scripts/classical_persistent.cu): one cooperative launch per trajectory.
+With network=hero_network(...), the same launch also evaluates the epoch-37 hero's learned correction on further
+CTAs and adds it to the analytic M1 term (hero_persistent_rollout in the .cu file).
 
 Same equations, FP64 precision, pad-1 interleaved M1-M6 recurrence, 2N Bernoulli grid, four GL2 iterations,
 local integrating factors and spectral carry as the timed classical path
@@ -12,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+from typing import Any
 import ctypes
 from functools import cache, partial
 import os
@@ -32,9 +35,18 @@ from solver.solvers import time_integrator as ti  # noqa: E402
 
 SOURCE = ROOT / "scripts/classical_persistent.cu"
 LIBRARY = ROOT / "outputs/classical_persistent_20261102/classical_persistent.so"
+HERO = "fourier_fused_features_product_overlap_exactg0_nestedfused_contextbatch_projectiontranspose_fieldstride_gelureuse_branchmajor_contextreal_cudacontext_cudahead_cudatail_cudaexactg1_cudafields"
 MAXORDER, MAXPROD = 6, 8
 SCHED_STRIDE = 3 + 2 * MAXPROD
-WORKSPACE_BYTES = 256 + 16 * (2 * 2 * 4096 + 2 * 2048 + 2 * 513)
+
+
+def workspace_bytes(hero: bool) -> int:
+    """Counters plus 256-byte aligned buffers, as workspace_layout in the .cu file."""
+    sizes = [16 * 2 * 2 * 4096, 16 * 2 * 2048, 16 * 2 * 513]
+    if hero:
+        sizes += [16 * 2 * 2 * 513, 4 * 2 * 33 * 1024, 4 * 2 * 8 * 1024, 4 * 2 * 8 * 1024, 8 * 2 * 4 * 513,
+                  4 * 2 * 28 * 1024, 8 * 2 * 14 * 513]
+    return 256 + sum(-(-size // 256) * 256 for size in sizes)
 
 
 def build(sm: int = 89) -> None:
@@ -47,8 +59,53 @@ def build(sm: int = 89) -> None:
 @cache
 def register() -> None:
     library = ctypes.CDLL(str(LIBRARY))
-    jax.ffi.register_ffi_target("classical_persistent_rollout",
-                                jax.ffi.pycapsule(library.classical_persistent_rollout), platform="CUDA")
+    for name in ("classical_persistent_rollout", "hero_persistent_rollout"):
+        jax.ffi.register_ffi_target(name, jax.ffi.pycapsule(getattr(library, name)), platform="CUDA")
+
+
+def hero_network(loaded: Any, log_depth: jax.Array) -> tuple[jax.Array, ...]:
+    """Depth-dependent filters and packed trunk weights of a width-320, 8x4-branch, 1-nested hero (batch one).
+
+    Mirrors scripts/benchmark_dno_fusion.build_variant: FP32 wavenumbers, clipped log depth for the learned
+    multipliers, TF32-exact FP16 mix/head fragments (pack_tail_weights) and the CUDA trunk's reciprocals.
+    """
+    from flax import linen as nn
+
+    from scripts.benchmark_dno_dense import pack_tail_weights
+    from scripts.benchmark_dno_fusion import DepthAwareMultiplier
+
+    model, params, nx = loaded.model, loaded.params, 1024
+    k = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float32)
+    ops = jnp.stack((1j * k, -(k ** 2), jnp.sqrt(k), -1j * jnp.sign(k))).astype(jnp.complex64)
+    log_h = jnp.minimum(log_depth.astype(jnp.float32).reshape(-1, 1), jnp.log(model.h_clip_max))
+    multiplier = DepthAwareMultiplier(model.latent, model.domain_length, model.h_clip_max, model.mult_hidden,
+                                      model.multiplier_skip, model.log_multiplier_inputs)
+    ordinary = model.n_blocks - model.nested_blocks
+    filters = jnp.concatenate([multiplier.apply({"params": params[f"cs_block_{i}"]["m_shared"]}, log_h, nx // 2 + 1)
+                               for i in range(model.n_blocks)], axis=-1)[0].T
+    inner = jnp.concatenate([multiplier.apply({"params": params[f"cs_block_{i}"]["m_inner"]}, log_h, nx // 2 + 1)
+                             for i in range(ordinary, model.n_blocks)], axis=-1)[0].T
+    gamma = jnp.concatenate([params[f"cs_block_{i}"]["gamma"] for i in range(ordinary, model.n_blocks)])
+    context_k, context_log_h = jnp.broadcast_arrays(k[None, :], log_h)
+    conditioning = jnp.stack((jnp.log1p(context_k), context_log_h, jnp.tanh(jnp.exp(context_log_h) * context_k)),
+                             axis=-1)
+    hidden = nn.tanh(conditioning @ params["eta_context_hidden"]["kernel"] + params["eta_context_hidden"]["bias"])
+    context = 0.1 * nn.tanh(hidden @ params["eta_context_out"]["kernel"] + params["eta_context_out"]["bias"])
+    head = jnp.concatenate([params[f"cs_block_{i}"]["phi_proj"]["kernel"] for i in range(ordinary)], axis=-1)
+    mix16, head16, (mix_scale, head_scale) = pack_tail_weights(params["eta_feat_mix"]["kernel"], head)
+    scales = np.asarray(loaded.stats["feature_absmax"], dtype=np.float32)
+    feature_scales = np.asarray(model.surface_feature_scales, dtype=np.float32)
+    output_scale = float(loaded.stats["target_absmax"]) / model.target_scale
+    consts = np.zeros(32, dtype=np.float32)
+    consts[0] = 1 / (nx * float(scales[0]))
+    consts[1] = model.xi_scale / (nx * float(scales[1]))
+    consts[2:9] = np.float32(1) / feature_scales
+    consts[9] = np.float32(1) / feature_scales[0]
+    consts[10:14] = np.asarray(gamma)
+    consts[14:17] = mix_scale, head_scale, output_scale / np.sqrt(model.n_blocks * model.latent)
+    return (ops, filters.astype(jnp.float32), inner.astype(jnp.float32), context[0].astype(jnp.float32),
+            params["eta_feat_proj"]["kernel"], params["eta_context_in"]["kernel"],
+            params["eta_context_expand"]["kernel"], jnp.asarray(mix16), jnp.asarray(head16), jnp.asarray(consts))
 
 
 def schedule(k: jax.Array, g0: jax.Array, order: int) -> tuple[np.ndarray, jax.Array]:
@@ -88,8 +145,12 @@ def schedule(k: jax.Array, g0: jax.Array, order: int) -> tuple[np.ndarray, jax.A
 
 
 def persistent_rollout(initial: ti.State, times: jax.Array, *, params: ti.SolverParams, substeps: int,
-                       predict_hat: Callable[[jax.Array, jax.Array], jax.Array]) -> dict[str, jax.Array]:
-    """Batch-one rollout; predict_hat evaluates the saved-frame Gxi like rollout_if_trial."""
+                       predict_hat: Callable[[jax.Array, jax.Array], jax.Array],
+                       network: tuple[jax.Array, ...] | None = None, nnet: int = 64) -> dict[str, jax.Array]:
+    """Batch-one rollout; predict_hat evaluates the saved-frame Gxi like rollout_if_trial.
+
+    With network, the RHS is the hero's: analytic M1 (G0 + G1) plus the learned correction on nnet CTAs.
+    """
     if params.nx != 1024 or params.pad_factor != 1 or params.nonlinear_ramp_time is not None or initial.eta.shape[0] != 1:
         raise ValueError("persistent rollout supports batch one [1, 1024], pad 1 and no nonlinear ramp")
     register()
@@ -110,16 +171,19 @@ def persistent_rollout(initial: ti.State, times: jax.Array, *, params: ti.Solver
     cosine = jnp.cos(omega * tau[..., None])
     sine = jnp.where(omega > 0, jnp.sin(omega * tau[..., None]) / omega, 0.0)
     mask = (jnp.abs(k) <= params.filter_fraction * jnp.max(jnp.abs(params.k))).astype(jnp.float64)
-    table, symbols = schedule(k, g0, params.dno_order)
-    frames, _ = jax.ffi.ffi_call("classical_persistent_rollout", (
-        jax.ShapeDtypeStruct((dt.shape[0], 2, nx // 2 + 1), jnp.complex128),
-        jax.ShapeDtypeStruct((WORKSPACE_BYTES,), jnp.uint8),
-    ))(raw, sym, cosine, sine, dt, g0, k, mask, symbols, jnp.asarray(table), weights, substeps=np.int64(substeps))
+    table, symbols = schedule(k, g0, 1 if network else params.dno_order)
+    outputs = (jax.ShapeDtypeStruct((dt.shape[0], 2, nx // 2 + 1), jnp.complex128),
+               jax.ShapeDtypeStruct((workspace_bytes(network is not None),), jnp.uint8))
+    solver = (raw, sym, cosine, sine, dt, g0, k, mask, symbols, jnp.asarray(table), weights)
+    frames, _ = (jax.ffi.ffi_call("hero_persistent_rollout", outputs)(
+        *solver, *network, substeps=np.int64(substeps), nnet=np.int64(nnet)) if network else
+        jax.ffi.ffi_call("classical_persistent_rollout", outputs)(*solver, substeps=np.int64(substeps)))
     fields = jnp.fft.irfft(frames, n=nx)[:, :, None]
     eta = jnp.concatenate((initial.eta[None], fields[:, 0]))
     xi = jnp.concatenate((initial.xi[None], fields[:, 1]))
     spectra = jnp.fft.rfft(jnp.stack((eta, xi), axis=-2), axis=-1).at[..., nx // 2].set(0)
-    gxi = jnp.fft.irfft(predict_hat(spectra[..., 0, :], spectra[..., 1, :]), n=nx)
+    # One saved frame per call: the hero's custom inference kernels take batch-one inputs.
+    gxi = jnp.fft.irfft(jax.lax.map(lambda frame: predict_hat(frame[..., 0, :], frame[..., 1, :]), spectra), n=nx)
     if params.filter_fraction < 1.0:
         gxi = ti.apply_lowpass(gxi, params.k, params.filter_fraction)
     return {"times": times, "eta": eta, "xi": xi, "gxi": gxi}
@@ -132,6 +196,8 @@ if __name__ == "__main__":
     parser.add_argument("--families", nargs="+", default=["stokes"])
     parser.add_argument("--orders", nargs="+", type=int, default=[1, 2, 3, 4, 5, 6])
     parser.add_argument("--steps", type=int, default=0, help="0 uses the full saved trajectory.")
+    parser.add_argument("--hero", action="store_true", help="Check the hero against its optimized graph path.")
+    parser.add_argument("--nnet", type=int, default=64)
     args = parser.parse_args()
     if args.build:
         build()
@@ -150,6 +216,36 @@ if __name__ == "__main__":
                 times = jnp.asarray(saved["times"][:frames])
                 initial = ti.State(jnp.asarray(saved["truth_eta"][0, :1]), jnp.asarray(saved["truth_xi"][0, :1]))
                 depth = jnp.asarray(saved["depths"][:1])
+            if args.hero:
+                from unittest.mock import patch
+
+                from scripts.benchmark_dno_fusion import build_variant
+                from scripts.benchmark_surrogate_rhs import physical_from_spectral, rhs_nonlinear_if_spectral
+                from solver.evals.model_rollout import load_run
+
+                run = ROOT / "outputs/c27_nested_b16_ema_low_lr_ep60_20261014"
+                loaded = load_run(run, checkpoint="best_weight_ema", checkpoint_dir=run / "rollout_best_epoch37_ckpt")
+                params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=1, pad_factor=1,
+                                               filter_fraction=cfg.filter_fraction)
+                predict = build_variant(loaded, jnp.log(depth), 1024, HERO, fft_ept=8,
+                                        solver_g0=params.g0[..., :513])
+                with patch("solver.evals.model_rollout._rhs_nonlinear_if_surrogate", partial(
+                        rhs_nonlinear_if_spectral, pack_ffts="all", predict_correction=None, predict_hat=predict)):
+                    reference = jax.jit(partial(
+                        rollout_if_trial, params=params, substeps=cfg.substeps, carry_spectral=True, local_if=True,
+                        predict_gxi=partial(physical_from_spectral, predict_hat=predict), predict_hat=predict,
+                        unroll_stages=True, bernoulli_fft="cufftdx_both", materialize_spectra=True))(initial, times)
+                candidate = jax.jit(partial(persistent_rollout, params=params, substeps=cfg.substeps,
+                                            predict_hat=predict, network=hero_network(loaded, jnp.log(depth)),
+                                            nnet=args.nnet))(initial, times)
+                differences = {}
+                for key in ("eta", "xi", "gxi"):
+                    a, b = np.asarray(candidate[key]), np.asarray(reference[key])
+                    differences[key] = (np.linalg.norm(a - b, axis=-1) / np.linalg.norm(b, axis=-1).clip(1e-300))[:, 0]
+                for frame in sorted({1, 2, 5, frames // 4, frames - 1}):
+                    print(f"{family} hero frame {frame}: relative eta/xi/gxi {differences['eta'][frame]:.3e}/"
+                          f"{differences['xi'][frame]:.3e}/{differences['gxi'][frame]:.3e}", flush=True)
+                continue
             for order in args.orders:
                 params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=order, pad_factor=1,
                                                filter_fraction=cfg.filter_fraction)
