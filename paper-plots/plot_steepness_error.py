@@ -61,12 +61,13 @@ if __name__ == "__main__":
         grid = np.geomspace(steepness.min(), steepness.max(), 50)
         ends = []
         for key, label, color, marker, size in (*((k, n, c, "o", 16) for k, n, c in CLASSICAL),
-                                                ("hero", "Model", MODEL, "*", 70)):
+                                                ("hero", "Model", MODEL, "*", 85)):
             ok = np.isfinite(errors[key])
             slope, intercept = np.polyfit(np.log(steepness[ok]), np.log(errors[key][ok]), 1)
-            ax.scatter(steepness[ok], errors[key][ok], s=size, marker=marker, color=color, alpha=0.75,
+            ax.scatter(steepness[ok], errors[key][ok], s=size, marker=marker, color=color, alpha=0.95 if key == "hero" else 0.35,
                        edgecolors="white", linewidths=0.4, zorder=4 if key == "hero" else 3)
-            ax.plot(grid, np.exp(intercept) * grid**slope, color=color, lw=2 if key == "hero" else 1.4, zorder=5)
+            ax.plot(grid, np.exp(intercept) * grid**slope, color=color, lw=3.6 if key == "hero" else 1.2,
+                    alpha=1 if key == "hero" else 0.55, zorder=6 if key == "hero" else 5)
             ends.append((np.log10(np.exp(intercept) * grid[-1]**slope), f"{label}  p={slope:.1f}", key == "hero"))
         ends.sort()
         for i in range(1, len(ends)):  # keep line-end labels at least 0.07 of the log-y span apart
@@ -90,8 +91,8 @@ if __name__ == "__main__":
     fig.text(0.10, 0.912, "Each point is one case; lines are power-law fits, error ∝ (k_p a)^p. "
              "A smaller p means error grows more slowly with steepness.", color="#59616a", fontsize=11)
     fig.legend(handles=[
-        *(Line2D([], [], color=c, marker="o", ms=5, lw=1.4, label=f"Classical {n}") for _, n, c in CLASSICAL),
-        Line2D([], [], color=MODEL, marker="*", ms=10, lw=2, label="Neural network model"),
+        *(Line2D([], [], color=c, marker="o", ms=5, lw=1.2, alpha=0.55, label=f"Classical {n}") for _, n, c in CLASSICAL),
+        Line2D([], [], color=MODEL, marker="*", ms=11, lw=3.6, label="Neural network model"),
     ], loc="upper left", bbox_to_anchor=(0.09, 0.895), ncols=5, frameon=False, fontsize=10)
     fig.supxlabel("Initial steepness: k_p a = peak wavenumber × half crest-to-trough height; a / h for shallow Tanaka",
                   y=0.025, fontsize=12)
