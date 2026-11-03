@@ -69,10 +69,10 @@ class FamilyConfig:
 
 
 FAMILY_CONFIGS: dict[str, FamilyConfig] = {
-    "stokes": FamilyConfig(family_id=1, dt=0.08, tmax=20.0, substeps=8),
+    "stokes": FamilyConfig(family_id=1, dt=0.8, tmax=200.0, substeps=80),
     "tanaka": FamilyConfig(family_id=2, dt=0.8, tmax=200.0, substeps=80),
     "benjamin_feir": FamilyConfig(family_id=3, dt=0.8, tmax=200.0, substeps=80),
-    "jonswap_tma": FamilyConfig(family_id=4, dt=0.08, tmax=20.0, substeps=8),
+    "jonswap_tma": FamilyConfig(family_id=4, dt=0.8, tmax=200.0, substeps=80),
 }
 
 
