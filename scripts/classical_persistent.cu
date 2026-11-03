@@ -104,9 +104,9 @@ struct NetShared {
     float2 tw[NPTS];         // exp(-2 pi i m / 1024)
     float2 bufA[NPTS + NPTS / 16], bufB[NPTS + NPTS / 16];  // padded for the intermediate FFT layouts
     float2 tw2[16][16];      // exp(-2 pi i 4 r k / 1024), the second radix-16 pass twiddles
-    float2 wbr[16][64];             // exp(+2 pi i b r / 1024), [r][b]
-    float2 eta_hat[2][NPTS / 2];    // [stage] eta spectrum, modes 0..511 (the Nyquist mode is zero)
-    float2 ops[NSURF][NPTS / 2];    // surface operator symbols, modes 0..511
+    float2 wbr[16][64];             // exp(+2 pi i b (x0 + r) / 1024) for this CTA's x0 = 16 q, [r][b]
+    float2 eta_hat[2][NPTS / 2 + 1];  // stage-packed eta spectrum u + i v and conj(u) + i conj(v), modes 0..512
+    float2 ops[NSURF][NPTS / 2 + 1];  // surface operator symbols, modes 0..512 (real at 0, zero at 512)
     float part[10][4][32];          // per-warp partials: feature transform ([w][0]), context projection
     float feat[2][1 + NSURF][16];   // [stage][eta, surface operators][point]
     uint32_t h2[2][16][WIDTH + 4];  // [stage][point][channel] FP32 h1 for the context projection
@@ -151,14 +151,18 @@ __device__ __forceinline__ unsigned load_acquire(const unsigned* address) {
     return value;
 }
 
+// Release-add after the CTA barrier publishes the whole CTA's writes; the acquire spin before the next CTA barrier
+// makes every other CTA's published writes visible to all threads.
+__device__ __forceinline__ void add_release(unsigned* address) {
+    asm volatile("red.release.gpu.global.add.u32 [%0], 1;" : : "l"(address) : "memory");
+}
+
 __device__ __forceinline__ void grid_barrier(unsigned* counter, unsigned& phase, unsigned jobs = JOBS) {
     __syncthreads();
     if (threadIdx.x == 0) {
-        __threadfence();
-        atomicAdd(counter, 1u);
+        add_release(counter);
         unsigned target = (phase + 1) * jobs;
         while (load_acquire(counter) < target) {}
-        __threadfence();
     }
     __syncthreads();
     ++phase;
@@ -300,16 +304,12 @@ __device__ void forward_pass2_1024(Shared& sm, const double2* y, int np) {
 
 __device__ __forceinline__ void signal_count(unsigned* counter) {
     __syncthreads();
-    if (threadIdx.x == 0) {
-        __threadfence();
-        atomicAdd(counter, 1u);
-    }
+    if (threadIdx.x == 0) add_release(counter);
 }
 
 __device__ __forceinline__ void wait_count(const unsigned* counter, unsigned target) {
     if (threadIdx.x == 0) {
         while (load_acquire(counter) < target) {}
-        __threadfence();
     }
     __syncthreads();
 }
@@ -517,7 +517,7 @@ __device__ void network(const Params& P, NetShared& sn) {
         float s, c;
         sincospif(-2.0f * m / NPTS, &s, &c);
         sn.tw[m] = make_float2(c, s);
-        sincospif(2.0f * float((m % 64) * (m / 64)) / NPTS, &s, &c);
+        sincospif(2.0f * float((m % 64) * (16 * q + m / 64) % NPTS) / NPTS, &s, &c);
         sn.wbr[m / 64][m % 64] = make_float2(c, s);
     }
     for (int m = tid; m < 256; m += blockDim.x) {
@@ -525,8 +525,11 @@ __device__ void network(const Params& P, NetShared& sn) {
         sincospif(-2.0f * float(4 * (m / 16) * (m % 16)) / NPTS, &s, &c);
         sn.tw2[m / 16][m % 16] = make_float2(c, s);
     }
-    for (int m = tid; m < NSURF * NPTS / 2; m += blockDim.x)
-        sn.ops[m / (NPTS / 2)][m % (NPTS / 2)] = __ldg(P.ops + (m / (NPTS / 2)) * NH + m % (NPTS / 2));
+    for (int m = tid; m < NSURF * NH; m += blockDim.x) {
+        const int i = m % NH;
+        const float2 op = __ldg(P.ops + m);
+        sn.ops[m / NH][i] = i == NPTS / 2 ? make_float2(0.0f, 0.0f) : make_float2(op.x, i ? op.y : 0.0f);
+    }
     if (tid < 32) sn.consts[tid] = P.consts[tid];
     __syncthreads();
     const float eta_mult = sn.consts[0], xi_mult = sn.consts[1], nested_recip = sn.consts[9];
@@ -638,41 +641,45 @@ __device__ void network(const Params& P, NetShared& sn) {
         // nnet >= 64: each CTA owns at most one 16-point block, so h1 stays in registers until N4.
         const int x0 = 16 * q;
         if (x0 < NPTS) {
-            for (int m = tid; m < 2 * NPTS / 2; m += blockDim.x) {
-                const double2 v = __ldcg(P.R + (m / (NPTS / 2)) * 2 * NH + m % (NPTS / 2));
-                sn.eta_hat[m / (NPTS / 2)][m % (NPTS / 2)] = make_float2(float(v.x), float(v.y));
+            for (int m = tid; m <= NPTS / 2; m += blockDim.x) {
+                float2 u = make_float2(0.0f, 0.0f), v = u;
+                if (m < NPTS / 2) {
+                    const double2 a = __ldcg(P.R + m), b = __ldcg(P.R + 2 * NH + m);
+                    u = make_float2(float(a.x), m ? float(a.y) : 0.0f);
+                    v = make_float2(float(b.x), m ? float(b.y) : 0.0f);
+                }
+                sn.eta_hat[0][m] = make_float2(u.x - v.y, u.y + v.x);
+                sn.eta_hat[1][m] = make_float2(u.x + v.y, v.x - u.y);
             }
             __syncthreads();
             {
                 // Feature f of both stages at x0 + r without a full inverse FFT: with c = (stage 0) + i (stage 1)
                 // spectrum, f(x0 + r) = sum_b w^{b (x0 + r)} sum_a c[64 a + b] w16^{a r}, since w^{64 a x0} = 1.
                 // Thread (f, b) does the 16-point transform over a; the b sum is a reduce-scatter over lanes.
+                // c[k] = op[k] (u + i v)[k] for k <= 512 and conj(op[m]) (conj(u) + i conj(v))[m], m = 1024 - k.
                 const int f = warp / 2, b = tid % 64;
                 float2 c[16];
+                if (f == 0) {
 #pragma unroll
-                for (int a = 0; a < 16; ++a) {
-                    const int k = 64 * a + b, m = k <= NPTS / 2 ? k : NPTS - k;
-                    float2 u = make_float2(0.0f, 0.0f), v = u;
-                    if (m != NPTS / 2) {
-                        u = sn.eta_hat[0][m];
-                        v = sn.eta_hat[1][m];
-                        if (f >= 1) {
+                    for (int a = 0; a < 16; ++a)
+                        c[a] = a < 8 ? sn.eta_hat[0][64 * a + b] : sn.eta_hat[1][NPTS - 64 * a - b];
+                } else {
+#pragma unroll
+                    for (int a = 0; a < 16; ++a) {
+                        if (a < 8) {
+                            c[a] = fmul2(sn.eta_hat[0][64 * a + b], sn.ops[f - 1][64 * a + b]);
+                        } else {
+                            const int m = NPTS - 64 * a - b;
                             const float2 op = sn.ops[f - 1][m];
-                            u = fmul2(u, op);
-                            v = fmul2(v, op);
+                            c[a] = fmul2(sn.eta_hat[1][m], make_float2(op.x, -op.y));
                         }
-                        if (m == 0) { u.y = 0.0f; v.y = 0.0f; }
                     }
-                    if (k > NPTS / 2) { u.y = -u.y; v.y = -v.y; }
-                    c[a] = make_float2(u.x - v.y, u.y + v.x);
                 }
                 dft16<true>(c, sn.tw);
-                const float2 base = sn.tw[(b * x0) & (NPTS - 1)];  // exp(-2 pi i b x0 / 1024)
                 float z[32];
 #pragma unroll
                 for (int r = 0; r < 16; ++r) {
-                    const float2 y = fmul2(c[(r >> 2) + 4 * (r & 3)],
-                                           fmul2(make_float2(base.x, -base.y), sn.wbr[r][b]));
+                    const float2 y = fmul2(c[(r >> 2) + 4 * (r & 3)], sn.wbr[r][b]);
                     z[2 * r] = y.x;
                     z[2 * r + 1] = y.y;
                 }
