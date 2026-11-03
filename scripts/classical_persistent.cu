@@ -440,6 +440,7 @@ __device__ __forceinline__ void mma_tf32(float (&d)[4], const uint32_t (&a)[4], 
 }
 
 // XLA's fast F32 tanh, as emitted inside its GELU fusions (scripts/dno_trunk_head.cu).
+// The denominator lies in [0.0049, 1], where div.approx (n * rcp(d)) equals XLA's div.full bit for bit.
 __device__ __forceinline__ float xla_tanh(float x) {
     float y;
     asm("{ .reg .f32 c, s, n, d; .reg .pred p0, p1;\n\t"
@@ -460,7 +461,7 @@ __device__ __forceinline__ float xla_tanh(float x) {
         "fma.rn.f32 d, s, 0f35A0D3D8, 0f38F895D6;\n\t"
         "fma.rn.f32 d, s, d, 0f3B14AA05;\n\t"
         "fma.rn.f32 d, s, d, 0f3BA059DD;\n\t"
-        "div.full.f32 n, n, d;\n\t"
+        "div.approx.f32 n, n, d;\n\t"
         "selp.f32 %0, c, n, p1; }"
         : "=f"(y) : "f"(x));
     return y;
@@ -507,6 +508,22 @@ __device__ __forceinline__ void feature_fragment(const Params& P, const NetShare
             value = __fmul_rn(value, sn.consts[2 + k]);
         }
         a[i] = tf32(value);
+    }
+}
+
+// Two real rows as one complex row, all L2 loads of a thread issued before any shared store.
+__device__ __forceinline__ void load_rows(float2* dst, const float* a, const float* b) {
+    constexpr int ITER = (NPTS + THREADS - 1) / THREADS;
+    float2 v[ITER];
+#pragma unroll
+    for (int i = 0; i < ITER; ++i) {
+        const int x = threadIdx.x + i * THREADS;
+        if (x < NPTS) v[i] = make_float2(__ldcg(a + x), __ldcg(b + x));
+    }
+#pragma unroll
+    for (int i = 0; i < ITER; ++i) {
+        const int x = threadIdx.x + i * THREADS;
+        if (x < NPTS) dst[x] = v[i];
     }
 }
 
@@ -758,9 +775,7 @@ __device__ void network(const Params& P, NetShared& sn) {
         }
         for (int item = q; item < NCTX; item += nnet) {
             const int s = item / (NCTX / 2), r0 = 2 * (item % (NCTX / 2));
-            for (int x = tid; x < NPTS; x += blockDim.x)
-                sn.bufA[x] = make_float2(__ldcg(P.hin + (s * NCTX + r0) * NPTS + x),
-                                         __ldcg(P.hin + (s * NCTX + r0 + 1) * NPTS + x));
+            load_rows(sn.bufA, P.hin + (s * NCTX + r0) * NPTS, P.hin + (s * NCTX + r0 + 1) * NPTS);
             __syncthreads();
             float2* z = fft1024<false>(sn.bufA, sn.bufB, sn.tw, sn.tw2);
             float2* other = z == sn.bufA ? sn.bufB : sn.bufA;
@@ -786,6 +801,13 @@ __device__ void network(const Params& P, NetShared& sn) {
         // N4: trunk tail on 16-point tiles: h2 = h1 + (context / N) We, GELU-lifted mix, head weights, and the
         // weighted ordinary branch fields.
         if (x0 < NPTS) {
+            // The head's branch fields, issued now so the L2 latency hides behind the mix.
+            float fv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            if (warp < 8)
+                for (int i = 0; i < 4; ++i) {
+                    const int column = 8 * (warp % 4) + 2 * t + i % 2;
+                    if (column < NORD) fv[i] = __ldcg(P.fld + ((warp / 4) * NORD + column) * NPTS + x0 + gi + 8 * (i / 2));
+                }
             for (int s = 0; s < 2; ++s) {
                 uint32_t ac[4];
                 for (int i = 0; i < 4; ++i)
@@ -836,8 +858,7 @@ __device__ void network(const Params& P, NetShared& sn) {
                     const int column = 8 * hw + 2 * t + i % 2, x = x0 + gi + 8 * (i / 2);
                     if (column < NORD)
                         __stcg(P.wf + (s * NORD + column) * NPTS + x,
-                               __fmul_rn(__fmul_rn(__fadd_rn(first[i], second[i]), head_scale),
-                                         __ldcg(P.fld + (s * NORD + column) * NPTS + x)));
+                               __fmul_rn(__fmul_rn(__fadd_rn(first[i], second[i]), head_scale), fv[i]));
                 }
             }
         }
@@ -846,9 +867,7 @@ __device__ void network(const Params& P, NetShared& sn) {
         // N5: forward FFTs of the weighted ordinary fields, outer filters, and the per-pair branch spectra.
         for (int item = q; item < 2 * (NORD / 2); item += nnet) {
             const int s = item / (NORD / 2), b0 = 2 * (item % (NORD / 2));
-            for (int x = tid; x < NPTS; x += blockDim.x)
-                sn.bufA[x] = make_float2(__ldcg(P.wf + (s * NORD + b0) * NPTS + x),
-                                         __ldcg(P.wf + (s * NORD + b0 + 1) * NPTS + x));
+            load_rows(sn.bufA, P.wf + (s * NORD + b0) * NPTS, P.wf + (s * NORD + b0 + 1) * NPTS);
             __syncthreads();
             const float2* z = fft1024<false>(sn.bufA, sn.bufB, sn.tw, sn.tw2);
             for (int k = tid; k <= NPTS / 2; k += blockDim.x) {
