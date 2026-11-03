@@ -25,22 +25,29 @@ namespace ffi = xla::ffi;
 namespace {
 
 #ifdef DNO_PHASE_TIMING
-__device__ unsigned long long phase_ns[16];
+// Per-slot nanoseconds of solver CTA 0 (MARK) and the first network CTA (NMARK), accumulated in shared memory by
+// thread 0 so that marking adds no global round trips, and flushed once at the end.
+__device__ unsigned long long phase_ns[24];
+__shared__ unsigned long long phase_local[24];
 __device__ __forceinline__ unsigned long long now_ns() {
     unsigned long long t; asm volatile("mov.u64 %0, %globaltimer;" : "=l"(t)); return t;
 }
-#define MARK(slot) do { if (blockIdx.x == 0 && threadIdx.x == 0) { unsigned long long t_ = now_ns(); phase_ns[slot] += t_ - mark_; mark_ = t_; } } while (0)
-#define NMARK(slot) do { if (blockIdx.x == JOBS && threadIdx.x == 0) { unsigned long long t_ = now_ns(); phase_ns[slot] += t_ - mark_; mark_ = t_; } } while (0)
+#define MARK_START() unsigned long long mark_ = now_ns(); if (threadIdx.x == 0) for (int i_ = 0; i_ < 24; ++i_) phase_local[i_] = 0
+#define MARK(slot) do { if (blockIdx.x == 0 && threadIdx.x == 0) { unsigned long long t_ = now_ns(); phase_local[slot] += t_ - mark_; mark_ = t_; } } while (0)
+#define NMARK(slot) do { if (blockIdx.x == JOBS && threadIdx.x == 0) { unsigned long long t_ = now_ns(); phase_local[slot] += t_ - mark_; mark_ = t_; } } while (0)
+#define MARK_FLUSH() do { if ((blockIdx.x == 0 || blockIdx.x == JOBS) && threadIdx.x == 0) for (int i_ = 0; i_ < 24; ++i_) phase_ns[i_] += phase_local[i_]; } while (0)
 #else
+#define MARK_START() do {} while (0)
 #define MARK(slot) do {} while (0)
 #define NMARK(slot) do {} while (0)
+#define MARK_FLUSH() do {} while (0)
 #endif
 
 constexpr int THREADS = 320;  // launch bound: 256 for the classical solver, 320 (10 warps) with the network
 constexpr int JOBS = 32;
 // Hero network shapes.
 constexpr int NPTS = 1024, WIDTH = 160, NCTX = 8, NNEST = 4, NORD = 28, NBR = NORD + NNEST, NFEAT = 7;
-constexpr int NSURF = 4, NFLD = 1 + NSURF + NORD;  // eta, surface operators of eta, ordinary filtered xi branches
+constexpr int NSURF = 4;  // surface operators of eta among the features
 constexpr int NESTED_CTAS = 2 * (NNEST / 2);        // one per stage and nested-branch pair
 constexpr int NH = 513;       // half-spectrum modes of the 1024-point grid
 constexpr int MAXH = 32;      // owned half modes per CTA; the Nyquist mode 512 is identically zero and unowned
@@ -85,7 +92,7 @@ struct Params {
     const float* consts;     // eta/xi multipliers, 7 feature reciprocals, nested reciprocal, 4 gammas,
                              // mix/head scales, correction scale
     double2* R;              // [2 stage][2 field][513]
-    float* fld;              // [2][NFLD][NPTS]
+    float* fld;              // [2][NORD][NPTS] ordinary filtered xi branches
     float* hin;              // [2][NCTX][NPTS] context FFT inputs
     float* ctxout;           // [2][NCTX][NPTS] filtered context (unnormalized)
     float2* nest;            // [2][NNEST][513] nested sandwich spectra before the outer filters
@@ -95,7 +102,13 @@ struct Params {
 
 struct NetShared {
     float2 tw[NPTS];         // exp(-2 pi i m / 1024)
-    float2 bufA[NPTS], bufB[NPTS];
+    float2 bufA[NPTS + NPTS / 16], bufB[NPTS + NPTS / 16];  // padded for the intermediate FFT layouts
+    float2 tw2[16][16];      // exp(-2 pi i 4 r k / 1024), the second radix-16 pass twiddles
+    float2 wbr[16][64];             // exp(+2 pi i b r / 1024), [r][b]
+    float2 eta_hat[2][NPTS / 2];    // [stage] eta spectrum, modes 0..511 (the Nyquist mode is zero)
+    float2 ops[NSURF][NPTS / 2];    // surface operator symbols, modes 0..511
+    float part[10][4][32];          // per-warp partials: feature transform ([w][0]), context projection
+    float feat[2][1 + NSURF][16];   // [stage][eta, surface operators][point]
     uint32_t h2[2][16][WIDTH + 4];  // [stage][point][channel] FP32 h1 for the context projection
     __half a16[2][16][WIDTH + 8];   // [stage][point][kslot(channel)] FP16 A operands of the mix and head
     float consts[32];
@@ -309,33 +322,87 @@ __device__ __forceinline__ float2 fmul2(float2 a, float2 b) {
 }
 __device__ __forceinline__ float2 fscale(float2 a, float s) { return make_float2(__fmul_rn(a.x, s), __fmul_rn(a.y, s)); }
 
-// One 1024-point complex Stockham radix-4 FFT by the whole CTA (unnormalized); returns the result buffer.
-__device__ float2* fft1024(float2* src, float2* dst, bool inverse, const float2* tw) {
-    int p = 1;
-#pragma unroll 1
-    for (int stage = 0; stage < 5; ++stage) {
-        const int step = NPTS / (4 * p);
-        for (int i = threadIdx.x; i < NPTS / 4; i += blockDim.x) {
-            const int k = i & (p - 1);
-            float2 u0 = src[i], u1 = src[i + 256], u2 = src[i + 512], u3 = src[i + 768];
-            if (p > 1) {
-                float2 w1 = tw[k * step], w2 = tw[2 * k * step], w3 = tw[(3 * k * step) & (NPTS - 1)];
-                if (inverse) { w1.y = -w1.y; w2.y = -w2.y; w3.y = -w3.y; }
-                u1 = fmul2(u1, w1); u2 = fmul2(u2, w2); u3 = fmul2(u3, w3);
-            }
-            float2 a0 = fadd2(u0, u2), a1 = fsub2(u0, u2), a2 = fadd2(u1, u3), a3 = fsub2(u1, u3);
-            float2 ja3 = inverse ? make_float2(-a3.y, a3.x) : make_float2(a3.y, -a3.x);
-            const int j = (i - k) * 4 + k;
-            dst[j] = fadd2(a0, a2);
-            dst[j + p] = fadd2(a1, ja3);
-            dst[j + 2 * p] = fsub2(a0, a2);
-            dst[j + 3 * p] = fsub2(a1, ja3);
-        }
-        __syncthreads();
-        float2* t = src; src = dst; dst = t;
-        p *= 4;
+// Sum of z over the 32 lanes, scattered: lane L ends with element L in z[0].
+template <int W>
+__device__ __forceinline__ void reduce_scatter(float (&z)[32], int lane) {
+    const bool upper = lane & W;
+#pragma unroll
+    for (int i = 0; i < W; ++i) {
+        const float send = upper ? z[i] : z[i + W], keep = upper ? z[i + W] : z[i];
+        z[i] = keep + __shfl_xor_sync(0xffffffffu, send, W);
     }
-    return src;
+    if constexpr (W > 1) reduce_scatter<W / 2>(z, lane);
+}
+
+// In-place X_r = sum_a x_a e^{-+2 pi i a r / 4} (+ when INV).
+template <bool INV>
+__device__ __forceinline__ void dft4(float2& x0, float2& x1, float2& x2, float2& x3) {
+    const float2 s02 = fadd2(x0, x2), d02 = fsub2(x0, x2), s13 = fadd2(x1, x3), d13 = fsub2(x1, x3);
+    const float2 jd13 = INV ? make_float2(-d13.y, d13.x) : make_float2(d13.y, -d13.x);
+    x0 = fadd2(s02, s13);
+    x2 = fsub2(s02, s13);
+    x1 = fadd2(d02, jd13);
+    x3 = fsub2(d02, jd13);
+}
+
+__device__ __forceinline__ float2 twiddle_f(float2 w, bool inverse) { return inverse ? make_float2(w.x, -w.y) : w; }
+
+// In-register 16-point DFT as 4 x 4 (tw: exp(-2 pi i m / 1024)); Y(r0 + 4 r1) lands in c[r1 + 4 r0].
+template <bool INV>
+__device__ __forceinline__ void dft16(float2 (&c)[16], const float2* tw) {
+#pragma unroll
+    for (int a0 = 0; a0 < 4; ++a0) dft4<INV>(c[a0], c[4 + a0], c[8 + a0], c[12 + a0]);
+#pragma unroll
+    for (int a0 = 1; a0 < 4; ++a0)
+#pragma unroll
+        for (int r0 = 1; r0 < 4; ++r0) c[a0 + 4 * r0] = fmul2(c[a0 + 4 * r0], twiddle_f(tw[64 * a0 * r0], INV));
+#pragma unroll
+    for (int r0 = 0; r0 < 4; ++r0) dft4<INV>(c[4 * r0], c[4 * r0 + 1], c[4 * r0 + 2], c[4 * r0 + 3]);
+}
+
+__device__ __forceinline__ int fft_pad(int j) { return j + (j >> 4); }
+
+// One 1024-point complex FFT by the CTA (unnormalized), Stockham radix 16, 16 (64 threads, in registers) and 4
+// (256 threads); the intermediate layouts are padded by one element per 16 so the strided stores are bank-conflict
+// free. src and dst hold NPTS + FFT_PAD elements; input and output are in natural order. Returns dst.
+template <bool INV>
+__device__ __forceinline__ float2* fft1024(float2* src, float2* dst, const float2* tw, const float2 (*tw2)[16]) {
+    const int i = threadIdx.x;
+    if (i < 64) {
+        float2 c[16];
+#pragma unroll
+        for (int r = 0; r < 16; ++r) c[r] = src[i + 64 * r];
+        dft16<INV>(c, tw);
+#pragma unroll
+        for (int r = 0; r < 16; ++r) dst[fft_pad(16 * i + r)] = c[(r >> 2) + 4 * (r & 3)];
+    }
+    __syncthreads();
+    if (i < 64) {
+        const int k = i & 15;
+        float2 c[16];
+#pragma unroll
+        for (int r = 0; r < 16; ++r) {
+            c[r] = dst[fft_pad(i + 64 * r)];
+            if (r > 0) c[r] = fmul2(c[r], twiddle_f(tw2[r][k], INV));
+        }
+        dft16<INV>(c, tw);
+#pragma unroll
+        for (int r = 0; r < 16; ++r) src[fft_pad(16 * (i - k) + k + 16 * r)] = c[(r >> 2) + 4 * (r & 3)];
+    }
+    __syncthreads();
+    if (i < NPTS / 4) {
+        float2 u0 = src[fft_pad(i)], u1 = src[fft_pad(i + 256)], u2 = src[fft_pad(i + 512)], u3 = src[fft_pad(i + 768)];
+        u1 = fmul2(u1, twiddle_f(tw[i], INV));
+        u2 = fmul2(u2, twiddle_f(tw[2 * i], INV));
+        u3 = fmul2(u3, twiddle_f(tw[3 * i], INV));
+        dft4<INV>(u0, u1, u2, u3);
+        dst[i] = u0;
+        dst[i + 256] = u1;
+        dst[i + 512] = u2;
+        dst[i + 768] = u3;
+    }
+    __syncthreads();
+    return dst;
 }
 
 // Real-pair separation of a forward transform Z = FFT(a + i b): A[k], B[k] for k <= 512.
@@ -422,10 +489,6 @@ __device__ __forceinline__ void ldmatrix_x4(uint32_t (&a)[4], const uint32_t* ad
                  : "r"(static_cast<uint32_t>(__cvta_generic_to_shared(address))));
 }
 
-__device__ __forceinline__ uint32_t tf32_from_half(__half x, float inverse_scale) {
-    return __float_as_uint(__half2float(x) * inverse_scale);
-}
-
 // TF32 A fragment of the scaled surface features of 16 points of a stage: rows g, g+8; columns t, t+4.
 __device__ __forceinline__ void feature_fragment(const Params& P, const NetShared& sn, int s, int x0,
                                                  uint32_t (&a)[4]) {
@@ -435,11 +498,11 @@ __device__ __forceinline__ void feature_fragment(const Params& P, const NetShare
         float value = 0.0f;
         if (k < NFEAT) {
             if (k < 3) {
-                const float e = __ldcg(P.fld + (s * NFLD) * NPTS + x);
+                const float e = sn.feat[s][0][x - x0];
                 const float square = __fmul_rn(e, e);
                 value = k == 0 ? e : k == 1 ? square : __fmul_rn(square, e);
             } else {
-                value = __ldcg(P.fld + (s * NFLD + k - 2) * NPTS + x);
+                value = sn.feat[s][k - 2][x - x0];
             }
             value = __fmul_rn(value, sn.consts[2 + k]);
         }
@@ -454,7 +517,16 @@ __device__ void network(const Params& P, NetShared& sn) {
         float s, c;
         sincospif(-2.0f * m / NPTS, &s, &c);
         sn.tw[m] = make_float2(c, s);
+        sincospif(2.0f * float((m % 64) * (m / 64)) / NPTS, &s, &c);
+        sn.wbr[m / 64][m % 64] = make_float2(c, s);
     }
+    for (int m = tid; m < 256; m += blockDim.x) {
+        float s, c;
+        sincospif(-2.0f * float(4 * (m / 16) * (m % 16)) / NPTS, &s, &c);
+        sn.tw2[m / 16][m % 16] = make_float2(c, s);
+    }
+    for (int m = tid; m < NSURF * NPTS / 2; m += blockDim.x)
+        sn.ops[m / (NPTS / 2)][m % (NPTS / 2)] = __ldg(P.ops + (m / (NPTS / 2)) * NH + m % (NPTS / 2));
     if (tid < 32) sn.consts[tid] = P.consts[tid];
     __syncthreads();
     const float eta_mult = sn.consts[0], xi_mult = sn.consts[1], nested_recip = sn.consts[9];
@@ -486,14 +558,14 @@ __device__ void network(const Params& P, NetShared& sn) {
                 branch[k] = e;
             }
             __syncthreads();
-            const float2* z = fft1024(sn.bufA, sn.bufB, true, sn.tw);
+            const float2* z = fft1024<true>(sn.bufA, sn.bufB, sn.tw, sn.tw2);
             for (int x = tid; x < NPTS; x += blockDim.x) {
                 const float2 f = make_float2(__fmul_rn(z[x].x, xi_mult), __fmul_rn(z[x].y, xi_mult));
                 sn.bufA[x] = branch[x];
                 branch[x] = f;
             }
             __syncthreads();
-            z = fft1024(sn.bufA, sn.bufB, true, sn.tw);
+            z = fft1024<true>(sn.bufA, sn.bufB, sn.tw, sn.tw2);
             for (int x = tid; x < NPTS; x += blockDim.x) {
                 const float eta = __fmul_rn(__fmul_rn(z[x].x, eta_mult), nested_recip);
                 surface[x] = eta;
@@ -502,7 +574,7 @@ __device__ void network(const Params& P, NetShared& sn) {
             for (int x = tid; x < NPTS; x += blockDim.x)
                 sn.bufA[x] = make_float2(__fmul_rn(surface[x], branch[x].x), __fmul_rn(surface[x], branch[x].y));
             __syncthreads();
-            float2* y = fft1024(sn.bufA, sn.bufB, false, sn.tw);
+            float2* y = fft1024<false>(sn.bufA, sn.bufB, sn.tw, sn.tw2);
             float2* other = y == sn.bufA ? sn.bufB : sn.bufA;
             for (int k = tid; k <= NPTS / 2; k += blockDim.x) {
                 float2 a, b;
@@ -514,14 +586,14 @@ __device__ void network(const Params& P, NetShared& sn) {
                 if (k > 0 && k < NPTS / 2) other[NPTS - k] = make_float2(a.x + b.y, -a.y + b.x);
             }
             __syncthreads();
-            y = fft1024(other, y, true, sn.tw);
+            y = fft1024<true>(other, y, sn.tw, sn.tw2);
             other = y == sn.bufA ? sn.bufB : sn.bufA;
             const float gamma_a = sn.consts[10 + j], gamma_b = sn.consts[11 + j];
             for (int x = tid; x < NPTS; x += blockDim.x)
                 other[x] = make_float2(__fmul_rn(__fmul_rn(y[x].x, 1.0f / NPTS), __fmul_rn(gamma_a, surface[x])),
                                        __fmul_rn(__fmul_rn(y[x].y, 1.0f / NPTS), __fmul_rn(gamma_b, surface[x])));
             __syncthreads();
-            y = fft1024(other, y, false, sn.tw);
+            y = fft1024<false>(other, y, sn.tw, sn.tw2);
             for (int k = tid; k <= NPTS / 2; k += blockDim.x) {
                 float2 a, b;
                 separate(y, k, a, b);
@@ -535,7 +607,7 @@ __device__ void network(const Params& P, NetShared& sn) {
     }
     // Persistent per-warp weight fragments: mix tiles warp and warp + 10, head tile warp % 4 (warps 0-7).
     uint4 mix_raw[2][5], head_raw[5];
-    uint32_t wp[2][2], we[2][2];
+    uint32_t wp[2][2], we[2][2], wc[4][2];
     for (int tt = 0; tt < 2; ++tt) {
         const int tile = warp + 10 * tt, n = 8 * tile + gi;
         for (int c = 0; c < 5; ++c) mix_raw[tt][c] = __ldg(P.mix16 + (tile * 5 + c) * 32 + lane);
@@ -543,6 +615,11 @@ __device__ void network(const Params& P, NetShared& sn) {
         wp[tt][1] = tf32(t + 4 < NFEAT ? __ldg(P.wproj + (t + 4) * WIDTH + n) : 0.0f);
         we[tt][0] = tf32(__ldg(P.wexp + t * WIDTH + n));
         we[tt][1] = tf32(__ldg(P.wexp + (t + 4) * WIDTH + n));
+    }
+    for (int st = 0; st < 4; ++st) {
+        const int k = 32 * (warp % 5) + 8 * st;
+        wc[st][0] = tf32(__ldg(P.wcin + (k + t) * NCTX + gi));
+        wc[st][1] = tf32(__ldg(P.wcin + (k + t + 4) * NCTX + gi));
     }
     if (warp < 8)
         for (int c = 0; c < 5; ++c) head_raw[c] = __ldg(P.head16 + (warp % 4 * 5 + c) * 32 + lane);
@@ -553,46 +630,61 @@ __device__ void network(const Params& P, NetShared& sn) {
     const float mix_scale = sn.consts[14], head_scale = sn.consts[15];
     unsigned phase = 0;
     float h1[2][2][4];  // [stage][mix tile][fragment]
-#ifdef DNO_PHASE_TIMING
-    unsigned long long mark_ = now_ns();
-#endif
+    MARK_START();
     for (unsigned rhs = 0; rhs < total; ++rhs) {
         wait_count(P.counter + 2, JOBS * (rhs + 1));
         NMARK(8);
-        // N1: inverse FFTs of eta, its surface operators and the filtered xi branches, two real fields at a time.
-        for (int item = q; item < 2 * ((NFLD + 1) / 2); item += nnet) {
-            const int s = item / ((NFLD + 1) / 2), f0 = 2 * (item % ((NFLD + 1) / 2));
-            const double2* R = P.R + s * 2 * NH;
-            auto value = [&](int f, int m) -> float2 {
-                if (f >= NFLD || m == NPTS / 2) return make_float2(0.0f, 0.0f);
-                double2 v = __ldcg(R + (f >= 1 + NSURF ? NH : 0) + m);
-                float2 d = make_float2(float(v.x), float(v.y));
-                if (f >= 1 + NSURF) d = fscale(d, __ldg(P.filters + (f - 1 - NSURF) * NH + m));
-                else if (f >= 1) d = fmul2(d, __ldg(P.ops + (f - 1) * NH + m));
-                if (m == 0) d.y = 0.0f;
-                return d;
-            };
-            for (int k = tid; k < NPTS; k += blockDim.x) {
-                const int m = k <= NPTS / 2 ? k : NPTS - k;
-                float2 a = value(f0, m), b = value(f0 + 1, m);
-                if (k > NPTS / 2) { a.y = -a.y; b.y = -b.y; }
-                sn.bufA[k] = make_float2(a.x - b.y, a.y + b.x);
-            }
-            __syncthreads();
-            const float2* z = fft1024(sn.bufA, sn.bufB, true, sn.tw);
-            const float ma = f0 >= 1 + NSURF ? xi_mult : eta_mult, mb = f0 + 1 >= 1 + NSURF ? xi_mult : eta_mult;
-            for (int x = tid; x < NPTS; x += blockDim.x) {
-                __stcg(P.fld + (s * NFLD + f0) * NPTS + x, __fmul_rn(z[x].x, ma));
-                if (f0 + 1 < NFLD) __stcg(P.fld + (s * NFLD + f0 + 1) * NPTS + x, __fmul_rn(z[x].y, mb));
-            }
-            __syncthreads();
-        }
-        grid_barrier(P.counter + 1, phase, nnet);
-        NMARK(9);
-        // N2: trunk head on 16 points of both stages: h1 = GELU(features Wproj), context = h1 Wcin.
+        // N2: trunk head on 16 points of both stages: features, h1 = GELU(features Wproj), context = h1 Wcin.
         // nnet >= 64: each CTA owns at most one 16-point block, so h1 stays in registers until N4.
         const int x0 = 16 * q;
         if (x0 < NPTS) {
+            for (int m = tid; m < 2 * NPTS / 2; m += blockDim.x) {
+                const double2 v = __ldcg(P.R + (m / (NPTS / 2)) * 2 * NH + m % (NPTS / 2));
+                sn.eta_hat[m / (NPTS / 2)][m % (NPTS / 2)] = make_float2(float(v.x), float(v.y));
+            }
+            __syncthreads();
+            {
+                // Feature f of both stages at x0 + r without a full inverse FFT: with c = (stage 0) + i (stage 1)
+                // spectrum, f(x0 + r) = sum_b w^{b (x0 + r)} sum_a c[64 a + b] w16^{a r}, since w^{64 a x0} = 1.
+                // Thread (f, b) does the 16-point transform over a; the b sum is a reduce-scatter over lanes.
+                const int f = warp / 2, b = tid % 64;
+                float2 c[16];
+#pragma unroll
+                for (int a = 0; a < 16; ++a) {
+                    const int k = 64 * a + b, m = k <= NPTS / 2 ? k : NPTS - k;
+                    float2 u = make_float2(0.0f, 0.0f), v = u;
+                    if (m != NPTS / 2) {
+                        u = sn.eta_hat[0][m];
+                        v = sn.eta_hat[1][m];
+                        if (f >= 1) {
+                            const float2 op = sn.ops[f - 1][m];
+                            u = fmul2(u, op);
+                            v = fmul2(v, op);
+                        }
+                        if (m == 0) { u.y = 0.0f; v.y = 0.0f; }
+                    }
+                    if (k > NPTS / 2) { u.y = -u.y; v.y = -v.y; }
+                    c[a] = make_float2(u.x - v.y, u.y + v.x);
+                }
+                dft16<true>(c, sn.tw);
+                const float2 base = sn.tw[(b * x0) & (NPTS - 1)];  // exp(-2 pi i b x0 / 1024)
+                float z[32];
+#pragma unroll
+                for (int r = 0; r < 16; ++r) {
+                    const float2 y = fmul2(c[(r >> 2) + 4 * (r & 3)],
+                                           fmul2(make_float2(base.x, -base.y), sn.wbr[r][b]));
+                    z[2 * r] = y.x;
+                    z[2 * r + 1] = y.y;
+                }
+                reduce_scatter<16>(z, lane);
+                sn.part[warp][0][lane] = z[0];
+            }
+            __syncthreads();
+            if (tid < 2 * (1 + NSURF) * 16) {
+                const int s = tid / ((1 + NSURF) * 16), f = tid / 16 % (1 + NSURF), r = tid % 16;
+                sn.feat[s][f][r] = __fmul_rn(sn.part[2 * f][0][2 * r + s] + sn.part[2 * f + 1][0][2 * r + s], eta_mult);
+            }
+            __syncthreads();
             for (int s = 0; s < 2; ++s) {
                 uint32_t a[4];
                 feature_fragment(P, sn, s, x0, a);
@@ -607,31 +699,63 @@ __device__ void network(const Params& P, NetShared& sn) {
                 }
             }
             __syncthreads();
-            if (warp < 2) {
-                const int s = warp;
+            {
+                // Context projection split over K: warp (stage warp / 5) sums channels [32 kc, 32 kc + 32).
+                const int s = warp / 5, kc = warp % 5;
                 float context[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                for (int k = 0; k < WIDTH; k += 8) {
+#pragma unroll
+                for (int st = 0; st < 4; ++st) {
                     uint32_t ah[4];
-                    ldmatrix_x4(ah, &sn.h2[s][lr][k + lc]);
+                    ldmatrix_x4(ah, &sn.h2[s][lr][32 * kc + 8 * st + lc]);
                     for (int i = 0; i < 4; ++i) ah[i] = tf32(__uint_as_float(ah[i]));
-                    mma_tf32(context, ah, tf32(__ldg(P.wcin + (k + t) * NCTX + gi)),
-                             tf32(__ldg(P.wcin + (k + t + 4) * NCTX + gi)));
+                    mma_tf32(context, ah, wc[st][0], wc[st][1]);
                 }
-                for (int i = 0; i < 4; ++i)
-                    __stcg(P.hin + (s * NCTX + 2 * t + i % 2) * NPTS + x0 + gi + 8 * (i / 2), context[i]);
+                for (int i = 0; i < 4; ++i) sn.part[warp][i][lane] = context[i];
             }
             __syncthreads();
+            if (tid < 2 * 16 * NCTX) {
+                const int s = tid / (16 * NCTX), row = tid / NCTX % 16, col = tid % NCTX;
+                const int i = 2 * (row / 8) + col % 2, l = 4 * (row % 8) + col / 2;
+                float context = 0.0f;
+                for (int kc = 0; kc < 5; ++kc) context += sn.part[5 * s + kc][i][l];
+                __stcg(P.hin + (s * NCTX + col) * NPTS + x0 + row, context);
+            }
         }
         grid_barrier(P.counter + 1, phase, nnet);
         NMARK(10);
-        // N3: context filter (forward, real multiplier, unnormalized inverse), two rows per complex FFT.
+        // N3: context filter (forward, real multiplier, unnormalized inverse), two rows per complex FFT, and on
+        // further CTAs the inverse FFTs of the filtered xi branches, two at a time, needed from N4 on.
+        if (q >= NCTX && q < NCTX + NORD) {
+            const int s = (q - NCTX) / (NORD / 2), c0 = 2 * ((q - NCTX) % (NORD / 2));
+            const double2* X = P.R + (s * 2 + 1) * NH;
+            for (int k = tid; k < NPTS; k += blockDim.x) {
+                const int m = k <= NPTS / 2 ? k : NPTS - k;
+                float2 a = make_float2(0.0f, 0.0f), b = a;
+                if (m != NPTS / 2) {
+                    const double2 v = __ldcg(X + m);
+                    const float2 x = make_float2(float(v.x), float(v.y));
+                    a = fscale(x, __ldg(P.filters + c0 * NH + m));
+                    b = fscale(x, __ldg(P.filters + (c0 + 1) * NH + m));
+                    if (m == 0) { a.y = 0.0f; b.y = 0.0f; }
+                }
+                if (k > NPTS / 2) { a.y = -a.y; b.y = -b.y; }
+                sn.bufA[k] = make_float2(a.x - b.y, a.y + b.x);
+            }
+            __syncthreads();
+            const float2* z = fft1024<true>(sn.bufA, sn.bufB, sn.tw, sn.tw2);
+            for (int x = tid; x < NPTS; x += blockDim.x) {
+                __stcg(P.fld + (s * NORD + c0) * NPTS + x, __fmul_rn(z[x].x, xi_mult));
+                __stcg(P.fld + (s * NORD + c0 + 1) * NPTS + x, __fmul_rn(z[x].y, xi_mult));
+            }
+            __syncthreads();
+        }
         for (int item = q; item < NCTX; item += nnet) {
             const int s = item / (NCTX / 2), r0 = 2 * (item % (NCTX / 2));
             for (int x = tid; x < NPTS; x += blockDim.x)
                 sn.bufA[x] = make_float2(__ldcg(P.hin + (s * NCTX + r0) * NPTS + x),
                                          __ldcg(P.hin + (s * NCTX + r0 + 1) * NPTS + x));
             __syncthreads();
-            float2* z = fft1024(sn.bufA, sn.bufB, false, sn.tw);
+            float2* z = fft1024<false>(sn.bufA, sn.bufB, sn.tw, sn.tw2);
             float2* other = z == sn.bufA ? sn.bufB : sn.bufA;
             for (int k = tid; k <= NPTS / 2; k += blockDim.x) {
                 float2 a, b;
@@ -643,7 +767,7 @@ __device__ void network(const Params& P, NetShared& sn) {
                 if (k > 0 && k < NPTS / 2) other[NPTS - k] = make_float2(a.x + b.y, -a.y + b.x);
             }
             __syncthreads();
-            z = fft1024(other, z, true, sn.tw);
+            z = fft1024<true>(other, z, sn.tw, sn.tw2);
             for (int x = tid; x < NPTS; x += blockDim.x) {
                 __stcg(P.ctxout + (s * NCTX + r0) * NPTS + x, z[x].x);
                 __stcg(P.ctxout + (s * NCTX + r0 + 1) * NPTS + x, z[x].y);
@@ -670,7 +794,6 @@ __device__ void network(const Params& P, NetShared& sn) {
                 }
             }
             __syncthreads();
-            NMARK(14);
             float mix[2][2][4] = {};  // [stage][tile]
 #pragma unroll
             for (int u = 0; u < WIDTH / 16; ++u)
@@ -689,7 +812,6 @@ __device__ void network(const Params& P, NetShared& sn) {
                             __uint_as_float(tf32(xla_gelu_lift(__fmul_rn(mix[s][tt][i], mix_scale)))));
                 }
             __syncthreads();
-            NMARK(15);
             if (warp < 8) {
                 constexpr int half = WIDTH / 32;
                 const int s = warp / 4, hw = warp % 4;
@@ -708,10 +830,9 @@ __device__ void network(const Params& P, NetShared& sn) {
                     if (column < NORD)
                         __stcg(P.wf + (s * NORD + column) * NPTS + x,
                                __fmul_rn(__fmul_rn(__fadd_rn(first[i], second[i]), head_scale),
-                                         __ldcg(P.fld + (s * NFLD + 1 + NSURF + column) * NPTS + x)));
+                                         __ldcg(P.fld + (s * NORD + column) * NPTS + x)));
                 }
             }
-            NMARK(6);
         }
         grid_barrier(P.counter + 1, phase, nnet);
         NMARK(12);
@@ -722,7 +843,7 @@ __device__ void network(const Params& P, NetShared& sn) {
                 sn.bufA[x] = make_float2(__ldcg(P.wf + (s * NORD + b0) * NPTS + x),
                                          __ldcg(P.wf + (s * NORD + b0 + 1) * NPTS + x));
             __syncthreads();
-            const float2* z = fft1024(sn.bufA, sn.bufB, false, sn.tw);
+            const float2* z = fft1024<false>(sn.bufA, sn.bufB, sn.tw, sn.tw2);
             for (int k = tid; k <= NPTS / 2; k += blockDim.x) {
                 float2 a, b;
                 separate(z, k, a, b);
@@ -734,6 +855,7 @@ __device__ void network(const Params& P, NetShared& sn) {
         signal_count(P.counter + 3);
         NMARK(13);
     }
+    MARK_FLUSH();
 }
 
 __device__ void rotate(const Shared& sm, int i, double c, double s, double2 eta, double2 xi,
@@ -792,9 +914,7 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
     __syncthreads();
 
     unsigned phase = 0, rhs = 0;
-#ifdef DNO_PHASE_TIMING
-    unsigned long long mark_ = now_ns();
-#endif
+    MARK_START();
     auto ywrite = [&](int stage) { return P.Y + ((phase & 1) * 2 + stage) * YSTAGE; };
     auto yread = [&](int stage) { return P.Y + (((phase & 1) ^ 1) * 2 + stage) * YSTAGE; };
 
@@ -974,6 +1094,7 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
             if (sm.p == 0 && tid < 2) P.frames[(interval * 2 + tid) * NH + 512] = make_double2(0.0, 0.0);
         }
     }
+    MARK_FLUSH();
 }
 
 // Workspace: counters, then the solver's Y, YB and X, then (hero only) the network buffers.
@@ -986,7 +1107,7 @@ size_t workspace_layout(Params& P, unsigned char* base, bool hero) {
     P.X = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * NH));
     if (hero) {
         P.R = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH));
-        P.fld = reinterpret_cast<float*>(take(sizeof(float) * 2 * NFLD * NPTS));
+        P.fld = reinterpret_cast<float*>(take(sizeof(float) * 2 * NORD * NPTS));
         P.hin = reinterpret_cast<float*>(take(sizeof(float) * 2 * NCTX * NPTS));
         P.ctxout = reinterpret_cast<float*>(take(sizeof(float) * 2 * NCTX * NPTS));
         P.nest = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * NNEST * NH));

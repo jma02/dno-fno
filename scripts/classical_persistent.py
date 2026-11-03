@@ -44,7 +44,7 @@ def workspace_bytes(hero: bool) -> int:
     """Counters plus 256-byte aligned buffers, as workspace_layout in the .cu file."""
     sizes = [16 * 2 * 2 * 4096, 16 * 2 * 2048, 16 * 2 * 513]
     if hero:
-        sizes += [16 * 2 * 2 * 513, 4 * 2 * 33 * 1024, 4 * 2 * 8 * 1024, 4 * 2 * 8 * 1024, 8 * 2 * 4 * 513,
+        sizes += [16 * 2 * 2 * 513, 4 * 2 * 28 * 1024, 4 * 2 * 8 * 1024, 4 * 2 * 8 * 1024, 8 * 2 * 4 * 513,
                   4 * 2 * 28 * 1024, 8 * 2 * 14 * 513]
     return 256 + sum(-(-size // 256) * 256 for size in sizes)
 
