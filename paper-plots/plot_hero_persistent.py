@@ -36,6 +36,7 @@ if __name__ == "__main__":
     parser.add_argument("--classical", type=Path, default=ROOT / "outputs/classical_persistent_20261102/accuracy_pad8")
     parser.add_argument("--output-name", default="12e-hero-persistent")
     parser.add_argument("--title", default="Figure 12e · Hero on the persistent kernel")
+    parser.add_argument("--hero-label", default="128-case median", help="Case count behind the hero error, for the legend.")
     args = parser.parse_args()
     plt.rcParams.update({
         "font.family": "DejaVu Sans", "font.size": 10, "pdf.fonttype": 42,
@@ -60,7 +61,7 @@ if __name__ == "__main__":
         ax.plot(*np.asarray(classical)[:, :2].T, "o-", color="#899198", markerfacecolor="white", ms=5, lw=1)
         for order, (x, y, finite) in zip(ORDERS, classical, strict=True):
             ax.annotate(f"M{order}" + ("" if finite == 32 else f" ({finite}/32 finite)"), (x, y),
-                        xytext=(6, -12 if order == 3 else -2), textcoords="offset points", color="#667078", fontsize=10)
+                        xytext={2: (-24, -26), 3: (6, -12)}.get(order, (6, -2)), textcoords="offset points", color="#667078", fontsize=10)
         hero_error = 100 * sweep["hero"]["median_finite"] if "hero" in sweep else HERO_ERROR[family]
         after = (seconds["hero"], hero_error)
         before = (PREVIOUS_SECONDS[family], hero_error) if timing["horizon"] == PREVIOUS_HORIZON[family] else None
@@ -99,7 +100,7 @@ if __name__ == "__main__":
         Line2D([], [], color="#c45b22", ls="--", lw=0.9, alpha=0.6, label="M2 time"),
         Line2D([], [], color="#222831", marker="*", mfc="white", ls="none", ms=11,
                label="Hero · Fig. 12d optimized inference"),
-        Line2D([], [], color="#222831", marker="*", ls="none", ms=11, label="Hero · persistent kernel (128-case median)"),
+        Line2D([], [], color="#222831", marker="*", ls="none", ms=11, label=f"Hero · persistent kernel ({args.hero_label})"),
     ], loc="upper left", bbox_to_anchor=(0.09, 0.895), ncols=2, frameon=False, fontsize=10)
     fig.supxlabel("Single-rollout runtime (seconds)", y=0.045, fontsize=12)
     fig.supylabel("Median final surface error (%)", x=0.02, fontsize=12)
