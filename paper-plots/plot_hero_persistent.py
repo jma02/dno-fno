@@ -1,4 +1,8 @@
-"""Figure 12e/12f: the epoch-37 neural network model against classical CS orders, both on the persistent kernel."""
+"""Figure 12f (default, all families at T = 200) / 12e: the epoch-37 neural network model against classical CS orders,
+both on the persistent kernel. 12e (Stokes and JONSWAP at T = 20):
+    --timings outputs/hero_persistent_20261103 --classical outputs/classical_persistent_20261102/accuracy_pad8 \
+    --output-name 12e-nn-vs-classical --title "Figure 12e · Neural network model vs classical solvers" --hero-label "128-case median"
+"""
 
 from __future__ import annotations
 
@@ -28,11 +32,11 @@ HERO_ERROR = {"stokes": 0.0004123, "tanaka": 0.01002, "benjamin_feir": 0.02137, 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--timings", type=Path, default=ROOT / "outputs/hero_persistent_20261103")
-    parser.add_argument("--classical", type=Path, default=ROOT / "outputs/classical_persistent_20261102/accuracy_pad8")
-    parser.add_argument("--output-name", default="12e-nn-vs-classical")
-    parser.add_argument("--title", default="Figure 12e · Neural network model vs classical solvers")
-    parser.add_argument("--hero-label", default="128-case median", help="Case count behind the hero error, for the legend.")
+    parser.add_argument("--timings", type=Path, default=ROOT / "outputs/hero_persistent_20261103/timing_T200")
+    parser.add_argument("--classical", type=Path, default=ROOT / "outputs/hero_persistent_20261103/accuracy_T200")
+    parser.add_argument("--output-name", default="12f-nn-vs-classical-T200")
+    parser.add_argument("--title", default="Figure 12f · Neural network model vs classical solvers, T = 200")
+    parser.add_argument("--hero-label", default="32-case median", help="Case count behind the hero error, for the legend.")
     args = parser.parse_args()
     plt.rcParams.update({
         "font.family": "DejaVu Sans", "font.size": 10, "pdf.fonttype": 42,
