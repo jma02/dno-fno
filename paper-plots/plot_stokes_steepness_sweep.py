@@ -1,6 +1,6 @@
 """Figure 12h: Stokes steepness sweep past the training range, neural network model vs classical orders, T = 200.
 
-Data from scripts/stokes_steepness_sweep.py (deep water, depth 10, carrier modes 12/16/20) and
+Data from scripts/stokes_steepness_sweep.py (deep water, depth 10, wavenumbers 12/16/20) and
 scripts/eval_classical_panel.py --hero-nnet 64. Shaded: k a above the training maximum 0.15. Hollow markers: amplitude
 above the training cap 0.011494, so amplitude is extrapolated too. Cases whose M6 truth went non-finite are dropped.
 """
@@ -75,8 +75,8 @@ if __name__ == "__main__":
                         annotation_clip=False)
         ax.set(xscale="log", yscale="log", xlim=(0.027, 0.40), xlabel="Initial steepness k a")
         ax.grid(lw=0.6)
-        ax.set_title(f"Carrier mode {mode}", loc="left", fontsize=13, pad=10)
-        ax.set_title(f"a cap reached at k a = {mode * TRAINING_AMPLITUDE:.2f}", loc="right", fontsize=9.5,
+        ax.set_title(f"Wavenumber k = {mode}", loc="left", fontsize=13, pad=10)
+        ax.set_title(f"amplitude cap at k a = {mode * TRAINING_AMPLITUDE:.2f}", loc="right", fontsize=9,
                      color="#777f86", pad=10)
         print(f"mode {mode}: " + "; ".join(
             f"ka {s:.3f} model {errors['hero'][i]:.2e} M2 {errors['2'][i]:.2e} M3 {errors['3'][i]:.2e} "
