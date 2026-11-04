@@ -76,15 +76,13 @@ if __name__ == "__main__":
         ax.set(xscale="log", yscale="log", xlim=(0.027, 0.40), xlabel="Initial steepness k a")
         ax.grid(lw=0.6)
         ax.set_title(f"Wavenumber k = {mode}", loc="left", fontsize=13, pad=10)
-        ax.set_title(f"amplitude cap at k a = {mode * TRAINING_AMPLITUDE:.2f}", loc="right", fontsize=9,
-                     color="#777f86", pad=10)
         print(f"mode {mode}: " + "; ".join(
             f"ka {s:.3f} model {errors['hero'][i]:.2e} M2 {errors['2'][i]:.2e} M3 {errors['3'][i]:.2e} "
             f"M4 {errors['4'][i]:.2e}" for i, s in zip(np.flatnonzero(rows), x)))
     axes[0].set_ylabel("Final surface error at T = 200 (%)", fontsize=12)
     fig.suptitle("Figure 12h · Stokes steepness sweep past the training range", x=0.07, y=0.965, ha="left", fontsize=19)
     fig.text(0.07, 0.885, "Deep water (h = 10), T = 200. Shaded: steeper than any training wave. "
-             "Hollow: amplitude also above the training cap.", color="#59616a", fontsize=11)
+             "Hollow: taller than any training wave (a > 0.0115).", color="#59616a", fontsize=11)
     fig.legend(handles=[
         *(Line2D([], [], color=c, marker="o", ms=5, lw=1.1, alpha=0.6, label=f"Classical {n}") for _, n, c in CLASSICAL),
         Line2D([], [], color=MODEL, marker="*", ms=11, lw=3.2, label="Neural network model"),
