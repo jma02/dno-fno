@@ -20,7 +20,9 @@ from solver.gen_data.stokes_sampling import (  # noqa: E402
     DEEP_DEPTH_WAVENUMBER_MINIMUM,
     FINITE_DEPTH_BOUNDS,
     FINITE_DEPTH_WAVENUMBER_BOUNDS,
-    PAPER_AMPLITUDE_BOUNDS,
+    DEEP_AMPLITUDE_MAXIMUM,
+    FINITE_AMPLITUDE_DEPTH_RATIO_MAXIMUM,
+    PAPER_AMPLITUDE_MINIMUM,
     PAPER_DOMAIN_LENGTH,
     PAPER_GRAVITY,
     STOKES_PARAMETER_GROUPS,
@@ -53,14 +55,10 @@ class StokesSamplingTest(unittest.TestCase):
         self.assertEqual(
             STOKES_PARAMETER_GROUPS,
             {
-                "finite_low": ("finite", (0.005, 0.03), tuple(range(14, 27))),
-                "finite_moderate": (
-                    "finite",
-                    (0.03, 0.15),
-                    tuple(range(14, 27)),
-                ),
-                "deep_low": ("deep", (0.005, 0.03), tuple(range(1, 21))),
+                "finite_moderate": ("finite", (0.03, 0.15), tuple(range(14, 27))),
+                "finite_steep": ("finite", (0.15, 0.25), tuple(range(14, 27))),
                 "deep_moderate": ("deep", (0.03, 0.15), tuple(range(3, 21))),
+                "deep_steep": ("deep", (0.15, 0.25), tuple(range(6, 21))),
             },
         )
 
@@ -97,8 +95,9 @@ class StokesSamplingTest(unittest.TestCase):
                     parameter_group_id,
                     attempt_number=attempt_number,
                 )
-                self.assertIsNotNone(sample)
-                assert sample is not None
+                if sample is None:  # finite depth too shallow for the interval, or no amplitude in Ursell support
+                    self.assertEqual(branch, "finite")
+                    continue
                 seen_modes.add(sample.carrier_mode)
                 self.assertEqual(sample.branch, branch)
                 self.assertIn(sample.carrier_mode, carrier_modes)
@@ -106,10 +105,12 @@ class StokesSamplingTest(unittest.TestCase):
 
                 wavenumber = 2.0 * math.pi * sample.carrier_mode / PAPER_DOMAIN_LENGTH
                 amplitude_lower = max(
-                    PAPER_AMPLITUDE_BOUNDS[0], steepness_bounds[0] / wavenumber
+                    PAPER_AMPLITUDE_MINIMUM, steepness_bounds[0] / wavenumber
                 )
                 amplitude_upper = min(
-                    PAPER_AMPLITUDE_BOUNDS[1], steepness_bounds[1] / wavenumber
+                    steepness_bounds[1] / wavenumber,
+                    DEEP_AMPLITUDE_MAXIMUM if branch == "deep"
+                    else FINITE_AMPLITUDE_DEPTH_RATIO_MAXIMUM * sample.depth,
                 )
                 self.assertTrue(amplitude_lower <= sample.amplitude < amplitude_upper)
 
@@ -144,8 +145,7 @@ class StokesSamplingTest(unittest.TestCase):
             self.assertEqual(seen_modes, set(carrier_modes))
 
     def test_finite_depth_ursell_failure_redraws_only_amplitude(self) -> None:
-        calls: list[tuple[float, float, float, float]] = []
-        ursell_values = iter((27.0, 25.0))
+        calls: list[tuple[float, float, float, np.ndarray]] = []
 
         def controlled_ursell(
             wavenumber: jax.Array,
@@ -153,15 +153,9 @@ class StokesSamplingTest(unittest.TestCase):
             gravity: jax.Array,
             amplitude: jax.Array,
         ) -> jax.Array:
-            calls.append(
-                (
-                    float(np.asarray(wavenumber)),
-                    float(np.asarray(depth)),
-                    float(np.asarray(gravity)),
-                    float(np.asarray(amplitude)),
-                )
-            )
-            return jnp.asarray(next(ursell_values), dtype=jnp.float64)
+            calls.append((float(np.asarray(wavenumber)), float(np.asarray(depth)), float(np.asarray(gravity)),
+                          np.asarray(amplitude)))
+            return jnp.asarray([27.0, 25.0], dtype=jnp.float64)
 
         with (
             patch(
@@ -171,29 +165,30 @@ class StokesSamplingTest(unittest.TestCase):
             patch("solver.gen_data.stokes_sampling.MAXIMUM_URSELL_REDRAWS", 1),
         ):
             sample = sample_stokes(
-                "finite_low",
+                "finite_steep",
                 attempt_number=500,
             )
 
         self.assertIsNotNone(sample)
         assert sample is not None
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0][:3], calls[1][:3])
-        self.assertNotEqual(calls[0][3], calls[1][3])
-        self.assertEqual(sample.amplitude, calls[1][3])
+        self.assertEqual(len(calls), 1)
+        candidates = calls[0][3]
+        self.assertEqual(candidates.shape, (2,))
+        self.assertNotEqual(candidates[0], candidates[1])
+        self.assertEqual(sample.amplitude, candidates[1])
 
     def test_deep_water_skips_ursell_and_exhaustion_returns_none(self) -> None:
         with patch(
             "solver.gen_data.stokes_sampling._compiled_finite_depth_ursell"
         ) as ursell:
-            deep = sample_stokes("deep_low", attempt_number=501)
+            deep = sample_stokes("deep_steep", attempt_number=501)
         self.assertIsNotNone(deep)
         ursell.assert_not_called()
 
         with (
             patch(
                 "solver.gen_data.stokes_sampling._compiled_finite_depth_ursell",
-                return_value=jnp.asarray(math.inf, dtype=jnp.float64),
+                return_value=jnp.full(3, math.inf, dtype=jnp.float64),
             ) as ursell,
             patch("solver.gen_data.stokes_sampling.MAXIMUM_URSELL_REDRAWS", 2),
         ):
@@ -202,7 +197,7 @@ class StokesSamplingTest(unittest.TestCase):
                 attempt_number=502,
             )
         self.assertIsNone(exhausted)
-        self.assertEqual(ursell.call_count, 3)
+        ursell.assert_called_once()
 
 
 if __name__ == "__main__":

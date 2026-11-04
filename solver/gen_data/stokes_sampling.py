@@ -1,9 +1,12 @@
 """Parameter sampling for the paper-dataset fifth-order Stokes family.
 
-The four parameter groups cross finite- and deep-water branches with low and
-moderate carrier-steepness intervals.  Finite-depth amplitudes are redrawn in
-their assigned interval until the conservative fifth-order support condition
-``Ur_+ <= 26`` holds.
+The four parameter groups cross finite- and deep-water branches with moderate
+(0.03-0.15) and steep (0.15-0.25) carrier-steepness intervals. Amplitude is also
+capped where the M6 truth stays clean to T=200 (2026-11-04 audit): a <= 0.04 in
+deep water, where larger amplitudes at low carrier modes blow up within t=20,
+and a/h <= 0.2 at finite depth, where a/h >= 0.24 grows grid-scale ringing.
+Finite-depth amplitudes are redrawn in their interval until the conservative
+fifth-order support condition ``Ur_+ <= 26`` holds.
 """
 
 from __future__ import annotations
@@ -25,7 +28,9 @@ from solver.gen_data.pipeline.types import PhysicalFamilyId
 StokesBranch: TypeAlias = Literal["finite", "deep"]
 PAPER_GRAVITY = 1.0
 PAPER_DOMAIN_LENGTH = 2.0 * np.pi
-PAPER_AMPLITUDE_BOUNDS = (0.000766, 0.011494)
+PAPER_AMPLITUDE_MINIMUM = 0.000766
+DEEP_AMPLITUDE_MAXIMUM = 0.04
+FINITE_AMPLITUDE_DEPTH_RATIO_MAXIMUM = 0.2
 FINITE_DEPTH_BOUNDS = (0.02, 1.5)
 DEEP_DEPTH_BOUNDS = (4.0, 50.0)
 FINITE_DEPTH_WAVENUMBER_BOUNDS = (0.5, 5.0)
@@ -33,15 +38,14 @@ DEEP_DEPTH_WAVENUMBER_MINIMUM = 5.0
 MAXIMUM_URSELL_REDRAWS = 1000
 
 _FINITE_CARRIER_MODES = tuple(range(14, 27))
-_DEEP_LOW_CARRIER_MODES = tuple(range(1, 21))
-_DEEP_MODERATE_CARRIER_MODES = tuple(range(3, 21))
+_DEEP_CARRIER_MODES = tuple(range(3, 21))
 STOKES_PARAMETER_GROUPS: dict[
     str, tuple[StokesBranch, tuple[float, float], tuple[int, ...]]
 ] = {
-    "finite_low": ("finite", (0.005, 0.03), _FINITE_CARRIER_MODES),
     "finite_moderate": ("finite", (0.03, 0.15), _FINITE_CARRIER_MODES),
-    "deep_low": ("deep", (0.005, 0.03), _DEEP_LOW_CARRIER_MODES),
-    "deep_moderate": ("deep", (0.03, 0.15), _DEEP_MODERATE_CARRIER_MODES),
+    "finite_steep": ("finite", (0.15, 0.25), _FINITE_CARRIER_MODES),
+    "deep_moderate": ("deep", (0.03, 0.15), _DEEP_CARRIER_MODES),
+    "deep_steep": ("deep", (0.15, 0.25), tuple(range(6, 21))),  # a <= 0.04 leaves k < 6 almost no steep interval
 }
 
 _compiled_finite_depth_ursell = jax.jit(finite_depth_stokes_ursell_upper_bound)
@@ -91,36 +95,28 @@ def sample_stokes_simulation(
             DEEP_DEPTH_WAVENUMBER_MINIMUM / wavenumber,
         )
         depth_upper = DEEP_DEPTH_BOUNDS[1]
-    amplitude_lower = max(
-        PAPER_AMPLITUDE_BOUNDS[0],
-        steepness_bounds[0] / wavenumber,
-    )
-    amplitude_upper = min(
-        PAPER_AMPLITUDE_BOUNDS[1],
-        steepness_bounds[1] / wavenumber,
-    )
     depth = (
         depth_lower
         if depth_lower == depth_upper
         else float(np.exp(rng.uniform(np.log(depth_lower), np.log(depth_upper))))
     )
     phase = float(rng.uniform(0.0, 2.0 * math.pi))
+    amplitude_lower = max(PAPER_AMPLITUDE_MINIMUM, steepness_bounds[0] / wavenumber)
+    amplitude_upper = min(steepness_bounds[1] / wavenumber,
+                          DEEP_AMPLITUDE_MAXIMUM if branch == "deep" else FINITE_AMPLITUDE_DEPTH_RATIO_MAXIMUM * depth)
+    if amplitude_lower >= amplitude_upper:  # finite depth too shallow for this steepness interval
+        return None
 
-    for _ in range(MAXIMUM_URSELL_REDRAWS + 1):
-        amplitude = float(rng.uniform(amplitude_lower, amplitude_upper))
-        if branch == "deep":
-            return StokesSample(branch, carrier_mode, depth, phase, amplitude)
-        with jax.enable_x64():
-            ursell = _compiled_finite_depth_ursell(
-                jnp.asarray(wavenumber, dtype=jnp.float64),
-                jnp.asarray(depth, dtype=jnp.float64),
-                jnp.asarray(PAPER_GRAVITY, dtype=jnp.float64),
-                jnp.asarray(amplitude, dtype=jnp.float64),
-            )
-        ursell_value = float(np.asarray(jax.device_get(ursell), dtype=np.float64))
-        if (
-            math.isfinite(ursell_value)
-            and ursell_value <= FINITE_DEPTH_STOKES_URSELL_LIMIT
-        ):
-            return StokesSample(branch, carrier_mode, depth, phase, amplitude)
-    return None
+    # All redraws come from one vector of the same stream, so the accepted amplitude matches drawing them one by one.
+    amplitudes = rng.uniform(amplitude_lower, amplitude_upper, size=1 if branch == "deep" else MAXIMUM_URSELL_REDRAWS + 1)
+    if branch == "deep":
+        return StokesSample(branch, carrier_mode, depth, phase, float(amplitudes[0]))
+    with jax.enable_x64():
+        ursell = np.asarray(jax.device_get(_compiled_finite_depth_ursell(
+            jnp.asarray(wavenumber, dtype=jnp.float64),
+            jnp.asarray(depth, dtype=jnp.float64),
+            jnp.asarray(PAPER_GRAVITY, dtype=jnp.float64),
+            jnp.asarray(amplitudes, dtype=jnp.float64),
+        )), dtype=np.float64)
+    valid = np.flatnonzero(np.isfinite(ursell) & (ursell <= FINITE_DEPTH_STOKES_URSELL_LIMIT))
+    return StokesSample(branch, carrier_mode, depth, phase, float(amplitudes[valid[0]])) if valid.size else None

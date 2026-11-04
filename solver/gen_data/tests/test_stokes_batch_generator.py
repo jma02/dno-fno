@@ -33,7 +33,7 @@ class StaticStokesBatchExecutionTests(unittest.TestCase):
         path = self.root / "batch.npz"
         sample = StokesSample("deep", 3, 4.0, 0.5, 0.005)
         field = np.zeros((1, 1024), dtype=np.float64)
-        parameter_groups = ("finite_low", "deep_low")
+        parameter_groups = ("finite_steep", "deep_steep")
 
         with (
             patch(
@@ -85,11 +85,11 @@ class StaticStokesBatchExecutionTests(unittest.TestCase):
 
     def test_compiled_batch_matches_eager_float64_evaluation(self) -> None:
         samples_by_group = {
-            "finite_low": (
+            "finite_steep": (
                 StokesSample("finite", 20, 0.25, 0.3, 0.003),
                 StokesSample("finite", 18, 0.3, 0.5, 0.002),
             ),
-            "deep_low": (
+            "deep_steep": (
                 StokesSample("deep", 8, 5.0, 0.3, 0.01),
                 StokesSample("deep", 4, 8.0, 0.5, 0.008),
             ),
