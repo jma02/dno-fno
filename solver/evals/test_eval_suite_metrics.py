@@ -564,8 +564,9 @@ class ComputeMetricsTest(unittest.TestCase):
         inputs = 0.1 * jax.random.normal(jax.random.PRNGKey(14), (2, nx, 2), dtype=jnp.float32)
         depth = jnp.log(jnp.asarray([[0.2], [8.0]], dtype=jnp.float32))
         stats = {"feature_absmax": [1.0, 1.0], "target_absmax": 1.0}
-        # Use the identical sandwich algebra on CPU; only the native FFT binding is replaced.
-        with patch("scripts.benchmark_dno_fusion.sandwich", side_effect=lambda eta, xi, symbols, **kwargs:
+        # Use the identical sandwich algebra on CPU; only the native FFT binding is replaced. Full FP32 matmuls: GPU
+        # TF32 defaults put ~1e-5 regrouping noise on both paths, above the 5e-7 equivalence tolerance.
+        with jax.default_matmul_precision("highest"), patch("scripts.benchmark_dno_fusion.sandwich", side_effect=lambda eta, xi, symbols, **kwargs:
                    symbols * jnp.fft.rfft(eta[:, None, :] * jnp.fft.irfft(
                        symbols * xi[:, None, :], n=nx), n=nx)):
             cases = [(nested, log_inputs, whiten, False, whiten, 4 if whiten else 0, 2, 0.0)
