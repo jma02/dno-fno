@@ -4,7 +4,7 @@ Same rollout as scripts/eval_cs_orders.py, but initial states, depths and the M6
 reference archive (REFERENCE/<family>_trajs.npz) instead of recomputing M6. One JSON per family; orders
 already present in it are skipped. The median is over cases that stay finite with positive depth.
 --persistent evaluates the timed configuration instead: the pad-1 persistent kernel
-(scripts/classical_persistent.py), one case at a time. --hero-nnet adds the epoch-37 hero on that kernel as "hero".
+(scripts/classical_persistent.py), one case at a time. --hero-nnet adds the selected hero on that kernel as "hero".
 Substeps follow the archive's frame spacing (internal step 0.01), so longer-horizon archives work unchanged.
 
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/eval_classical_panel.py --families stokes tanaka \
@@ -37,14 +37,17 @@ jax.config.update("jax_enable_x64", True)
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--reference", type=Path, default=Path("/home/johnma/dno-fno/outputs/shared_samzheng_20261026/reference"))
 parser.add_argument("--families", nargs="+", required=True)
-parser.add_argument("--orders", type=int, nargs="+", default=[1, 2, 3, 4, 5])
+parser.add_argument("--orders", type=int, nargs="*", default=[1, 2, 3, 4, 5])
 parser.add_argument("--frames", type=int, default=251)
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--persistent", action="store_true", help="Pad-1 persistent kernel, batch one per case.")
-parser.add_argument("--hero-nnet", type=int, default=0, help="Also evaluate the epoch-37 hero with this many network CTAs.")
+parser.add_argument("--hero-nnet", type=int, default=0, help="Also evaluate the hero with this many network CTAs.")
+parser.add_argument("--hero-run", type=Path, default=ROOT / "outputs/c27_nested_b16_ema_low_lr_ep60_20261014")
+parser.add_argument("--hero-checkpoint-dir", type=Path,
+                    help="Full-state checkpoint directory; selects its weight EMA. Defaults to rollout_best_epoch37_ckpt.")
 args = parser.parse_args()
-hero_run = ROOT / "outputs/c27_nested_b16_ema_low_lr_ep60_20261014"
-hero = load_run(hero_run, checkpoint="best_weight_ema", checkpoint_dir=hero_run / "rollout_best_epoch37_ckpt") if args.hero_nnet else None
+hero = load_run(args.hero_run, checkpoint="best_weight_ema",
+                checkpoint_dir=args.hero_checkpoint_dir or args.hero_run / "rollout_best_epoch37_ckpt") if args.hero_nnet else None
 args.output.mkdir(parents=True, exist_ok=True)
 for family in args.families:
     cfg = FAMILY_CONFIGS[family]
@@ -92,6 +95,8 @@ for family in args.families:
             "median_finite": float(np.median(errors[finite])) if finite.any() else None,
             "wall_s": time.perf_counter() - started,
         }
+        if order == "hero" and hero is not None:
+            record["orders"]["hero"]["epoch"] = hero.epoch
         out.write_text(json.dumps(record, indent=1))
         print(f"{family} {order}: finite {finite.sum()}/32 median {record['orders'][str(order)]['median_finite']:.4e} "
               f"wall {record['orders'][str(order)]['wall_s']:.1f}s", flush=True)

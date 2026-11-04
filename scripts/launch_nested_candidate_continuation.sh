@@ -4,22 +4,27 @@ cd /home/johnma/dno-fno
 
 run_name=c27_nested_b16_ema_low_lr_ep60_20261014
 run_dir=outputs/$run_name
-source_dir=outputs/c27_nested_b16_ema_low_lr_continue_20261014
-reference_dir=outputs/c27_phase1_lr8_momentum_half_ema995_grad05_adam05_b2099_batch16_hd04_band128_nested1_gamma32_full_20261012/eval_fast_weight_ema_nestedfused_contextbatch
+reference_dir=outputs/hero_persistent_20261103/reference_T200
+stop_after_epoch=${STOP_AFTER_EPOCH:-42}
 export CUDA_VISIBLE_DEVICES
 CUDA_VISIBLE_DEVICES=$(nvidia-smi -i 0 --query-gpu=uuid --format=csv,noheader)
 gpu_processes=$(nvidia-smi -i "$CUDA_VISIBLE_DEVICES" --query-compute-apps=pid --format=csv,noheader)
 [[ -z "$gpu_processes" ]] || { printf 'GPU 0 is occupied; continuation not started\n' >&2; exit 1; }
-mkdir "$run_dir"
-exec >> "$run_dir/console.log" 2>&1
-# Keep the winning raw parameters, optimizer, gradient EMA, and weight EMA together.
-cp -a "$source_dir/latest_ckpt" "$run_dir/latest_ckpt"
+exec >> "$run_dir/continuation_20261103.log" 2>&1
 export JAX_PLATFORMS=cuda PYTHONUNBUFFERED=1
 export UV_CACHE_DIR=/tmp/dno-uv-cache MPLCONFIGDIR=/tmp/dno-matplotlib
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=true XLA_PYTHON_CLIENT_MEM_FRACTION=0.40
 
-for ((epoch=4; epoch<=60; epoch++)); do
+read -r completed best_epoch < <(uv run --no-sync python -c \
+  'import json, sys; m=json.load(open(sys.argv[1])); print(m["epoch"], m["best_epoch"])' \
+  "$run_dir/latest_ckpt/metadata.json")
+printf '%s resuming after epoch %s; best EMA-validation epoch %s\n' "$(date +%H:%M)" "$completed" "$best_epoch"
+for ((epoch=completed+1; epoch<=stop_after_epoch; epoch++)); do
+  if (( completed - best_epoch >= 5 )); then
+    printf '%s early stopping: five epochs without EMA-validation improvement\n' "$(date +%H:%M)"
+    break
+  fi
   printf '%s continuing candidate through epoch %s at LR 8e-6\n' "$(date +%H:%M)" "$epoch"
   uv run --no-sync python train-jax-10m/1d_dno_fno_jax_ema_grad.py \
     --model cs_dno --norm scale \
@@ -46,15 +51,50 @@ for ((epoch=4; epoch<=60; epoch++)); do
     'import json, sys; m=json.load(open(sys.argv[1])); print(m["epoch"], m["best_epoch"])' \
     "$run_dir/latest_ckpt/metadata.json")
   (( completed == epoch )) || break
-  printf '%s evaluating epoch %s weight EMA on all 128 rollouts\n' "$(date +%H:%M)" "$epoch"
-  XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_FLAGS=--xla_gpu_experimental_stream_annotation=true \
-    uv run --no-sync python scripts/eval_fast_rollouts.py \
-      --run-dir "$run_dir" --checkpoint weight_ema --fuse-nested-fft --batch-context-fft \
-      --reference-dir "$reference_dir" \
-      --output-dir "$run_dir/eval_epoch${epoch}_weight_ema"
-  if (( completed - best_epoch >= 5 )); then
-    printf '%s early stopping: five epochs without EMA-validation improvement\n' "$(date +%H:%M)"
-    break
-  fi
+  printf '%s evaluating epoch %s weight EMA on all 128 T=200 rollouts\n' "$(date +%H:%M)" "$epoch"
+  eval_dir=$run_dir/eval_epoch${epoch}_weight_ema_persistent_T200
+  for family in stokes tanaka benjamin_feir jonswap_tma; do
+    family_reference=$reference_dir
+    if [[ "$family" == tanaka || "$family" == benjamin_feir ]]; then
+      family_reference=outputs/hero_speed_20261019/contextreal_eval
+    fi
+    XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_FLAGS=--xla_gpu_experimental_stream_annotation=true \
+      uv run --no-sync python scripts/eval_classical_panel.py \
+        --hero-run "$run_dir" --hero-checkpoint-dir "$run_dir/latest_ckpt" \
+        --hero-nnet 64 --orders --families "$family" \
+        --reference "$family_reference" --output "$eval_dir"
+  done
+  uv run --no-sync python - "$run_dir" "$epoch" <<'PY'
+import json
+from pathlib import Path
+import shutil
+import sys
+import numpy as np
+
+run, epoch = Path(sys.argv[1]), int(sys.argv[2])
+candidate = run / f"eval_epoch{epoch}_weight_ema_persistent_T200"
+best = run / "rollout_best_persistent_T200_ckpt"
+baseline = Path("outputs/hero_persistent_20261103/accuracy_T200")
+if best.exists():
+    selected_epoch = json.loads((best / "metadata.json").read_text())["epoch"]
+    baseline = run / f"eval_epoch{selected_epoch}_weight_ema_persistent_T200"
+ratios = []
+for family in ("stokes", "tanaka", "benjamin_feir", "jonswap_tma"):
+    current = json.loads((candidate / f"{family}.json").read_text())["orders"]["hero"]
+    prior = json.loads((baseline / f"{family}.json").read_text())["orders"]["hero"]
+    if current["finite"] != 32:
+        raise FloatingPointError(f"{family}: incomplete finite rollout cohort")
+    ratio = np.asarray(current["terminal_eta_errors"]) / np.asarray(prior["terminal_eta_errors"])
+    ratios.extend(ratio)
+    print(f"{family}: median terminal surface error {100 * current['median_finite']:.8g}%; "
+          f"paired geometric ratio {np.exp(np.log(ratio).mean()):.6f}", flush=True)
+score = float(np.exp(np.log(ratios).mean()))
+print(f"Epoch {epoch}: pooled paired terminal ratio {score:.6f} versus {baseline}", flush=True)
+if score < 1:
+    if best.exists():
+        shutil.rmtree(best)
+    shutil.copytree(run / "latest_ckpt", best)
+    print(f"Saved epoch {epoch} as best persistent T=200 checkpoint", flush=True)
+PY
 done
 printf '%s continuation complete at epoch %s; best EMA-validation epoch %s\n' "$(date +%H:%M)" "$completed" "$best_epoch"
