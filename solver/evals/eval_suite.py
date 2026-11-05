@@ -48,6 +48,7 @@ RolloutPayload = dict[str, np.ndarray | float]
 TRUTH_DRIFT_TOL = 1e-3
 TERMINAL_FAILURE_THRESHOLDS = (0.25, 0.5, 0.75, 1.0)
 ICSelection = Literal["first", "stratified"]
+TruthBackend = Literal["jax", "optimized"]
 
 
 @dataclass(frozen=True)
@@ -203,8 +204,9 @@ def _truth_protocol(
     nx: int,
     length: float,
     ics: list[IC],
+    backend: TruthBackend = "jax",
 ) -> str:
-    protocol = {
+    protocol: dict[str, object] = {
         "family": family,
         "dt": cfg.dt,
         "tmax": cfg.tmax,
@@ -219,6 +221,8 @@ def _truth_protocol(
         "simulation_ids": [ic.simulation_id for ic in ics],
         "depths": [ic.depth for ic in ics],
     }
+    if backend == "optimized":  # pad-1 kernel; the default pad-8 protocol keeps matching existing caches
+        protocol["backend"] = "optimized_pad1"
     return json.dumps(protocol, sort_keys=True, separators=(",", ":"))
 
 
@@ -307,8 +311,31 @@ def truth_rollout_batched(
     nx: int,
     length: float,
     cfg: FamilyConfig,
+    backend: TruthBackend = "jax",
 ) -> RolloutPayload:
     dtype = jnp.float64
+    if backend == "optimized":
+        # Pad-1 FP64 optimized CUDA kernel (scripts/classical_optimized.py), one case per launch.
+        from functools import partial
+
+        from scripts.benchmark_classical import classical_hat
+        from scripts.classical_optimized import optimized_rollout
+
+        started = time.perf_counter()
+        cases = []
+        for ic in ics:
+            params = ti.make_solver_params(nx, length, jnp.asarray([[ic.depth]], dtype=dtype), dno_order=6, pad_factor=1,
+                                           filter_fraction=cfg.filter_fraction)
+            predict_hat = partial(classical_hat, k=params.k[:nx // 2 + 1], g0=params.g0[..., :nx // 2 + 1], nx=nx,
+                                  order=6, pad_factor=1, backend="interleaved_cufftdx", precision="fp64")
+            state = ti.State(jnp.asarray(ic.eta[None], dtype=dtype), jnp.asarray(ic.xi[None], dtype=dtype))
+            cases.append(jax.jit(partial(optimized_rollout, params=params, substeps=cfg.substeps,
+                                         predict_hat=predict_hat))(state, times))
+        return {
+            **{name: np.concatenate([np.asarray(case[name], dtype=np.float64) for case in cases], axis=1)
+               for name in ("eta", "xi", "gxi")},
+            "wall_s": float(time.perf_counter() - started),
+        }
     _, k_grid_values = build_grid(nx, length)
     k_grid = jnp.asarray(k_grid_values, dtype=dtype)
     depths = jnp.asarray([ic.depth for ic in ics], dtype=dtype)[:, None]
@@ -738,6 +765,7 @@ def run_family(
     rollout_batch_size: int | None,
     *,
     truth_batch_size: int | None = None,
+    truth_backend: TruthBackend = "jax",
     ic_selection: ICSelection = "first",
     ic_quantile_offset: float = 0.5,
     center_xi: bool = False,
@@ -754,6 +782,7 @@ def run_family(
         nx=nx,
         length=length,
         ics=ics,
+        backend=truth_backend,
     )
     shape = (len(times_np), len(ics), nx)
     print(
@@ -780,6 +809,7 @@ def run_family(
                 nx,
                 length,
                 cfg,
+                truth_backend,
             ),
             label=f"{family} truth",
         )
@@ -909,6 +939,8 @@ def main() -> None:
         "--center_xi", action="store_true",
         help="Remove each physical potential's mean before float32 network conversion.",
     )
+    parser.add_argument("--truth_backend", choices=("jax", "optimized"), default="jax",
+                        help="optimized: pad-1 FP64 CUDA kernel, one case per launch (GPU only).")
     parser.add_argument("--gpu", action="store_true")
     args = parser.parse_args()
     if not 0.0 < args.ic_quantile_offset < 1.0:
@@ -951,6 +983,7 @@ def main() -> None:
             checkpoint_source,
             args.rollout_batch_size,
             truth_batch_size=args.truth_batch_size,
+            truth_backend=args.truth_backend,
             ic_selection=args.ic_selection,
             ic_quantile_offset=args.ic_quantile_offset,
             center_xi=args.center_xi,

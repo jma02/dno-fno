@@ -3,8 +3,8 @@
 Same rollout as scripts/eval_cs_orders.py, but initial states, depths and the M6 truth come from a saved
 reference archive (REFERENCE/<family>_trajs.npz) instead of recomputing M6. One JSON per family; orders
 already present in it are skipped. The median is over cases that stay finite with positive depth.
---persistent evaluates the timed configuration instead: the pad-1 persistent kernel
-(scripts/classical_persistent.py), one case at a time. --hero-nnet adds the selected hero on that kernel as "hero".
+--optimized evaluates the timed configuration instead: the pad-1 optimized kernel
+(scripts/classical_optimized.py), one case at a time. --hero-nnet adds the selected hero on that kernel as "hero".
 Substeps follow the archive's frame spacing (internal step 0.01), so longer-horizon archives work unchanged.
 
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/eval_classical_panel.py --families stokes tanaka \
@@ -28,7 +28,7 @@ import numpy as np  # noqa: E402
 
 from scripts.benchmark_classical import classical_hat  # noqa: E402
 from scripts.benchmark_dno_fusion import build_variant  # noqa: E402
-from scripts.classical_persistent import HERO, hero_network, persistent_rollout  # noqa: E402
+from scripts.classical_optimized import HERO, hero_network, optimized_rollout  # noqa: E402
 from solver.evals.model_rollout import load_run  # noqa: E402
 from solver.evals.eval_suite import FAMILY_CONFIGS  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
@@ -40,7 +40,7 @@ parser.add_argument("--families", nargs="+", required=True)
 parser.add_argument("--orders", type=int, nargs="*", default=[1, 2, 3, 4, 5])
 parser.add_argument("--frames", type=int, default=251)
 parser.add_argument("--output", type=Path, required=True)
-parser.add_argument("--persistent", action="store_true", help="Pad-1 persistent kernel, batch one per case.")
+parser.add_argument("--optimized", action="store_true", help="Pad-1 optimized kernel, batch one per case.")
 parser.add_argument("--hero-nnet", type=int, default=0, help="Also evaluate the hero with this many network CTAs.")
 parser.add_argument("--hero-run", type=Path, default=ROOT / "outputs/c27_nested_b16_ema_low_lr_ep60_20261014")
 parser.add_argument("--hero-checkpoint-dir", type=Path,
@@ -63,7 +63,7 @@ for family in args.families:
         if str(order) in record["orders"]:
             continue
         started = time.perf_counter()
-        if args.persistent or order == "hero":
+        if args.optimized or order == "hero":
             eta = []
             for case in range(depths.shape[0]):
                 depth = jnp.asarray(depths[case:case + 1])
@@ -76,7 +76,7 @@ for family in args.families:
                                                    order=int(order), pad_factor=1, backend="interleaved_cufftdx",
                                                    precision="fp64")))
                 state = ti.State(initial.eta[case:case + 1], initial.xi[case:case + 1])
-                eta.append(np.asarray(jax.jit(partial(persistent_rollout, params=params, substeps=substeps,
+                eta.append(np.asarray(jax.jit(partial(optimized_rollout, params=params, substeps=substeps,
                                                       **kernel))(state, times)["eta"][-1, 0]))
             eta = np.stack(eta)
         else:

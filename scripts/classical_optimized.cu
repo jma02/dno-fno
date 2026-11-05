@@ -1,4 +1,4 @@
-// Persistent FP64 classical CS-DNO rollout: the whole batch-one GL2 integrating-factor trajectory
+// Optimized FP64 classical CS-DNO rollout: the whole batch-one GL2 integrating-factor trajectory
 // (scripts/benchmark_surrogate_rhs.rollout_if_trial with carry_spectral, local_if, four GL2 iterations,
 // interleaved pad-1 M1-M6 recurrence and the 2N Bernoulli term) in one cooperative launch.
 //
@@ -8,7 +8,7 @@
 // second pass and the next first pass stay inside one CTA; one grid barrier separates the two passes.
 // Physical fields therefore never leave the CTA that produced them. Two real fields share one complex FFT.
 //
-// hero_persistent_rollout adds the learned CS-DNO correction of the epoch-37 hero (width 160 trunk, 8-channel
+// hero_optimized_rollout adds the learned CS-DNO correction of the epoch-37 hero (width 160 trunk, 8-channel
 // context filter, 7 ordinary blocks and 1 nested block of 4 branches) on NNET further CTAs. Each RHS, the
 // solver CTAs publish the stage spectra after rotation; the network CTAs then run five phases separated by
 // their own grid barrier (inverse field FFTs, trunk head, context/nested filters, trunk tail and branch weights,
@@ -625,7 +625,7 @@ __device__ void network(const Params& P, NetShared& sn) {
         }
         return;
     }
-    // Persistent per-warp weight fragments: mix tiles warp and warp + 10, head tile warp % 4 (warps 0-7).
+    // Optimized per-warp weight fragments: mix tiles warp and warp + 10, head tile warp % 4 (warps 0-7).
     uint4 mix_raw[2][5], head_raw[5];
     uint32_t wp[2][2], we[2][2], wc[4][2];
     for (int tt = 0; tt < 2; ++tt) {
@@ -1150,7 +1150,7 @@ ffi::Error launch(cudaStream_t stream, Params& P, ffi::AnyBuffer sched, ffi::Any
     P.substeps = static_cast<int>(substeps);
     size_t needed = workspace_layout(P, static_cast<unsigned char*>(workspace->untyped_data()), nnet > 0);
     if (workspace->size_bytes() < needed || sched.element_count() != SCHED_SIZE)
-        return ffi::Error::InvalidArgument("persistent rollout: bad workspace or schedule size");
+        return ffi::Error::InvalidArgument("optimized rollout: bad workspace or schedule size");
     int smem = sizeof(Shared) > sizeof(NetShared) ? sizeof(Shared) : sizeof(NetShared);
     cudaError_t error = cudaFuncSetAttribute(rollout_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
     if (error == cudaSuccess) error = cudaMemsetAsync(P.counter, 0, 4 * sizeof(unsigned), stream);
@@ -1211,20 +1211,20 @@ ffi::Error execute_hero(cudaStream_t stream, ffi::AnyBuffer raw, ffi::AnyBuffer 
     P.consts = static_cast<const float*>(consts.untyped_data());
     if (filters.element_count() != NBR * NH || mix16.element_count() != WIDTH * WIDTH
             || head16.element_count() != WIDTH * 32 || consts.element_count() != 32 || nnet < NPTS / 16)
-        return ffi::Error::InvalidArgument("hero persistent rollout: unexpected network shapes");
+        return ffi::Error::InvalidArgument("hero optimized rollout: unexpected network shapes");
     return launch(stream, P, sched, dts, workspace, substeps, static_cast<int>(nnet));
 }
 
 }  // namespace
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(classical_persistent_rollout, execute,
+XLA_FFI_DEFINE_HANDLER_SYMBOL(classical_optimized_rollout, execute,
     ffi::Ffi::Bind().Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
         .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
         .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
         .Ret<ffi::AnyBuffer>().Ret<ffi::AnyBuffer>().Attr<int64_t>("substeps"));
 
-XLA_FFI_DEFINE_HANDLER_SYMBOL(hero_persistent_rollout, execute_hero,
+XLA_FFI_DEFINE_HANDLER_SYMBOL(hero_optimized_rollout, execute_hero,
     ffi::Ffi::Bind().Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
         .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
@@ -1235,7 +1235,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(hero_persistent_rollout, execute_hero,
         .Ret<ffi::AnyBuffer>().Ret<ffi::AnyBuffer>().Attr<int64_t>("substeps").Attr<int64_t>("nnet"));
 
 #ifdef DNO_PHASE_TIMING
-extern "C" int classical_persistent_phase_ns(unsigned long long* host) {
+extern "C" int classical_optimized_phase_ns(unsigned long long* host) {
     return cudaMemcpyFromSymbol(host, phase_ns, sizeof(phase_ns)) == cudaSuccess ? 0 : 1;
 }
 #endif

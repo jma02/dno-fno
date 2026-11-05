@@ -1,14 +1,14 @@
-"""Persistent FP64 classical rollout (scripts/classical_persistent.cu): one cooperative launch per trajectory.
+"""Optimized FP64 classical rollout (scripts/classical_optimized.cu): one cooperative launch per trajectory.
 With network=hero_network(...), the same launch also evaluates the epoch-37 hero's learned correction on further
-CTAs and adds it to the analytic M1 term (hero_persistent_rollout in the .cu file).
+CTAs and adds it to the analytic M1 term (hero_optimized_rollout in the .cu file).
 
 Same equations, FP64 precision, pad-1 interleaved M1-M6 recurrence, 2N Bernoulli grid, four GL2 iterations,
 local integrating factors and spectral carry as the timed classical path
 (rollout_if_trial(..., carry_spectral=True, local_if=True, predict_hat=classical_hat(..., backend="interleaved_cufftdx",
 pad_factor=1))). Batch one only. Saved-frame Gxi is evaluated afterwards exactly as rollout_if_trial does.
 
-    uv run --no-sync python scripts/classical_persistent.py --build
-    CUDA_VISIBLE_DEVICES=1 uv run --no-sync python scripts/classical_persistent.py --check --families stokes tanaka
+    uv run --no-sync python scripts/classical_optimized.py --build
+    CUDA_VISIBLE_DEVICES=1 uv run --no-sync python scripts/classical_optimized.py --check --families stokes tanaka
 """
 from __future__ import annotations
 
@@ -33,8 +33,8 @@ import numpy as np  # noqa: E402
 
 from solver.solvers import time_integrator as ti  # noqa: E402
 
-SOURCE = ROOT / "scripts/classical_persistent.cu"
-LIBRARY = ROOT / "outputs/classical_persistent_20261102/classical_persistent.so"
+SOURCE = ROOT / "scripts/classical_optimized.cu"
+LIBRARY = ROOT / "outputs/classical_optimized/classical_optimized.so"
 HERO = "fourier_fused_features_product_overlap_exactg0_nestedfused_contextbatch_projectiontranspose_fieldstride_gelureuse_branchmajor_contextreal_cudacontext_cudahead_cudatail_cudaexactg1_cudafields"
 MAXORDER, MAXPROD = 6, 8
 SCHED_STRIDE = 3 + 2 * MAXPROD
@@ -59,7 +59,7 @@ def build(sm: int = 89) -> None:
 @cache
 def register() -> None:
     library = ctypes.CDLL(str(LIBRARY))
-    for name in ("classical_persistent_rollout", "hero_persistent_rollout"):
+    for name in ("classical_optimized_rollout", "hero_optimized_rollout"):
         jax.ffi.register_ffi_target(name, jax.ffi.pycapsule(getattr(library, name)), platform="CUDA")
 
 
@@ -144,7 +144,7 @@ def schedule(k: jax.Array, g0: jax.Array, order: int) -> tuple[np.ndarray, jax.A
     return table, jnp.stack(all_symbols)
 
 
-def persistent_rollout(initial: ti.State, times: jax.Array, *, params: ti.SolverParams, substeps: int,
+def optimized_rollout(initial: ti.State, times: jax.Array, *, params: ti.SolverParams, substeps: int,
                        predict_hat: Callable[[jax.Array, jax.Array], jax.Array],
                        network: tuple[jax.Array, ...] | None = None, nnet: int = 64) -> dict[str, jax.Array]:
     """Batch-one rollout; predict_hat evaluates the saved-frame Gxi like rollout_if_trial.
@@ -152,7 +152,7 @@ def persistent_rollout(initial: ti.State, times: jax.Array, *, params: ti.Solver
     With network, the RHS is the hero's: analytic M1 (G0 + G1) plus the learned correction on nnet CTAs.
     """
     if params.nx != 1024 or params.pad_factor != 1 or params.nonlinear_ramp_time is not None or initial.eta.shape[0] != 1:
-        raise ValueError("persistent rollout supports batch one [1, 1024], pad 1 and no nonlinear ramp")
+        raise ValueError("optimized rollout supports batch one [1, 1024], pad 1 and no nonlinear ramp")
     register()
     nx = params.nx
     initial = ti.project_zero_mean_xi(initial)
@@ -175,9 +175,9 @@ def persistent_rollout(initial: ti.State, times: jax.Array, *, params: ti.Solver
     outputs = (jax.ShapeDtypeStruct((dt.shape[0], 2, nx // 2 + 1), jnp.complex128),
                jax.ShapeDtypeStruct((workspace_bytes(network is not None),), jnp.uint8))
     solver = (raw, sym, cosine, sine, dt, g0, k, mask, symbols, jnp.asarray(table), weights)
-    frames, _ = (jax.ffi.ffi_call("hero_persistent_rollout", outputs)(
+    frames, _ = (jax.ffi.ffi_call("hero_optimized_rollout", outputs)(
         *solver, *network, substeps=np.int64(substeps), nnet=np.int64(nnet)) if network else
-        jax.ffi.ffi_call("classical_persistent_rollout", outputs)(*solver, substeps=np.int64(substeps)))
+        jax.ffi.ffi_call("classical_optimized_rollout", outputs)(*solver, substeps=np.int64(substeps)))
     fields = jnp.fft.irfft(frames, n=nx)[:, :, None]
     eta = jnp.concatenate((initial.eta[None], fields[:, 0]))
     xi = jnp.concatenate((initial.xi[None], fields[:, 1]))
@@ -235,7 +235,7 @@ if __name__ == "__main__":
                         rollout_if_trial, params=params, substeps=cfg.substeps, carry_spectral=True, local_if=True,
                         predict_gxi=partial(physical_from_spectral, predict_hat=predict), predict_hat=predict,
                         unroll_stages=True, bernoulli_fft="cufftdx_both", materialize_spectra=True))(initial, times)
-                candidate = jax.jit(partial(persistent_rollout, params=params, substeps=cfg.substeps,
+                candidate = jax.jit(partial(optimized_rollout, params=params, substeps=cfg.substeps,
                                             predict_hat=predict, network=hero_network(loaded, jnp.log(depth)),
                                             nnet=args.nnet))(initial, times)
                 differences = {}
@@ -255,7 +255,7 @@ if __name__ == "__main__":
                                             carry_spectral=True, local_if=True, predict_hat=predict,
                                             unroll_stages=True, bernoulli_fft="cufftdx_both",
                                             materialize_spectra=True))(initial, times)
-                candidate = jax.jit(partial(persistent_rollout, params=params, substeps=cfg.substeps,
+                candidate = jax.jit(partial(optimized_rollout, params=params, substeps=cfg.substeps,
                                             predict_hat=predict))(initial, times)
                 differences = {}
                 for key in ("eta", "xi", "gxi"):

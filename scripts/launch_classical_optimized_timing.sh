@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Batch-one full-horizon timing on one idle GPU: per family, (1) the optimized epoch-37 hero and M1-M6 with the
-# persistent classical kernel in one process, then (2) M1-M6 with the published interleaved cuFFTDx classical path.
-# Usage: GPU=GPU-<uuid> scripts/launch_classical_persistent_timing.sh outputs/classical_persistent_20261102/timing
+# optimized classical kernel in one process, then (2) M1-M6 with the published interleaved cuFFTDx classical path.
+# Usage: GPU=GPU-<uuid> scripts/launch_classical_optimized_timing.sh outputs/classical_persistent_20261102/timing
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${1:?output directory}
@@ -14,7 +14,7 @@ common=(--reference cached_M6 --repeats 3 --require-idle-gpu --graph-fft --unrol
 for family in stokes jonswap_tma tanaka benjamin_feir; do
   CUDA_VISIBLE_DEVICES=$GPU XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_FLAGS=--xla_gpu_experimental_stream_annotation=true \
     uv run --no-sync python scripts/time_single_rollouts.py --families "$family" --methods "$hero" "${classical[@]}" \
-    "${common[@]}" --classical-backend persistent --candidate-run outputs/c27_nested_b16_ema_low_lr_ep60_20261014 \
+    "${common[@]}" --classical-backend optimized --candidate-run outputs/c27_nested_b16_ema_low_lr_ep60_20261014 \
     --checkpoint best_weight_ema --checkpoint-dir outputs/c27_nested_b16_ema_low_lr_ep60_20261014/rollout_best_epoch37_ckpt \
     --output "$out/persistent_$family.json"
   CUDA_VISIBLE_DEVICES=$GPU XLA_PYTHON_CLIENT_PREALLOCATE=false \

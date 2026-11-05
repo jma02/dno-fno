@@ -1,5 +1,5 @@
 """Figure 12f (default, all families at T = 200) / 12e: the epoch-37 neural network model against classical CS orders,
-both on the persistent kernel. 12e (Stokes and JONSWAP at T = 20):
+both on the optimized kernel. 12e (Stokes and JONSWAP at T = 20):
     --timings outputs/hero_persistent_20261103 --classical outputs/classical_persistent_20261102/accuracy_pad8 \
     --output-name 12e-nn-vs-classical --title "Figure 12e · Neural network model vs classical solvers" --hero-label "128-case median"
 """
@@ -27,7 +27,7 @@ FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"),
             ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP / TMA"))
 ORDERS = (1, 2, 3, 4, 5)
 # Pinned 128-case median final eta error (%) of the model (experiments-2026-10-27 row 10:18), used when the classical
-# JSON has no 32-case "hero" entry. The persistent kernel reproduces that model to 1e-7 (Stokes) / 2e-5 (Tanaka).
+# JSON has no 32-case "hero" entry. The optimized kernel reproduces that model to 1e-7 (Stokes) / 2e-5 (Tanaka).
 HERO_ERROR = {"stokes": 0.0004123, "tanaka": 0.01002, "benjamin_feir": 0.02137, "jonswap_tma": 0.006756}
 
 if __name__ == "__main__":
