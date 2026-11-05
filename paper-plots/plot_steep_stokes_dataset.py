@@ -209,9 +209,11 @@ def baseline_figure(retrained: Path | None, retrained_label: str) -> None:
             ax.scatter(x + rng.uniform(-0.07, 0.07, len(values)), values, s=22, color=color, alpha=0.75, lw=0, zorder=3)
             median = np.median(values)
             ax.plot([x - 0.12, x + 0.12], [median, median], color="#222831", lw=2, zorder=4)
-            left = len(entries) > 1 and slot == 0  # label outward so it clears the neighbouring cloud
-            ax.annotate(f"{median:.2g}%", (x - 0.13 if left else x + 0.13, median), fontsize=8, va="center",
-                        ha="right" if left else "left", color="#222831")
+            left, middle = len(entries) > 1 and slot == 0, 0 < slot < len(entries) - 1  # labels clear neighbours
+            ax.annotate(f"{median:.2g}%", (x, median) if middle else (x - 0.13 if left else x + 0.13, median),
+                        xytext=(0, 9) if middle else (0, 0), textcoords="offset points", fontsize=8,
+                        va="bottom" if middle else "center", ha="center" if middle else "right" if left else "left",
+                        color="#222831")
     ax.set_xticks(range(len(order)), [GROUPS[group][0] for group in order], fontsize=9)
     ax.set(yscale="log", ylabel="Terminal surface error at T = 200 (%)")
     ax.grid(axis="y", lw=0.6)
