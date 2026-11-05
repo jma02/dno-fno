@@ -321,16 +321,18 @@ def truth_rollout_batched(
         from scripts.benchmark_classical import classical_hat
         from scripts.classical_optimized import optimized_rollout
 
-        started = time.perf_counter()
-        cases = []
-        for ic in ics:
-            params = ti.make_solver_params(nx, length, jnp.asarray([[ic.depth]], dtype=dtype), dno_order=6, pad_factor=1,
+        def case_rollout(state: ti.State, depth: jax.Array) -> dict[str, jax.Array]:
+            # Depth is traced, so one compilation serves every case.
+            params = ti.make_solver_params(nx, length, depth, dno_order=6, pad_factor=1,
                                            filter_fraction=cfg.filter_fraction)
             predict_hat = partial(classical_hat, k=params.k[:nx // 2 + 1], g0=params.g0[..., :nx // 2 + 1], nx=nx,
                                   order=6, pad_factor=1, backend="interleaved_cufftdx", precision="fp64")
-            state = ti.State(jnp.asarray(ic.eta[None], dtype=dtype), jnp.asarray(ic.xi[None], dtype=dtype))
-            cases.append(jax.jit(partial(optimized_rollout, params=params, substeps=cfg.substeps,
-                                         predict_hat=predict_hat))(state, times))
+            return optimized_rollout(state, times, params=params, substeps=cfg.substeps, predict_hat=predict_hat)
+
+        compiled = jax.jit(case_rollout)
+        started = time.perf_counter()
+        cases = [compiled(ti.State(jnp.asarray(ic.eta[None], dtype=dtype), jnp.asarray(ic.xi[None], dtype=dtype)),
+                          jnp.asarray([[ic.depth]], dtype=dtype)) for ic in ics]
         return {
             **{name: np.concatenate([np.asarray(case[name], dtype=np.float64) for case in cases], axis=1)
                for name in ("eta", "xi", "gxi")},
