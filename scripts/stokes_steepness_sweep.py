@@ -9,6 +9,7 @@ scripts/eval_classical_panel.py reads, plus carrier_modes, amplitudes and steepn
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/stokes_steepness_sweep.py --output outputs/stokes_steepness_sweep_20261103
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/eval_classical_panel.py --reference outputs/stokes_steepness_sweep_20261103 \
         --families stokes --hero-nnet 64 --output outputs/stokes_steepness_sweep_20261103/errors
+--kh sweeps the finite-depth branch instead (e.g. --modes 16 20 24 --kh 1.5 --steepness 0.03 0.25 10).
 """
 import argparse
 import os
@@ -37,16 +38,17 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--modes", type=int, nargs="+", default=[12, 16, 20])
 parser.add_argument("--steepness", type=float, nargs=3, default=[0.03, 0.30, 10], metavar=("LOW", "HIGH", "COUNT"))
 parser.add_argument("--depth", type=float, default=10.0)
+parser.add_argument("--kh", type=float, help="Finite-depth branch at fixed k h (depth = kh / mode) instead of --depth.")
 parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
 modes, steepness = (array.ravel() for array in np.meshgrid(
     args.modes, np.geomspace(args.steepness[0], args.steepness[1], int(args.steepness[2])), indexing="ij"))
 amplitudes = steepness / modes  # k = mode on the 2 pi domain
-depths = np.full(modes.size, args.depth)
+depths = args.kh / modes if args.kh else np.full(modes.size, args.depth)
 x, _ = build_grid(PAPER_STATIC_STOKES_NX, PAPER_DOMAIN_LENGTH)
 eta, xi = _construct_stokes_batch(jnp.asarray(x), jnp.zeros(modes.size), jnp.asarray(modes, dtype=jnp.int32),
-                                  jnp.asarray(amplitudes), PAPER_DOMAIN_LENGTH, jnp.asarray(depths), PAPER_GRAVITY, 0)
+                                  jnp.asarray(amplitudes), PAPER_DOMAIN_LENGTH, jnp.asarray(depths), PAPER_GRAVITY, 1 if args.kh else 0)
 eta, xi, _ = compute_dno_target(eta, xi, jnp.asarray(depths)[:, None], nx=PAPER_STATIC_STOKES_NX,
                                 length=PAPER_DOMAIN_LENGTH, dno_order=6, pad_factor=8,
                                 maximum_wavenumber=PAPER_STATIC_STOKES_MAXIMUM_WAVENUMBER)
