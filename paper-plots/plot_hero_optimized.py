@@ -2,6 +2,11 @@
 both on the optimized kernel. 12e (Stokes and JONSWAP at T = 20):
     --timings outputs/hero_persistent_20261103 --classical outputs/classical_persistent_20261102/accuracy_pad8 \
     --output-name 12e-nn-vs-classical --title "Figure 12e · Neural network model vs classical solvers" --hero-label "128-case median"
+14e (steep-Stokes test split, hero and retrained model; same kernel, so the retrained model shares the hero's runtime):
+    --classical outputs/steep_stokes_figures_20261105/accuracy_T200 \
+    --retrained outputs/steep_stokes_figures_20261105/panel_retrained_epoch14_T200 --retrained-label "Retrained, epoch 14" \
+    --hero-label "hero, epoch 37 · 32-case median" --output-name 14e-steep-stokes-nn-vs-classical-T200 \
+    --title "Figure 14e · Retrained model vs hero and classical solvers, T = 200"
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"),
 ORDERS = (1, 2, 3, 4, 5)
 # Pinned 128-case median final eta error (%) of the model (experiments-2026-10-27 row 10:18), used when the classical
 # JSON has no 32-case "hero" entry. The optimized kernel reproduces that model to 1e-7 (Stokes) / 2e-5 (Tanaka).
+RETRAINED = "#7a3fb0"
 HERO_ERROR = {"stokes": 0.0004123, "tanaka": 0.01002, "benjamin_feir": 0.02137, "jonswap_tma": 0.006756}
 
 if __name__ == "__main__":
@@ -37,6 +43,8 @@ if __name__ == "__main__":
     parser.add_argument("--output-name", default="12f-nn-vs-classical-T200")
     parser.add_argument("--title", default="Figure 12f · Neural network model vs classical solvers, T = 200")
     parser.add_argument("--hero-label", default="32-case median", help="Case count behind the hero error, for the legend.")
+    parser.add_argument("--retrained", type=Path, help="Panel directory whose 'hero' entries are a second model to overlay.")
+    parser.add_argument("--retrained-label", default="Retrained model")
     args = parser.parse_args()
     plt.rcParams.update({
         "font.family": "DejaVu Sans", "font.size": 10, "pdf.fonttype": 42,
@@ -64,7 +72,15 @@ if __name__ == "__main__":
                         xytext={2: (-24, -26), 3: (6, -12)}.get(order, (6, -2)), textcoords="offset points", color="#667078", fontsize=10)
         hero_error = 100 * sweep["hero"]["median_finite"] if "hero" in sweep else HERO_ERROR[family]
         after = (seconds["hero"], hero_error)
-        ax.scatter(*after, s=130, marker="*", color="#222831", edgecolors="white", linewidths=0.6, zorder=5)
+        ax.scatter(*after, s=130, marker="*", color="none" if args.retrained else "#222831",
+                   edgecolors="#222831" if args.retrained else "white", linewidths=0.9 if args.retrained else 0.6, zorder=6)
+        errors = [y for _, y, _ in classical] + [hero_error]
+        if args.retrained:
+            retrained_error = 100 * json.loads((args.retrained / f"{family}.json").read_text())["orders"]["hero"]["median_finite"]
+            ax.scatter(after[0], retrained_error, s=130, marker="*", color=RETRAINED, edgecolors="white", linewidths=0.6, zorder=5)
+            ax.text(0.97, 0.94, f"{args.retrained_label}: {retrained_error:.2g}% · hero {hero_error:.2g}%",
+                    transform=ax.transAxes, ha="right", color=RETRAINED, fontsize=9)
+            errors.append(retrained_error)
         ax.text(0.03, 0.145, f"Neural network model: {after[0]:.3g} s", transform=ax.transAxes, color="#222831", fontsize=9)
         ax.text(0.03, 0.085, f"vs M2 {seconds['M2']:.3g} s: {100 * (after[0] / seconds['M2'] - 1):+.1f}%  ·  "
                 f"vs M3 {seconds['M3']:.3g} s: {100 * (after[0] / seconds['M3'] - 1):+.1f}%",
@@ -72,7 +88,6 @@ if __name__ == "__main__":
         if partial:
             ax.text(0.03, 0.025, "M2–M6 times from Tanaka (GPU busy); model, M1 one repeat",
                     transform=ax.transAxes, color="#8a6d1f", fontsize=8.5, style="italic")
-        errors = [y for _, y, _ in classical] + [hero_error]
         log_low, log_high = np.log10([min(errors), max(errors)])
         span = max(log_high - log_low, 0.5)
         ax.set(yscale="log", xlim=(0, 1.08 * seconds["M6"]),
@@ -93,7 +108,10 @@ if __name__ == "__main__":
         Line2D([], [], color="#899198", marker="o", mfc="white", lw=1, label="Classical (32-case median)"),
         Line2D([], [], color="#aab2b9", ls=":", lw=1.2, label="M6 time"),
         Line2D([], [], color="#c45b22", ls="--", lw=0.9, alpha=0.6, label="M2 time"),
-        Line2D([], [], color="#222831", marker="*", ls="none", ms=11, label=f"Neural network model ({args.hero_label})"),
+        Line2D([], [], color="#222831", marker="*", ls="none", ms=11, label=f"Neural network model ({args.hero_label})",
+               mfc="none" if args.retrained else "#222831"),
+        *([Line2D([], [], color=RETRAINED, marker="*", ls="none", ms=11, label=f"{args.retrained_label} · 32-case median")]
+          if args.retrained else []),
     ], loc="upper left", bbox_to_anchor=(0.09, 0.895), ncols=2, frameon=False, fontsize=10)
     fig.supxlabel("Single-rollout runtime (seconds)", y=0.045, fontsize=12)
     fig.supylabel("Median final surface error (%)", x=0.02, fontsize=12)
