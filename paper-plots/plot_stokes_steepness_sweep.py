@@ -2,11 +2,7 @@
 
 Data from scripts/stokes_steepness_sweep.py (deep water, depth 10, wavenumbers 12/16/20) and
 scripts/eval_classical_panel.py --hero-nnet 64. Several --sweep directories stack as rows (one per --row-label).
-14f (the new dataset's steepness levels, deep and finite depth):
-    --sweep outputs/stokes_steepness_sweep_new_levels_20261107/{deep,finite} --row-label "Deep, h = 10" "Finite, k h = 1.5" \
-    --xmax 0.29 --xticks 0.03 0.05 0.1 0.15 0.25 --output-name 14f-stokes-steepness-sweep-new-levels-T200 \
-    --title "Figure 14f · Hero on the steep-Stokes dataset's steepness levels" \
-    --subtitle "T = 200, hero trained on k a <= 0.15. Shaded: k a 0.15-0.25, the steep groups added in the new dataset. Hollow: taller than any training wave (a > 0.0115)." Shaded: k a above the training maximum 0.15. Hollow markers: amplitude
+Shaded: k a above the training maximum 0.15. Hollow markers: amplitude
 above the training cap 0.011494, so amplitude is extrapolated too. Cases whose M6 truth went non-finite are dropped.
 """
 

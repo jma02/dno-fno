@@ -7,11 +7,6 @@ both on the optimized kernel. 12e (Stokes and JONSWAP at T = 20):
     --retrained outputs/steep_stokes_figures_20261105/panel_retrained_epoch14_T200 --retrained-label "Retrained, epoch 14" \
     --hero-label "hero, epoch 37 · 32-case median" --output-name 14e-steep-stokes-nn-vs-classical-T200 \
     --title "Figure 14e · Retrained model vs hero and classical solvers, T = 200"
-14g (14f's 60 sweep cases, deep and finite rows pooled, collapsed to one median per method):
-    --classical outputs/stokes_steepness_sweep_new_levels_20261107/accuracy_T200 \
-    --hero-label "hero, epoch 37 · Stokes: 60-case median of the 14f sweep" \
-    --output-name 14g-stokes-steepness-sweep-collapsed-T200 \
-    --title "Figure 14g · Hero vs classical solvers on the 14f steepness sweep, T = 200"
 """
 
 from __future__ import annotations
