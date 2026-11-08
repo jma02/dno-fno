@@ -20,7 +20,6 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
-from matplotlib.ticker import NullFormatter  # noqa: E402
 import numpy as np  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,8 +33,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sweep", type=Path, nargs="+", default=[ROOT / "outputs/stokes_steepness_sweep_20261103"])
     parser.add_argument("--row-label", nargs="+", default=[""])
-    parser.add_argument("--xmax", type=float, default=0.40)
-    parser.add_argument("--xticks", type=float, nargs="+", help="Plain-number major ticks for a narrow k a range.")
+    parser.add_argument("--xmax", type=float, default=0.32)
+    parser.add_argument("--xticks", type=float, nargs="+", default=[0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3])
     parser.add_argument("--output-name", default="12h-stokes-steepness-sweep-T200")
     parser.add_argument("--title", default="Figure 12h · Stokes steepness sweep past the training range")
     parser.add_argument("--subtitle", default="Deep water (h = 10), T = 200. Shaded: steeper than any training wave. "
@@ -75,6 +74,13 @@ if __name__ == "__main__":
                         zorder=7 if key == "hero" else 5)
                 ax.plot(x[~inside], y[~inside], marker, mfc="white", mec=color, ms=size, alpha=alpha, ls="none",
                         zorder=7 if key == "hero" else 5)
+                if key == "hero":
+                    for x_lost in x[~np.isfinite(y)]:  # model went non-finite where the truth is fine
+                        ax.plot(x_lost, 0.96, "x", color=MODEL, ms=9, mew=2.5, transform=ax.get_xaxis_transform(),
+                                clip_on=False, zorder=8)
+                        ax.annotate("Model diverged", (x_lost, 0.96), xycoords=ax.get_xaxis_transform(),
+                                    xytext=(-9, 0), textcoords="offset points", ha="right", va="center", fontsize=8.5,
+                                    color="#222831", fontweight="bold")
                 last = np.flatnonzero(np.isfinite(y))[-1]
                 ends.append((np.log10(y[last]), x[last], label, key == "hero"))
             ends.sort()
@@ -84,11 +90,9 @@ if __name__ == "__main__":
                 ax.annotate(label, (x_label, 10**y_label), xytext=(6, 0), textcoords="offset points", va="center",
                             fontsize=8.5, color="#222831" if model else "#59616a",
                             fontweight="bold" if model else None, annotation_clip=False)
-            ax.set(xscale="log", yscale="log", xlim=(0.027, args.xmax), xlabel="Initial steepness k a")
+            ax.set(yscale="log", xlim=(0, args.xmax), xlabel="Initial steepness k a (linear)")
             ax.grid(lw=0.6)
-            if args.xticks:
-                ax.set_xticks(args.xticks, [f"{tick:g}" for tick in args.xticks])
-                ax.xaxis.set_minor_formatter(NullFormatter())
+            ax.set_xticks(args.xticks, [f"{tick:g}" for tick in args.xticks])
             ax.set_title(f"{row_label} · k = {mode}" if row_label else f"Wavenumber k = {mode}", loc="left",
                          fontsize=13, pad=10)
             print(f"{row_label} mode {mode}: " + "; ".join(
