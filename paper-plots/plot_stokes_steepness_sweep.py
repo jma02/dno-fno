@@ -1,6 +1,7 @@
 """Figure 12h: Stokes steepness sweep past the training range, neural network model vs classical orders, T = 200.
 
-Data from scripts/stokes_steepness_sweep.py (deep water, depth 10, wavenumbers 12/16/20) and
+Data from scripts/stokes_steepness_sweep.py (deep water, depth 10, wavenumbers 12/16/20; finite depth
+k h = 1.5 via --kh 1.5, wavenumbers 16/20/24) and
 scripts/eval_classical_panel.py --hero-nnet 64. Several --sweep directories stack as rows (one per --row-label).
 Shaded: k a above the training maximum 0.15. Hollow markers: amplitude
 above the training cap 0.011494, so amplitude is extrapolated too. Cases whose M6 truth went non-finite are dropped.
@@ -31,13 +32,14 @@ TRAINING_STEEPNESS, TRAINING_AMPLITUDE = 0.15, 0.011494
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sweep", type=Path, nargs="+", default=[ROOT / "outputs/stokes_steepness_sweep_20261103"])
-    parser.add_argument("--row-label", nargs="+", default=[""])
+    parser.add_argument("--sweep", type=Path, nargs="+", default=[ROOT / "outputs/stokes_steepness_sweep_20261103",
+                                                                 ROOT / "outputs/stokes_steepness_sweep_new_levels_20261107/finite"])
+    parser.add_argument("--row-label", nargs="+", default=["Deep, h = 10", "Finite, k h = 1.5"])
     parser.add_argument("--xmax", type=float, default=0.32)
     parser.add_argument("--xticks", type=float, nargs="+", default=[0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3])
     parser.add_argument("--output-name", default="12h-stokes-steepness-sweep-T200")
     parser.add_argument("--title", default="Figure 12h · Stokes steepness sweep past the training range")
-    parser.add_argument("--subtitle", default="Deep water (h = 10), T = 200. Shaded: steeper than any training wave. "
+    parser.add_argument("--subtitle", default="T = 200. Finite-depth row: a/h up to 0.17. Shaded: steeper than any training wave. "
                         "Hollow: taller than any training wave (a > 0.0115).")
     args = parser.parse_args()
     plt.rcParams.update({
