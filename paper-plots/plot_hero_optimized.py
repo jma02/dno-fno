@@ -7,6 +7,11 @@ both on the optimized kernel. 12e (Stokes and JONSWAP at T = 20):
     --retrained outputs/steep_stokes_figures_20261105/panel_retrained_epoch14_T200 --retrained-label "Retrained, epoch 14" \
     --hero-label "hero, epoch 37 · 32-case median" --output-name 14e-steep-stokes-nn-vs-classical-T200 \
     --title "Figure 14e · Retrained model vs hero and classical solvers, T = 200"
+14g (14f's 60 sweep cases, deep and finite rows pooled, collapsed to one median per method):
+    --classical outputs/stokes_steepness_sweep_new_levels_20261107/accuracy_T200 \
+    --hero-label "hero, epoch 37 · Stokes: 60-case median of the 14f sweep" \
+    --output-name 14g-stokes-steepness-sweep-collapsed-T200 \
+    --title "Figure 14g · Hero vs classical solvers on the 14f steepness sweep, T = 200"
 """
 
 from __future__ import annotations
@@ -62,13 +67,14 @@ if __name__ == "__main__":
         seconds = {("hero" if name.startswith("fourier") else name.split("_")[0]): float(np.median(record["seconds"]))
                    for name, record in timing["methods"].items()}
         sweep = json.loads((args.classical / f"{family}.json").read_text())["orders"]
+        cases = len(sweep["1"]["terminal_eta_errors"])
         classical = [(seconds[f"M{order}"], 100 * sweep[str(order)]["median_finite"], sweep[str(order)]["finite"])
                      for order in ORDERS]
         ax.axvline(seconds["M6"], color="#aab2b9", ls=":", lw=1.2, zorder=1)
         ax.axvline(seconds["M2"], color="#c45b22", ls="--", lw=0.9, alpha=0.6, zorder=1)
         ax.plot(*np.asarray(classical)[:, :2].T, "o-", color="#899198", markerfacecolor="white", ms=5, lw=1)
         for order, (x, y, finite) in zip(ORDERS, classical, strict=True):
-            ax.annotate(f"M{order}" + ("" if finite == 32 else f" ({finite}/32 finite)"), (x, y),
+            ax.annotate(f"M{order}" + ("" if finite == cases else f" ({finite}/{cases} finite)"), (x, y),
                         xytext={2: (-24, -26), 3: (6, -12)}.get(order, (6, -2)), textcoords="offset points", color="#667078", fontsize=10)
         hero_error = 100 * sweep["hero"]["median_finite"] if "hero" in sweep else HERO_ERROR[family]
         after = (seconds["hero"], hero_error)
@@ -105,7 +111,7 @@ if __name__ == "__main__":
     fig.text(0.10, 0.91, "RTX 6000 Ada · Single-rollout runtime · FP64 classical solvers, FP64 integrator with FP32 network",
              color="#59616a", fontsize=11)
     fig.legend(handles=[
-        Line2D([], [], color="#899198", marker="o", mfc="white", lw=1, label="Classical (32-case median)"),
+        Line2D([], [], color="#899198", marker="o", mfc="white", lw=1, label="Classical (median, same cases as the model)"),
         Line2D([], [], color="#aab2b9", ls=":", lw=1.2, label="M6 time"),
         Line2D([], [], color="#c45b22", ls="--", lw=0.9, alpha=0.6, label="M2 time"),
         Line2D([], [], color="#222831", marker="*", ls="none", ms=11, label=f"Neural network model ({args.hero_label})",
