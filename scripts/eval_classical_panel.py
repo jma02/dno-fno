@@ -98,5 +98,5 @@ for family in args.families:
         if order == "hero" and hero is not None:
             record["orders"]["hero"]["epoch"] = hero.epoch
         out.write_text(json.dumps(record, indent=1))
-        print(f"{family} {order}: finite {finite.sum()}/32 median {record['orders'][str(order)]['median_finite']:.4e} "
+        print(f"{family} {order}: finite {finite.sum()}/{finite.size} median {record['orders'][str(order)]['median_finite']:.4e} "
               f"wall {record['orders'][str(order)]['wall_s']:.1f}s", flush=True)
