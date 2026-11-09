@@ -21,6 +21,8 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
 import numpy as np  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +61,7 @@ def sample_stokes(arrays: Path, n: int) -> dict[str, np.ndarray]:
     return sample
 
 
-def save(fig: plt.Figure, name: str) -> None:
+def save(fig: Figure, name: str) -> None:
     for suffix in ("png", "pdf"):
         fig.savefig(OUT / f"{name}.{suffix}", dpi=180)
     plt.close(fig)
@@ -94,7 +96,7 @@ def steepness_figure(old: dict[str, np.ndarray], new: dict[str, np.ndarray]) -> 
         ax.set(yscale="log", ylim=(0.002, 0.35), xlim=(1, 28), xlabel="Wavenumber k")
         ax.set_title(title, loc="left", fontsize=12)
     axes[1].set_ylabel("k a")
-    handles = [plt.Line2D([], [], marker="o", ls="none", color=color, label=label) for label, color in GROUPS.values()]
+    handles = [Line2D([], [], marker="o", ls="none", color=color, label=label) for label, color in GROUPS.values()]
     axes[2].legend(handles=handles, loc="lower right", ncol=1, frameon=False, fontsize=8.5)
     fig.suptitle("Steep-Stokes dataset: steepness", x=0.06, y=0.97, ha="left", fontsize=14)
     fig.text(0.06, 0.885, "The low groups (k a < 0.03) are replaced by steep groups (0.15-0.25); the other families are "
@@ -167,7 +169,7 @@ def audit_figure() -> None:
     axes[2].set_title("No extra wiggles: 2 extrema per wavelength", loc="left", fontsize=11)
     for ax in axes[1:]:
         ax.grid(lw=0.6)
-    handles = [plt.Line2D([], [], color=color, lw=2, label=f"{name} ({(selection == name).sum()})")
+    handles = [Line2D([], [], color=color, lw=2, label=f"{name} ({(selection == name).sum()})")
                for name, color in colors.items()]
     axes[2].legend(handles=handles, loc="upper right", frameon=False, fontsize=8.5)
     fig.suptitle("Steep-Stokes dataset: M6 truth audit to T = 200", x=0.06, y=0.97, ha="left", fontsize=14)
@@ -218,8 +220,8 @@ def baseline_figure(retrained: Path | None, retrained_label: str) -> None:
     ax.set(yscale="log", ylabel="Terminal surface error at T = 200 (%)")
     ax.grid(axis="y", lw=0.6)
     ax.axvspan(3.5, 5.5, color="#f3f1ec", zorder=0)
-    handles = [plt.Line2D([], [], marker="o", ls="none", color="#878d94", label="Hero (epoch 37), old test split"),
-               *[plt.Line2D([], [], marker="o", ls="none", color=color, label=f"{label}, new test split")
+    handles = [Line2D([], [], marker="o", ls="none", color="#878d94", label="Hero (epoch 37), old test split"),
+               *[Line2D([], [], marker="o", ls="none", color=color, label=f"{label}, new test split")
                  for label, color, _ in models]]
     ax.legend(handles=handles, frameon=False, loc="upper left", fontsize=9)
     pooled = {label: np.median(errors) for label, _, errors in models}
