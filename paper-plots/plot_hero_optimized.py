@@ -4,7 +4,7 @@ both on the optimized kernel. 12e (Stokes and JONSWAP at T = 20):
     --output-name 12e-nn-vs-classical --title "Figure 12e · Neural network model vs classical solvers" --hero-label "128-case median"
 14e (steep-Stokes test split, hero and retrained model; same kernel, so the retrained model shares the hero's runtime):
     --classical outputs/steep_stokes_figures_20261105/accuracy_T200 \
-    --retrained outputs/steep_stokes_figures_20261105/panel_retrained_epoch14_T200 --retrained-label "Retrained, epoch 14" \
+    --retrained outputs/steep_stokes_figures_20261105/panel_retrained_epoch40_T200 --retrained-label "Retrained, epoch 40" \
     --hero-label "hero, epoch 37 · 32-case median" --output-name 14e-steep-stokes-nn-vs-classical-T200 \
     --title "Figure 14e · Retrained model vs hero and classical solvers, T = 200"
 """
