@@ -11,15 +11,11 @@
 
 \begin{abstract}
 Relative to an M6 reference, the M3 Craig--Sulem model gives smaller Stokes-wave surface errors than M2
-in deep water, but larger errors at $kh=1.5$. A formal expansion of the travelling-wave frequency in
-steepness $\varepsilon=ka$ explains why increasing the truncation order need not reduce the frequency error.
-Every model retains translation symmetry and the same linear frequency, so its formal frequency series
-contains only even powers. M2 and M3 recover the quadratic correction; both can have quartic frequency
-errors with depth-dependent coefficients. The simulated waves retain nearly the same shape but travel
-at different speeds from the M6 wave. Most of the surface error comes from the resulting difference in
-wave position. M3 has a smaller speed error than M2 in deep water and a larger speed error at $kh=1.5$.
-These measured speeds need not equal the speeds of exact travelling-wave solutions.
-Interpreting these series as Taylor expansions with remainders requires smooth travelling-wave branches.
+in deep water, but larger errors at $kh=1.5$. The simulated waves retain nearly the same shape, and most
+of their surface error comes from differences in wave speed. A formal expansion in steepness
+$\varepsilon=ka$ gives the same quadratic frequency coefficient for M2 and M3. Their first possible
+frequency errors are quartic, with depth-dependent coefficients, so adding $G_3$ need not reduce the
+frequency error.
 \end{abstract}
 
 \subsection*{Setup and notation}
@@ -61,9 +57,8 @@ Seek $2\pi$-periodic profiles in $\theta=kx-\omega^{(M)}t$:
 \xi=P^{(M)}(\theta;\varepsilon)-B^{(M)}(\varepsilon)t.
 \]
 Set the mean of $H^{(M)}$ to zero and take $H^{(M)}$ even and $P^{(M)}$ odd. Use the same signed amplitude
-normalization for every model. One choice sets the fundamental cosine coefficient to $a=\varepsilon/k$.
-Any alternative amplitude parameter must reverse sign under a half-period shift and be defined
-identically for every model. Each $G_j$ annihilates constant Dirichlet data and has zero-mean output, so the zero mode
+normalization for every model, for example setting the fundamental cosine coefficient to $a=\varepsilon/k$.
+Each $G_j$ annihilates constant Dirichlet data and has zero-mean output, so the zero mode
 imposes no further kinematic condition. The spatial mean of the dynamic equation determines $B^{(M)}$,
 which does not affect $G^{(M)}\xi$ or $\xi_x$.
 
@@ -124,19 +119,15 @@ $\omega_2^{(M)}=\omega_2$ for $M\ge2$, $\omega_4^{(M)}=\omega_4$ for $M\ge4$, an
 \frac{\omega^{(M)}-\omega^{(6)}}{\omega_0}=C_M\,\varepsilon^4+O(\varepsilon^6),\qquad
 C_M=\omega_4^{(M)}-\omega_4,\qquad M=2,3 .
 \]
-Under an odd change of parameter
-$\widetilde\varepsilon=\varepsilon+c\varepsilon^3+O(\varepsilon^5)$, inversion and substitution give
+Under the common odd change of parameter
+$\widetilde\varepsilon=\varepsilon+c\varepsilon^3+O(\varepsilon^5)$, the quartic coefficient becomes
 \[
-\varepsilon=\widetilde\varepsilon-c\widetilde\varepsilon^3+O(\widetilde\varepsilon^5),\qquad
 \widetilde\omega_4^{(M)}=\omega_4^{(M)}-2c\omega_2^{(M)}.
 \]
-Since M2, M3 and M6 share $\omega_2$, the same change shifts their quartic coefficients by the same amount.
-Their differences $C_2$ and $C_3$ are therefore unchanged. Model-dependent values of $c$ need not give
-this cancellation.
+Since M2, M3 and M6 share $\omega_2$, their coefficient differences $C_2$ and $C_3$ are unchanged.
 
 The leading possible relative frequency errors are $O(\varepsilon^2)$ for M1, $O(\varepsilon^4)$ for M2/M3,
-and $O(\varepsilon^6)$ for M4/M5. These orders describe the formal branch coefficients and give asymptotic
-errors if smooth branches exist. The measured surface-error exponents $2.0$, $4.0$ and $6.1$ are consistent with
+and $O(\varepsilon^6)$ for M4/M5. The measured surface-error exponents $2.0$, $4.0$ and $6.1$ are consistent with
 this pairing and the observed dominance of phase error.
 
 \textbf{3. The coefficient depends on depth.} For exact travelling branches, step 2 gives a limiting
@@ -159,9 +150,7 @@ $kh=1.5$ & $0.018$ & $0.034$ & $1.9$ \\
 \bottomrule
 \end{tabular}
 \end{center}
-The fitted ratios are $0.55$ in deep water and $1.9$ at $kh=1.5$, close to the measured surface-error ratios.
-Adding $G_3$ can change $\omega_4^{(M)}$ without making it equal to $\omega_4$; including $G_4$ gives
-$\omega_4^{(4)}=\omega_4$. To establish whether $C_M^{\mathrm{fit}}=C_M$, we would need to solve each
+To establish whether $C_M^{\mathrm{fit}}=C_M$, we would need to solve each
 model's travelling-wave problem or bound the change in frequency caused by the initial profile mismatch.
 
 \end{document}
