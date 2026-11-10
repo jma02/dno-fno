@@ -1,5 +1,5 @@
 \documentclass[10pt]{article}
-\usepackage[margin=1in]{geometry}
+\usepackage[margin=0.9in]{geometry}
 \usepackage[T1]{fontenc}
 \usepackage{amsmath,amssymb,booktabs,microtype}
 \setlength{\parindent}{0pt}
@@ -20,10 +20,7 @@ reference is $M=6$.
 
 The initial data is a Stokes wave of wavenumber $k$, amplitude $a$ and steepness $\varepsilon=ka\in[0.03,0.30]$,
 in deep water ($h=10$, $kh\ge120$) and in finite depth ($kh=1.5$). With $\eta^{(M)}$ the order-$M$ solution, the
-error is
-\[
-E_M=\frac{\|\eta^{(M)}(T)-\eta^{(6)}(T)\|_2}{\|\eta^{(6)}(T)\|_2},\qquad T=200 .
-\]
+error is $E_M=\|\eta^{(M)}(T)-\eta^{(6)}(T)\|_2\,/\,\|\eta^{(6)}(T)\|_2$ at $T=200$.
 
 \subsection*{Result}
 In Figure 12h, $E_3/E_2\approx0.55$ in deep water but $E_3/E_2\approx 1.5$--$2$ at $kh=1.5$ (all $k$,
@@ -33,24 +30,33 @@ depends on depth.
 
 \subsection*{Justification}
 \textbf{1. The error is a phase error.} Under each model the wave travels with nearly unchanged form at a
-frequency $\omega^{(M)}(\varepsilon)$, so for $E_M\ll1$
-\[
-E_M\simeq\bigl|\omega^{(M)}-\omega^{(6)}\bigr|\,T .
-\]
+frequency $\omega^{(M)}(\varepsilon)$, so for $E_M\ll1$ we have
+$E_M\simeq|\omega^{(M)}-\omega^{(6)}|\,T$.
 We verified this directly: the phase difference of the fundamental reproduces $E_M$ to within a few percent
 for $\varepsilon\ge0.06$.
 
-\textbf{2. The orders are accurate in pairs.} The frequency of a Stokes wave has only even powers of the
-steepness, $\omega=\omega_0\,(1+\omega_2\varepsilon^2+\omega_4\varepsilon^4+\cdots)$. Since $G_j\xi$ is of degree
-$j+1$ in the wave amplitude, the coefficient $\omega_{2j}$ requires all of $G_0,\dots,G_{2j}$. Therefore
+\textbf{2. Taylor expansion of the frequency.} The frequency of a Stokes wave is a smooth function of the
+steepness. Its Taylor expansion about $\varepsilon=0$ has only even powers, because $\varepsilon\to-\varepsilon$ is
+a shift by half a wavelength:
 \[
-\frac{\omega^{(M)}-\omega^{(6)}}{\omega_0}\simeq C_M\,\varepsilon^{p_M},\qquad
-p_1=2,\quad p_2=p_3=4,\quad p_4=p_5=6 ,
+\omega(\varepsilon)=\omega_0\bigl(1+\omega_2\,\varepsilon^2+\omega_4\,\varepsilon^4+O(\varepsilon^6)\bigr),\qquad
+\omega_0=\sqrt{gk\tanh kh},\quad
+\omega_2=\frac{9\sigma^4-10\sigma^2+9}{16\,\sigma^4},\quad \sigma=\tanh kh .
 \]
-and the measured exponents are $2.0$, $4.0$ and $6.1$. M2 and M3 have the same order of accuracy, as do M4 and
-M5. This is why the curves in Figure 12h appear in pairs.
+Thus $\omega_2=\tfrac12$ in deep water and $0.638$ at $kh=1.5$; the reference reproduces both to four digits.
+The order-$M$ model has an expansion of the same form, with coefficients $\omega_{2j}^{(M)}$. Since $G_j\xi$ is of
+degree $j+1$ in the wave amplitude, $\omega_{2j}$ is determined by $G_0,\dots,G_{2j}$. Hence
+$\omega_2^{(M)}=\omega_2$ for $M\ge2$, $\omega_4^{(M)}=\omega_4$ for $M\ge4$, and
+\[
+\frac{\omega^{(M)}-\omega^{(6)}}{\omega_0}=C_M\,\varepsilon^4+O(\varepsilon^6),\qquad
+C_M=\omega_4^{(M)}-\omega_4,\qquad M=2,3 .
+\]
+The error is $O(\varepsilon^2)$ for M1 and $O(\varepsilon^6)$ for M4 and M5; the measured exponents are $2.0$,
+$4.0$ and $6.1$. M2 and M3 therefore have the same order of accuracy, as do M4 and M5, which is why the curves in
+Figure 12h appear in pairs.
 
-\textbf{3. Within a pair, the constant decides, and it depends on depth.} Measured ($C_M>0$: wave too fast):
+\textbf{3. The constant $C_M$ depends on depth.} By steps 1 and 2, $E_3/E_2=|C_3/C_2|$. Measured
+($C_M>0$: wave too fast):
 \begin{center}
 \begin{tabular}{lccc}
 \toprule
@@ -61,7 +67,7 @@ $kh=1.5$ & $0.018$ & $0.034$ & $1.9$ \\
 \bottomrule
 \end{tabular}
 \end{center}
-The ratios $C_3/C_2$ reproduce the observed $E_3/E_2$. The term $G_3$ supplies only part of the fourth-order
+The ratios reproduce the observed $E_3/E_2$. The term $G_3$ supplies only part of the fourth-order
 coefficient $\omega_4$; the rest comes from $G_4$. In deep water the $G_3$ part moves the frequency toward the
 correct value ($C_3<C_2$); at $kh=1.5$ it moves it away ($C_3>C_2$). Adding $G_4$ completes $\omega_4$, and the
 error drops to $O(\varepsilon^6)$ at both depths.
