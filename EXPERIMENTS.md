@@ -33,10 +33,11 @@ could not be recovered at all are in
 
 ## Dated logs
 
-115 files, 2007 rows.
+116 files, 2008 rows.
 
 | Date | Rows | File | Size |
 | --- | --- | --- | --- |
+| 2026-11-10 | 1 | [`experiments/experiments-2026-11-10.md`](experiments/experiments-2026-11-10.md) | 3 KB |
 | 2026-11-09 | 9 | [`experiments/experiments-2026-11-09.md`](experiments/experiments-2026-11-09.md) | 16 KB |
 | 2026-11-07 | 5 | [`experiments/experiments-2026-11-07.md`](experiments/experiments-2026-11-07.md) | 4 KB |
 | 2026-11-06 | 2 | [`experiments/experiments-2026-11-06.md`](experiments/experiments-2026-11-06.md) | 4 KB |
