@@ -10,15 +10,14 @@
 {\Large Why M3 is less accurate than M2 at $kh=1.5$ (Figure 12h)}\hfill November 10, 2026
 
 \begin{abstract}
-Increasing the Craig--Sulem truncation order from M2 to M3 improves the measured Stokes-wave rollout
-accuracy in deep water but worsens it at $kh=1.5$, relative to an M6 reference. We examine this reversal
-using a small-amplitude expansion in wave steepness $\varepsilon=ka$. Translation symmetry and the shared
-linearization give every truncated model a formal travelling-wave frequency expansion with only even
-powers of $\varepsilon$. Both M2 and M3 reproduce the quadratic frequency correction, but their first
-possible frequency errors occur at the same quartic order, with depth-dependent coefficients that need not agree.
-Measured phase drift accounts for most of the surface error and its reversal between the two depths.
-We distinguish these empirical fits from the formal branch calculation and state the assumptions needed
-to interpret the latter as a Taylor expansion of actual travelling waves.
+Relative to an M6 reference, the M3 Craig--Sulem model gives smaller Stokes-wave surface errors than M2
+in deep water, but larger errors at $kh=1.5$. A formal expansion of the travelling-wave frequency in
+steepness $\varepsilon=ka$ explains why increasing the truncation order need not reduce the frequency error.
+Every model retains translation symmetry and the same linear frequency, so its formal frequency series
+contains only even powers. M2 and M3 recover the quadratic correction; both can have quartic frequency
+errors with depth-dependent coefficients. Measured phase drift accounts for most of the surface error,
+and fitted frequency errors reproduce the reversal. The fits may also reflect initial profile mismatch.
+Interpreting these series as Taylor expansions with remainders requires smooth travelling-wave branches.
 \end{abstract}
 
 \subsection*{Setup and notation}
@@ -37,35 +36,35 @@ error is $E_M=\|\eta^{(M)}(T)-\eta^{(6)}(T)\|_2\,/\,\|\eta^{(6)}(T)\|_2$ at $T=2
 
 \subsection*{Result}
 In Figure 12h, $E_3/E_2\approx0.55$ in deep water but $E_3/E_2\approx 1.5$--$2$ at $kh=1.5$ (all $k$,
-$\varepsilon\le0.2$). The small-amplitude travelling-wave calculation below predicts the same leading possible
-frequency-error order for M2 and M3, with depth-dependent coefficients. Relating that calculation to the
-surface error $E_M$ also uses the observed phase dominance of these rollouts.
+$\varepsilon\le0.2$). The formal travelling-wave expansion allows a quartic frequency error for both M2
+and M3, with depth-dependent coefficients. The measured phase drift relates the fitted frequency errors
+to the surface error $E_M$.
 
 \subsection*{Justification}
-\textbf{1. The measured error is predominantly a phase error.} Under each model the wave travels with nearly
-unchanged form at a fitted fundamental frequency $\omega_{\mathrm{fit}}^{(M)}(\varepsilon)$, so for a nearly
-sinusoidal profile and a small phase difference we use
+\textbf{1. The measured error is predominantly a phase error.} Under each model the wave retains nearly
+the same shape. Let $\omega_{\mathrm{fit}}^{(M)}(\varepsilon)$ denote the fitted frequency of its fundamental
+mode. For a nearly sinusoidal profile and a small phase difference,
 $E_M\simeq|\omega_{\mathrm{fit}}^{(M)}-\omega_{\mathrm{fit}}^{(6)}|\,T$.
 We verified this directly: the phase difference of the fundamental reproduces $E_M$ to within a few percent
 for $\varepsilon\ge0.06$.
 
-\textbf{2. Taylor expansion of the frequency.} At fixed wavenumber $k$ and depth $h$, we expand the wave's
-angular frequency $\omega(\varepsilon)$ in its steepness $\varepsilon=ka$; taking $\varepsilon\to0$ means taking
-the amplitude $a\to0$. In this step $\omega^{(M)}$ denotes the frequency of a travelling-wave branch of the
-order-$M$ equations, rather than the frequency fitted to a general initial-value solution.
+\textbf{2. Taylor expansion of the frequency.} We expand the angular frequency $\omega(\varepsilon)$ in
+steepness $\varepsilon=ka$, holding the wavenumber $k$ and depth $h$ fixed. Thus $\varepsilon\to0$ means
+$a\to0$. Here $\omega^{(M)}$ denotes the frequency along a travelling-wave branch of the order-$M$
+equations; frequencies fitted to simulations retain the subscript ``fit''.
 
-\emph{Why each model admits the same formal expansion procedure.}
+\emph{Formal Stokes expansion.}
 Seek $2\pi$-periodic profiles in $\theta=kx-\omega^{(M)}t$:
 \[
 \eta=H^{(M)}(\theta;\varepsilon),\qquad
 \xi=P^{(M)}(\theta;\varepsilon)-B^{(M)}(\varepsilon)t.
 \]
-Fix the mean of $H^{(M)}$ to zero, take $H^{(M)}$ even and $P^{(M)}$ odd, and use the same signed amplitude
-normalization for every model. For example, one may prescribe the fundamental cosine coefficient as
-$a=\varepsilon/k$. The data generator instead uses a coefficient $a+O(a^3)$; this is an odd reparameterization
-and must be applied identically to every branch being compared. Each $G_j$ annihilates constant Dirichlet
-data and has zero-mean output, so the zero mode imposes no further kinematic condition. The scalar
-$B^{(M)}$ supplies the spatial mean of the dynamic equation and has no effect on $G^{(M)}\xi$ or $\xi_x$.
+Set the mean of $H^{(M)}$ to zero and take $H^{(M)}$ even and $P^{(M)}$ odd. Use the same signed amplitude
+normalization for every model. One choice sets the fundamental cosine coefficient to $a=\varepsilon/k$.
+The data generator uses $a+O(a^3)$, an odd reparameterization that must be applied to all branches in the
+comparison. Each $G_j$ annihilates constant Dirichlet data and has zero-mean output, so the zero mode
+imposes no further kinematic condition. The spatial mean of the dynamic equation determines $B^{(M)}$,
+which does not affect $G^{(M)}\xi$ or $\xi_x$.
 
 All the models have the same linearization, since $G_j(0)=0$ for $j\ge1$:
 \[
@@ -73,39 +72,38 @@ All the models have the same linearization, since $G_j(0)=0$ for $j\ge1$:
 -\omega_0\partial_\theta P_1=-gH_1,
 \qquad \omega_0^2=gk\tanh(kh).
 \]
-Expand the profiles and frequency in integer powers of $\varepsilon$ and solve successively. At each order,
-the linear equations for harmonic $n\ge2$ are invertible because
+Expand the profiles and frequency in integer powers of $\varepsilon$ and solve at each order.
+The linear equations for harmonic $n\ge2$ are invertible because
 \[
 n^2\omega_0^2-g\,nk\tanh(nkh)
 =gkn\bigl[n\tanh(kh)-\tanh(nkh)\bigr]>0.
 \]
 The strict inequality follows from $\tanh(nz)<n\tanh z$ for $z>0$, $n\ge2$. For harmonic $n=1$, the
 compatibility condition determines the next frequency coefficient; the amplitude normalization fixes the
-remaining freedom in the profile. The frequency enters nondegenerately, since
+remaining freedom in the profile. The relevant derivative is nonzero:
 $\partial_\omega(\omega^2-gk\tanh kh)|_{\omega_0}=2\omega_0\ne0$.
-This constructs a unique normalized \emph{formal} Stokes series for each $M$.
-For a genuine Taylor expansion with a remainder, one additionally needs a sufficiently smooth local
-travelling-wave branch. Such analytic branches are known for the full water-wave equations; this note does
-not prove convergence of the formal series for the continuum truncated models.\footnote{For the full
+This recurrence determines a unique normalized \emph{formal} Stokes series for each $M$.
+A Taylor expansion with a remainder requires a sufficiently smooth local travelling-wave branch.
+Analytic branches are known for the full water-wave equations; convergence of the formal series for the
+continuum truncated models is not proved here.\footnote{For the full
 equations, see M. Berti, \emph{Stable and unstable Stokes waves}, Theorem 2.3,
 \href{https://doi.org/10.5802/slsedp.166}{doi:10.5802/slsedp.166}.}
 
-\emph{Why the odd powers vanish for every $M$.}
-Writing $T_sf(x)=f(x+s)$, translation invariance of the DNO and its Taylor coefficients gives
+\emph{Evenness of the frequency.}
+Let $T_sf(x)=f(x+s)$. Translation invariance of the DNO and its Taylor coefficients gives
 \[
 G_j(T_s\eta)T_s\xi=T_s\bigl(G_j(\eta)\xi\bigr).
 \]
-Consequently every finite sum $G^{(M)}$ and both evolution equations retain this symmetry.
-The half-period shift $\theta\mapsto\theta+\pi$ changes the signed fundamental amplitude from $a$ to $-a$
-without changing the frequency. By uniqueness of the normalized formal branch, the shifted solution is
-the branch at $-\varepsilon$. Therefore
+Every truncated system therefore retains translation symmetry. The half-period shift
+$\theta\mapsto\theta+\pi$ reverses the signed fundamental amplitude and preserves the frequency.
+By uniqueness, the shifted formal series is the series at $-\varepsilon$. Hence
 \[
 \omega^{(M)}(-\varepsilon)=\omega^{(M)}(\varepsilon),\qquad
 \omega^{(M)}(\varepsilon)
 =\omega_0\bigl(1+\omega_2^{(M)}\varepsilon^2+\omega_4^{(M)}\varepsilon^4+\cdots\bigr).
 \]
-Thus ``the same form'' means the same linear frequency and only even powers, not identical coefficients.
-The full Stokes branch likewise has
+The models share the linear frequency and even powers; their higher coefficients may differ.
+The full Stokes branch has the expansion
 \[
 \omega(\varepsilon)=\omega_0\bigl(1+\omega_2\,\varepsilon^2+\omega_4\,\varepsilon^4+O(\varepsilon^6)\bigr),\qquad
 \omega_2=\frac{9\sigma^4-10\sigma^2+9}{16\,\sigma^4},\quad \sigma=\tanh kh .
@@ -113,7 +111,7 @@ The full Stokes branch likewise has
 Here $\omega_0$ is the frequency of linear theory and the further terms are the corrections for finite
 steepness. Thus $\omega_2=\tfrac12$ in deep water and $0.638$ at $kh=1.5$; the reference reproduces both to four digits.
 
-\emph{Why the low-order coefficients agree.}
+\emph{Agreement of the low-order coefficients.}
 For $\eta,\xi=O(\varepsilon)$, homogeneity gives $G_j(\eta)\xi=O(\varepsilon^{j+1})$.
 Replacing $G$ by $G^{(M)}$ can therefore first change the kinematic equation at order $\varepsilon^{M+2}$.
 In the dynamic equation $G\xi$ appears in a square with another $O(\varepsilon)$ factor, so the first possible
@@ -127,15 +125,14 @@ $\omega_2^{(M)}=\omega_2$ for $M\ge2$, $\omega_4^{(M)}=\omega_4$ for $M\ge4$, an
 C_M=\omega_4^{(M)}-\omega_4,\qquad M=2,3 .
 \]
 The leading possible relative frequency errors are $O(\varepsilon^2)$ for M1, $O(\varepsilon^4)$ for M2/M3,
-and $O(\varepsilon^6)$ for M4/M5. These are statements about formal branch coefficients, or asymptotic
-statements conditional on smooth branches. The measured surface-error exponents $2.0$, $4.0$ and $6.1$
-are consistent with this pairing and the phase-dominance observation in step 1.
+and $O(\varepsilon^6)$ for M4/M5. These orders describe the formal branch coefficients and give asymptotic
+errors if smooth branches exist. The measured surface-error exponents $2.0$, $4.0$ and $6.1$ are consistent with
+this pairing and the observed dominance of phase error.
 
 \textbf{3. The coefficient depends on depth.} For exact travelling branches, step 2 gives a limiting
-frequency-error ratio $|C_3/C_2|$ when $C_2\ne0$. Our rollouts instead start from the same reference profile,
-which need not be an exact travelling wave of each truncated model. Their fitted frequencies can also
-contain effects of the initial profile mismatch. We therefore distinguish the measured coefficients
-$C_M^{\mathrm{fit}}$ from the branch coefficients $C_M$:
+frequency-error ratio $|C_3/C_2|$ when $C_2\ne0$. The simulations start from the same reference profile.
+Because this profile need not be a travelling wave of every truncated model, the initial profile mismatch
+may affect the fitted frequencies. Denote the measured coefficients by $C_M^{\mathrm{fit}}$:
 \[
 \frac{\omega_{\mathrm{fit}}^{(M)}-\omega_{\mathrm{fit}}^{(6)}}{\omega_0}
 \simeq C_M^{\mathrm{fit}}\varepsilon^4,\qquad
@@ -152,11 +149,9 @@ $kh=1.5$ & $0.018$ & $0.034$ & $1.9$ \\
 \bottomrule
 \end{tabular}
 \end{center}
-The fitted ratios reproduce the observed $E_3/E_2$. The formal calculation shows why adding $G_3$ alone
-need not improve the frequency: it can change $\omega_4^{(M)}$ without completing that coefficient, whereas
-adding $G_4$ makes it agree with the reference. The measurements show improvement from M2 to M3 in deep
-water and deterioration at $kh=1.5$. Identifying the fitted constants with the exact branch constants
-would require solving the model-specific travelling-wave problems or controlling the initial-profile
-mismatch; the common-initial-data rollouts alone do not establish that identification.
+The fitted ratios reproduce the observed $E_3/E_2$. Adding $G_3$ can change $\omega_4^{(M)}$ without making
+it equal to the reference coefficient; adding $G_4$ gives agreement. Equating the fitted and branch
+coefficients would require solving each model's travelling-wave problem or controlling the initial
+profile mismatch. These simulations alone do not justify that equality.
 
 \end{document}
