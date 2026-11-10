@@ -36,6 +36,13 @@ ORDERS = (1, 2, 3, 4, 5)
 RETRAINED = "#7a3fb0"
 HERO_ERROR = {"stokes": 0.0004123, "tanaka": 0.01002, "benjamin_feir": 0.02137, "jonswap_tma": 0.006756}
 
+
+def typical_error(record: dict, statistic: str) -> float:
+    """Median or geometric mean of the final eta error (%) over the cases that stayed finite."""
+    errors = np.asarray([error for error in record["terminal_eta_errors"] if error is not None])
+    return 100 * float(np.median(errors) if statistic == "median" else np.exp(np.log(errors).mean()))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timings", type=Path, default=ROOT / "outputs/hero_persistent_20261103/timing_T200")
@@ -45,6 +52,8 @@ if __name__ == "__main__":
     parser.add_argument("--hero-label", default="32-case median", help="Case count behind the hero error, for the legend.")
     parser.add_argument("--retrained", type=Path, help="Panel directory whose 'hero' entries are a second model to overlay.")
     parser.add_argument("--retrained-label", default="Retrained model")
+    parser.add_argument("--statistic", choices=("median", "geometric mean"), default="median",
+                        help="Per-family summary of the case errors. The Stokes median sits on the moderate/steep boundary.")
     args = parser.parse_args()
     plt.rcParams.update({
         "font.family": "DejaVu Sans", "font.size": 10, "pdf.fonttype": 42,
@@ -63,7 +72,7 @@ if __name__ == "__main__":
                    for name, record in timing["methods"].items()}
         sweep = json.loads((args.classical / f"{family}.json").read_text())["orders"]
         cases = len(sweep["1"]["terminal_eta_errors"])
-        classical = [(seconds[f"M{order}"], 100 * sweep[str(order)]["median_finite"], sweep[str(order)]["finite"])
+        classical = [(seconds[f"M{order}"], typical_error(sweep[str(order)], args.statistic), sweep[str(order)]["finite"])
                      for order in ORDERS]
         ax.axvline(seconds["M6"], color="#aab2b9", ls=":", lw=1.2, zorder=1)
         ax.axvline(seconds["M2"], color="#c45b22", ls="--", lw=0.9, alpha=0.6, zorder=1)
@@ -71,13 +80,14 @@ if __name__ == "__main__":
         for order, (x, y, finite) in zip(ORDERS, classical, strict=True):
             ax.annotate(f"M{order}" + ("" if finite == cases else f" ({finite}/{cases} finite)"), (x, y),
                         xytext={2: (-24, -26), 3: (6, -12)}.get(order, (6, -2)), textcoords="offset points", color="#667078", fontsize=10)
-        hero_error = 100 * sweep["hero"]["median_finite"] if "hero" in sweep else HERO_ERROR[family]
+        hero_error = typical_error(sweep["hero"], args.statistic) if "hero" in sweep else HERO_ERROR[family]
         after = (seconds["hero"], hero_error)
         ax.scatter(*after, s=130, marker="*", color="none" if args.retrained else "#222831",
                    edgecolors="#222831" if args.retrained else "white", linewidths=0.9 if args.retrained else 0.6, zorder=6)
         errors = [y for _, y, _ in classical] + [hero_error]
         if args.retrained:
-            retrained_error = 100 * json.loads((args.retrained / f"{family}.json").read_text())["orders"]["hero"]["median_finite"]
+            retrained_error = typical_error(json.loads((args.retrained / f"{family}.json").read_text())["orders"]["hero"],
+                                            args.statistic)
             ax.scatter(after[0], retrained_error, s=130, marker="*", color=RETRAINED, edgecolors="white", linewidths=0.6, zorder=5)
             ax.text(0.97, 0.94, f"{args.retrained_label}: {retrained_error:.2g}% · hero {hero_error:.2g}%",
                     transform=ax.transAxes, ha="right", color=RETRAINED, fontsize=9)
@@ -106,16 +116,16 @@ if __name__ == "__main__":
     fig.text(0.10, 0.91, "RTX 6000 Ada · Single-rollout runtime · FP64 classical solvers, FP64 integrator with FP32 network",
              color="#59616a", fontsize=11)
     fig.legend(handles=[
-        Line2D([], [], color="#899198", marker="o", mfc="white", lw=1, label="Classical (median, same cases as the model)"),
+        Line2D([], [], color="#899198", marker="o", mfc="white", lw=1, label=f"Classical ({args.statistic}, same cases as the model)"),
         Line2D([], [], color="#aab2b9", ls=":", lw=1.2, label="M6 time"),
         Line2D([], [], color="#c45b22", ls="--", lw=0.9, alpha=0.6, label="M2 time"),
         Line2D([], [], color="#222831", marker="*", ls="none", ms=11, label=f"Neural network model ({args.hero_label})",
                mfc="none" if args.retrained else "#222831"),
-        *([Line2D([], [], color=RETRAINED, marker="*", ls="none", ms=11, label=f"{args.retrained_label} · 32-case median")]
+        *([Line2D([], [], color=RETRAINED, marker="*", ls="none", ms=11, label=f"{args.retrained_label} · 32-case {args.statistic}")]
           if args.retrained else []),
     ], loc="upper left", bbox_to_anchor=(0.09, 0.895), ncols=2, frameon=False, fontsize=10)
     fig.supxlabel("Single-rollout runtime (seconds)", y=0.045, fontsize=12)
-    fig.supylabel("Median final surface error (%)", x=0.02, fontsize=12)
+    fig.supylabel(f"{args.statistic.capitalize()} final surface error (%)", x=0.02, fontsize=12)
     stem = OUT / args.output_name
     for extension in ("png", "pdf"):
         fig.savefig(f"{stem}.{extension}", dpi=180, facecolor="white")
