@@ -1,0 +1,69 @@
+\documentclass[10pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,booktabs,microtype}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.5em}
+\pagestyle{empty}
+\begin{document}
+{\Large Why M3 is less accurate than M2 at $kh=1.5$ (Figure 12h)}\hfill November 10, 2026
+
+\subsection*{Setup and notation}
+Surface elevation $\eta(x,t)$ and surface potential $\xi(x,t)$, $2\pi$-periodic in $x$, depth $h$, $g=1$:
+\[
+\eta_t = G(\eta)\xi,\qquad
+\xi_t = -g\eta-\tfrac12\xi_x^2+\frac{\bigl(G(\eta)\xi+\eta_x\xi_x\bigr)^2}{2(1+\eta_x^2)} .
+\]
+The Dirichlet--Neumann operator is expanded as $G(\eta)=\sum_{j\ge 0}G_j(\eta)$, with $G_j$ homogeneous of degree
+$j$ in $\eta$ and $G_0=|D|\tanh(h|D|)$. The classical model of order $M$ uses $G^{(M)}=\sum_{j=0}^{M}G_j$; the
+reference is $M=6$.
+
+The initial data is a Stokes wave of wavenumber $k$, amplitude $a$ and steepness $\varepsilon=ka\in[0.03,0.30]$,
+in deep water ($h=10$, $kh\ge120$) and in finite depth ($kh=1.5$). With $\eta^{(M)}$ the order-$M$ solution, the
+error is
+\[
+E_M=\frac{\|\eta^{(M)}(T)-\eta^{(6)}(T)\|_2}{\|\eta^{(6)}(T)\|_2},\qquad T=200 .
+\]
+
+\subsection*{Result}
+In Figure 12h, $E_3/E_2\approx0.55$ in deep water but $E_3/E_2\approx 1.5$--$2$ at $kh=1.5$ (all $k$,
+$\varepsilon\le0.2$). The reason is that, for a travelling wave, M3 is not one order more accurate than M2: both
+are accurate to the same order in $\varepsilon$, and which has the smaller error is decided by a constant that
+depends on depth.
+
+\subsection*{Justification}
+\textbf{1. The error is a phase error.} Under each model the wave travels with nearly unchanged form at a
+frequency $\omega^{(M)}(\varepsilon)$, so for $E_M\ll1$
+\[
+E_M\simeq\bigl|\omega^{(M)}-\omega^{(6)}\bigr|\,T .
+\]
+We verified this directly: the phase difference of the fundamental reproduces $E_M$ to within a few percent
+for $\varepsilon\ge0.06$.
+
+\textbf{2. The orders are accurate in pairs.} The frequency of a Stokes wave has only even powers of the
+steepness, $\omega=\omega_0\,(1+\omega_2\varepsilon^2+\omega_4\varepsilon^4+\cdots)$. Since $G_j\xi$ is of degree
+$j+1$ in the wave amplitude, the coefficient $\omega_{2j}$ requires all of $G_0,\dots,G_{2j}$. Therefore
+\[
+\frac{\omega^{(M)}-\omega^{(6)}}{\omega_0}\simeq C_M\,\varepsilon^{p_M},\qquad
+p_1=2,\quad p_2=p_3=4,\quad p_4=p_5=6 ,
+\]
+and the measured exponents are $2.0$, $4.0$ and $6.1$. M2 and M3 have the same order of accuracy, as do M4 and
+M5. This is why the curves in Figure 12h appear in pairs.
+
+\textbf{3. Within a pair, the constant decides, and it depends on depth.} Measured ($C_M>0$: wave too fast):
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+& $C_2$ & $C_3$ & $C_3/C_2$ \\
+\midrule
+Deep water & $0.047$ & $0.026$ & $0.55$ \\
+$kh=1.5$ & $0.018$ & $0.034$ & $1.9$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The ratios $C_3/C_2$ reproduce the observed $E_3/E_2$. The term $G_3$ supplies only part of the fourth-order
+coefficient $\omega_4$; the rest comes from $G_4$. In deep water the $G_3$ part moves the frequency toward the
+correct value ($C_3<C_2$); at $kh=1.5$ it moves it away ($C_3>C_2$). Adding $G_4$ completes $\omega_4$, and the
+error drops to $O(\varepsilon^6)$ at both depths.
+
+\end{document}
