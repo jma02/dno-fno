@@ -81,7 +81,7 @@ n^2\omega_0^2-g\,nk\tanh(nkh)
 \]
 The strict inequality follows from $\tanh(nz)<n\tanh z$ for $z>0$, $n\ge2$. For harmonic $n=1$, the
 compatibility condition determines the next frequency coefficient; the amplitude normalization fixes the
-remaining freedom in the profile. The relevant derivative is nonzero:
+remaining freedom in the profile. The derivative with respect to frequency is nonzero:
 $\partial_\omega(\omega^2-gk\tanh kh)|_{\omega_0}=2\omega_0\ne0$.
 This recurrence determines a unique normalized \emph{formal} Stokes series for each $M$.
 A Taylor expansion with a remainder requires a sufficiently smooth local travelling-wave branch.
@@ -103,7 +103,6 @@ By uniqueness, the shifted formal series is the series at $-\varepsilon$. Hence
 \omega^{(M)}(\varepsilon)
 =\omega_0\bigl(1+\omega_2^{(M)}\varepsilon^2+\omega_4^{(M)}\varepsilon^4+\cdots\bigr).
 \]
-The models share the linear frequency and even powers; their higher coefficients may differ.
 The full Stokes branch has the expansion
 \[
 \omega(\varepsilon)=\omega_0\bigl(1+\omega_2\,\varepsilon^2+\omega_4\,\varepsilon^4+O(\varepsilon^6)\bigr),\qquad
@@ -125,7 +124,7 @@ $\omega_2^{(M)}=\omega_2$ for $M\ge2$, $\omega_4^{(M)}=\omega_4$ for $M\ge4$, an
 \frac{\omega^{(M)}-\omega^{(6)}}{\omega_0}=C_M\,\varepsilon^4+O(\varepsilon^6),\qquad
 C_M=\omega_4^{(M)}-\omega_4,\qquad M=2,3 .
 \]
-The common amplitude convention matters here. Under an odd change of parameter
+Under an odd change of parameter
 $\widetilde\varepsilon=\varepsilon+c\varepsilon^3+O(\varepsilon^5)$, inversion and substitution give
 \[
 \varepsilon=\widetilde\varepsilon-c\widetilde\varepsilon^3+O(\widetilde\varepsilon^5),\qquad
@@ -160,9 +159,9 @@ $kh=1.5$ & $0.018$ & $0.034$ & $1.9$ \\
 \bottomrule
 \end{tabular}
 \end{center}
-The fitted ratios reproduce the observed $E_3/E_2$. Adding $G_3$ can change $\omega_4^{(M)}$ without making
-it equal to the reference coefficient; adding $G_4$ gives agreement. Equating the fitted and branch
-coefficients would require solving each model's travelling-wave problem or controlling the initial
-profile mismatch. These simulations alone do not justify that equality.
+The fitted ratios are $0.55$ in deep water and $1.9$ at $kh=1.5$, close to the measured surface-error ratios.
+Adding $G_3$ can change $\omega_4^{(M)}$ without making it equal to $\omega_4$; including $G_4$ gives
+$\omega_4^{(4)}=\omega_4$. To establish whether $C_M^{\mathrm{fit}}=C_M$, we would need to solve each
+model's travelling-wave problem or bound the change in frequency caused by the initial profile mismatch.
 
 \end{document}
