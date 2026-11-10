@@ -1,4 +1,4 @@
-"""Controlled deep-water Stokes steepness sweep past the training range, with an M6 FP64 truth to T=200.
+"""Controlled deep-water Stokes steepness sweep with an FP64 CS reference to T=200 (M6 by default).
 
 Training drew deep Stokes carrier modes 3-20, depth 4-50, amplitude <= 0.011494 and k a <= 0.15. Here modes 12, 16 and
 20 at depth 10 and phase 0 sweep k a geometrically over [0.03, 0.30]; at modes 16 and 20 the training amplitude cap
@@ -39,6 +39,8 @@ parser.add_argument("--modes", type=int, nargs="+", default=[12, 16, 20])
 parser.add_argument("--steepness", type=float, nargs=3, default=[0.03, 0.30, 10], metavar=("LOW", "HIGH", "COUNT"))
 parser.add_argument("--depth", type=float, default=10.0)
 parser.add_argument("--kh", type=float, help="Finite-depth branch at fixed k h (depth = kh / mode) instead of --depth.")
+parser.add_argument("--dno-order", type=int, default=6)
+parser.add_argument("--filter-fraction", type=float, help="Rollout cutoff as a fraction of Nyquist; initial inputs retain modes through 128.")
 parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
@@ -54,8 +56,8 @@ eta, xi, _ = compute_dno_target(eta, xi, jnp.asarray(depths)[:, None], nx=PAPER_
                                 maximum_wavenumber=PAPER_STATIC_STOKES_MAXIMUM_WAVENUMBER)
 cfg = FAMILY_CONFIGS["stokes"]
 times = jnp.arange(round(cfg.tmax / cfg.dt) + 1) * cfg.dt
-params = ti.make_solver_params(PAPER_STATIC_STOKES_NX, PAPER_DOMAIN_LENGTH, jnp.asarray(depths)[:, None], dno_order=6,
-                               pad_factor=8, filter_fraction=cfg.filter_fraction)
+params = ti.make_solver_params(PAPER_STATIC_STOKES_NX, PAPER_DOMAIN_LENGTH, jnp.asarray(depths)[:, None], dno_order=args.dno_order,
+                               pad_factor=8, filter_fraction=cfg.filter_fraction if args.filter_fraction is None else args.filter_fraction)
 truth = jax.jit(lambda state, saved_times: ti.rollout(
     state, saved_times, params, save_gxi=False, substeps_per_interval=cfg.substeps, method="gl2_if",
     implicit_iterations=4, zero_mean_xi=True))(ti.State(eta, xi), times)

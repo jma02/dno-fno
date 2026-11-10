@@ -88,45 +88,32 @@ if __name__ == "__main__":
         fig.savefig(f"{stem}.{extension}", dpi=180, facecolor="white")
     plt.close(fig)
 
-    # Actual surfaces for the two k=20 cases in the top-right panel of Figure 12h.
-    cases = (28, 29)
+    # Exact ka=0.30 and 0.25 at k=20; the original sweep did not contain 0.25.
     with np.load(ROOT / "outputs/stokes_steepness_sweep_20261103/stokes_trajs.npz") as reference:
         times = reference["times"]
-        steepness = reference["steepness"][list(cases)]
-        surfaces = [reference["truth_eta"][:, list(cases)]]
-    for filename, key in (("deep_M8_T200.npz", "eta_M8"), ("deep_M6_band256_T200.npz", "eta_M6")):
-        with np.load(CHECKS / filename) as saved:
-            positions = [int(np.flatnonzero(saved["cases"] == case)[0]) for case in cases]
-            surfaces.append(saved[key][:, positions])
-    x = np.arange(surfaces[0].shape[-1]) * 2 * np.pi / surfaces[0].shape[-1]
+        surfaces = reference["truth_eta"][:, 29:30]
+    with np.load(CHECKS / "ka025/M6/stokes_trajs.npz") as saved:
+        np.testing.assert_array_equal(saved["times"], times)
+        np.testing.assert_array_equal(saved["steepness"], [0.25])
+        surfaces = np.concatenate((surfaces, saved["truth_eta"]), axis=1)
+    x = np.arange(surfaces.shape[-1]) * 2 * np.pi / surfaces.shape[-1]
     window = x <= 2 * (2 * np.pi / 20)
-    frames = [int(np.argmin(abs(times - time))) for time in (0, 10.4, 200)]
-    styles = (("M6 · cutoff 128", "#343c46", "-"),
-              ("M8 · cutoff 128", BLUE, "--"),
-              ("M6 · cutoff 256", ORANGE, ":"))
-    fig, axes = plt.subplots(2, 3, figsize=(14, 7.5), sharex=True, sharey=True)
-    fig.subplots_adjust(left=0.085, right=0.98, top=0.76, bottom=0.11, wspace=0.15, hspace=0.55)
-    for row, ka in enumerate(steepness):
+    frames = [int(np.argmin(abs(times - time))) for time in (0, 40, 100, 200)]
+    fig, axes = plt.subplots(2, 4, figsize=(15, 7), sharex=True, sharey=True)
+    fig.subplots_adjust(left=0.075, right=0.98, top=0.78, bottom=0.12, wspace=0.15, hspace=0.5)
+    for row, ka in enumerate((0.30, 0.25)):
         for column, frame in enumerate(frames):
             ax = axes[row, column]
-            for eta, (label, color, linestyle) in zip(surfaces, styles, strict=True):
-                if np.isfinite(eta[frame, row]).all():
-                    ax.plot(x[window], eta[frame, row, window], color=color, ls=linestyle, lw=1.9)
-                else:
-                    first = int(np.flatnonzero(~np.isfinite(eta[:, row]).all(axis=-1))[0])
-                    ax.text(0.97, 0.96, f"Cutoff 256: nonfinite\nfrom t = {times[first]:g}",
-                            transform=ax.transAxes, ha="right", va="top", color=color, fontsize=10)
-            ax.set_title(f"ka = {ka:.4g}  ·  t = {times[frame]:g}", loc="left", pad=10)
+            if np.isfinite(surfaces[frame, row]).all():
+                ax.plot(x[window], surfaces[frame, row, window], color=BLUE, lw=1.9)
+            else:
+                ax.text(0.5, 0.5, "M6 nonfinite", transform=ax.transAxes, ha="center", color=ORANGE)
+            ax.set_title(f"ka = {ka:.2f}  ·  t = {times[frame]:g}", loc="left", pad=10)
             ax.set(xlim=(0, 2 * (2 * np.pi / 20)), xticks=(0, 0.2, 0.4, 0.6))
             ax.grid(axis="y", lw=0.7)
             ax.tick_params(axis="x", labelbottom=True)
-    low, high = axes[0, 0].get_ylim()
-    axes[0, 0].set_ylim(low, high + 0.22 * (high - low))
-    fig.suptitle("Stokes surface profiles", x=0.085, y=0.97, ha="left", fontsize=22)
-    fig.text(0.085, 0.91, "Figure 12h, top-right case · k = 20, h = 10 · Two wavelengths at fixed positions", color="#59616a")
-    fig.legend(handles=[Line2D([], [], color=color, ls=style, lw=2, label=label)
-                        for label, color, style in styles],
-               loc="upper left", bbox_to_anchor=(0.078, 0.88), ncols=3, frameon=False)
+    fig.suptitle("M6 surface profiles", x=0.075, y=0.97, ha="left", fontsize=22)
+    fig.text(0.075, 0.905, "k = 20, h = 10 · Fourier cutoff 128 · Two wavelengths at fixed positions", color="#59616a")
     fig.supylabel(r"Surface elevation $\eta(x,t)$", x=0.02, fontsize=12)
     fig.supxlabel("Position x", y=0.025, fontsize=12)
     stem = ROOT / "paper-plots/figures/12j-stokes-reference-profiles"
