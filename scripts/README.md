@@ -1,25 +1,48 @@
 # Script entrypoints
 
-There are two paper-workflow training entrypoints:
+## Training
 
-- `uv run python train-jax-10m/1d_dno_fno_jax.py ...` runs the canonical
-  local JAX trainer.
-- `uv run modal run scripts/modal_train.py::train ...` runs that same trainer
-  on Modal and manages the persistent data/output volume.
+The paper trainer is `train-jax-10m/1d_dno_fno_jax_ema_grad.py`.
+It supports the CS-DNO model and an FNO baseline. The current local recipe is
+[`launch_steep_stokes_retrain.sh`](launch_steep_stokes_retrain.sh):
 
-The files under `train-jax-10m/` are the internal training engine and its
-importable helpers. Superseded trainers remain available through Git history
-rather than in the working tree.
+```sh
+CUDA_VISIBLE_DEVICES=0 STOP_AFTER_EPOCH=1 bash scripts/launch_steep_stokes_retrain.sh
+```
 
-The directory is intentionally limited to the current paper workflow:
+It reads `outputs/paper_dataset_stokes_steep_20261104/arrays` and writes to
+`outputs/c27_nested_b16_steep_stokes_20261105`. It uses gradient EMA, weight EMA,
+the data and physics losses, and detached rollout supervision with M6 targets.
 
-- the locked C27 launcher and its current evaluation and rendering tools;
-- the four-family dataset generators and the array-dataset builder.
+The launcher defaults to GPU 0 and stops after epoch 1. It automatically restores
+`latest_ckpt` if present; set `STOP_AFTER_EPOCH` above the saved epoch to continue. Its
+initial learning-rate schedule spans one epoch with peak `8e-5`, followed by an
+`8e-6` continuation rate. The maximum is 60 epochs, with validation early-stopping
+patience 5. These settings are fixed in the launcher.
 
-A `launch_*` recipe configures an experiment but ultimately delegates
-training to the canonical JAX engine or `modal_train.py`; it is not another
-trainer implementation. Superseded exploratory and scheduled launch scripts
-remain available through Git history rather than in the working tree.
+For a fresh experiment, call the trainer with a new `--run_name`. Its defaults
+are `--epochs 1 --lr 2e-5`; `--schedule_epochs` can set a separate schedule
+horizon, and `--stop_after_epoch` limits execution without changing that schedule.
+Use `--model cs_dno --norm scale` for CS-DNO or `--model fno` for the baseline.
+
+```sh
+uv run python train-jax-10m/1d_dno_fno_jax_ema_grad.py --help
+```
+
+Runs save `config.json`, `train_log.jsonl`, `summary.json`, `latest_ckpt/`, and
+`best_val_ckpt/`. Once weight averaging starts, `weight_ema_ckpt/` holds the
+latest averaged inference weights. `latest_ckpt/` includes the optimizer and
+both EMA states; `best_val_ckpt/` contains the training state at the epoch
+selected by validation loss. Use `--checkpoint weight_ema` for EMA rollouts in
+`solver/evals/eval_suite.py`.
+
+`uv run modal run scripts/modal_train.py::train ...` dispatches the same EMA
+trainer to Modal. Upload arrays with `scripts/modal_train.py::upload_dataset`,
+then pass the model dimensions and recipe options explicitly; `--trainer-args`
+accepts additional trainer flags. The older C27 launch scripts do not describe
+the current paper recipe.
+
+## Dataset assembly
 
 Generate the requested number of accepted simulations for each chosen family.
 Generation uses `--seed` (default `2026072210`), not a train/validation/test split:
@@ -58,24 +81,7 @@ shuffles all retained training rows together, without family reweighting or
 one-frame-per-simulation sampling. Simulation counts and retained-frame counts
 therefore determine each family's contribution to training.
 
-The C27 launchers default to `outputs/paper_dataset/arrays`:
-
-```sh
-PREFLIGHT_ONLY=1 bash scripts/launch_c27_paper_dataset_full.sh
-bash scripts/launch_c27_paper_dataset_full.sh
-```
-
-The first command checks loading and training-only normalization without training.
-The second starts a fresh run. `EPOCHS` (default 40) controls both the final
-epoch and the learning-rate schedule. A resumed 40-epoch run still uses 40,
-not the number of epochs remaining.
-
-Upload the arrays, then run the same C27 model and losses on two Modal GPUs:
-
-```sh
-modal run scripts/modal_train.py::upload_dataset --dataset outputs/paper_dataset/arrays
-bash scripts/launch_c27_paper_dataset_modal.sh
-```
+## Evaluation
 
 Compare two saved evaluation archives directly:
 
