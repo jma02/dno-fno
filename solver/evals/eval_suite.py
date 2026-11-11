@@ -39,7 +39,6 @@ from solver.evals.model_rollout import (  # noqa: E402
 )
 from solver.gen_data.pipeline.types import DatasetSplit  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
-from solver.solvers.dno_series_jax import build_grid, make_linear_dno_symbol  # noqa: E402
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -338,20 +337,8 @@ def truth_rollout_batched(
                for name in ("eta", "xi", "gxi")},
             "wall_s": float(time.perf_counter() - started),
         }
-    _, k_grid_values = build_grid(nx, length)
-    k_grid = jnp.asarray(k_grid_values, dtype=dtype)
     depths = jnp.asarray([ic.depth for ic in ics], dtype=dtype)[:, None]
-    params = ti.SolverParams(
-        nx=nx,
-        length=length,
-        depth=depths,
-        gravity=1.0,
-        dno_order=6,
-        pad_factor=8,
-        filter_fraction=cfg.filter_fraction,
-        k=k_grid,
-        g0=make_linear_dno_symbol(k_grid, depths),
-    )
+    params = ti.make_solver_params(nx, length, depths, filter_fraction=cfg.filter_fraction)
     state = ti.State(
         eta=jnp.asarray(np.stack([ic.eta for ic in ics]), dtype=dtype),
         xi=jnp.asarray(np.stack([ic.xi for ic in ics]), dtype=dtype),
@@ -386,22 +373,10 @@ def surrogate_rollout_batched(
 ) -> RolloutPayload:
     """Run the unguarded surrogate with float32 network and float64 integration."""
     dtype = jnp.float64
-    _, k_grid_values = build_grid(nx, length)
-    k_grid = jnp.asarray(k_grid_values, dtype=dtype)
     depths_values = np.asarray([ic.depth for ic in ics], dtype=np.float64)
     depths = jnp.asarray(depths_values, dtype=dtype)[:, None]
     log_depths = jnp.asarray(np.log(depths_values), dtype=dtype)
-    params = ti.SolverParams(
-        nx=nx,
-        length=length,
-        depth=depths,
-        gravity=1.0,
-        dno_order=6,
-        pad_factor=8,
-        filter_fraction=cfg.filter_fraction,
-        k=k_grid,
-        g0=make_linear_dno_symbol(k_grid, depths),
-    )
+    params = ti.make_solver_params(nx, length, depths, filter_fraction=cfg.filter_fraction)
     state = ti.State(
         eta=jnp.asarray(np.stack([ic.eta for ic in ics]), dtype=dtype),
         xi=jnp.asarray(np.stack([ic.xi for ic in ics]), dtype=dtype),
@@ -521,7 +496,7 @@ def compute_metrics(
     times: np.ndarray,
     length: float,
 ) -> dict[str, Any]:
-    """Compute failure-aware rollout metrics without compatibility aliases."""
+    """Report rollout errors and failures, excluding invalid reference trajectories."""
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         errors = {
             field: _rel_l2(pred[field], truth[field]) for field in ("eta", "xi", "gxi")
@@ -690,8 +665,6 @@ def compute_macro_summary(summaries: dict[str, dict[str, Any]]) -> dict[str, obj
         "n_truth_valid_total": truth_valid_total,
         "n_truth_invalid_total": truth_invalid_total,
     }
-    attempted = attempted_total
-    valid = truth_valid_total
     invalid_rates = np.asarray(
         [
             _summary_float(summary["truth_invalid_rate_attempted"])
@@ -704,7 +677,7 @@ def compute_macro_summary(summaries: dict[str, dict[str, Any]]) -> dict[str, obj
         float(np.mean(invalid_rates)) if invalid_rates.size else float("nan")
     )
     macro["truth_invalid_rate_attempted_micro"] = (
-        float(truth_invalid_total / attempted) if attempted else float("nan")
+        float(truth_invalid_total / attempted_total) if attempted_total else float("nan")
     )
 
     rate_and_count_keys = [
@@ -726,15 +699,17 @@ def compute_macro_summary(summaries: dict[str, dict[str, Any]]) -> dict[str, obj
                 _summary_float(summary[rate_key])
                 for _, summary in items
                 if int(summary["n_truth_valid"]) > 0
-                and np.isfinite(_summary_float(summary[rate_key]))
             ],
             dtype=np.float64,
         )
+        rates = rates[np.isfinite(rates)]
         macro[f"{rate_key}_macro"] = (
             float(np.mean(rates)) if rates.size else float("nan")
         )
         failures = sum(int(summary[count_key]) for _, summary in items)
-        macro[f"{rate_key}_micro"] = float(failures / valid) if valid else float("nan")
+        macro[f"{rate_key}_micro"] = (
+            float(failures / truth_valid_total) if truth_valid_total else float("nan")
+        )
 
     for metric_key in (
         "rel_l2_eta_median_conditional_finite_tfinal",
@@ -744,10 +719,10 @@ def compute_macro_summary(summaries: dict[str, dict[str, Any]]) -> dict[str, obj
             [
                 _summary_float(summary[metric_key])
                 for _, summary in items
-                if np.isfinite(_summary_float(summary[metric_key]))
             ],
             dtype=np.float64,
         )
+        values = values[np.isfinite(values)]
         macro[f"{metric_key}_macro_mean"] = (
             float(np.mean(values)) if values.size else float("nan")
         )
