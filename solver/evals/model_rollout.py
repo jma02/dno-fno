@@ -24,7 +24,7 @@ for _directory in (
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-from dno_net_v2 import CraigSulemDNO, CraigSulemTermsResidual  # noqa: E402
+from dno_net_v2 import CraigSulemDNO  # noqa: E402
 from fno1d import FNO1d  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
 from solver.solvers.dno_series_jax import myfft, myifft  # noqa: E402
@@ -90,47 +90,16 @@ def load_run(
         restored["weight_ema_params" if checkpoint == "best_weight_ema" else "params"],
     )
 
-    if model_name in ("cs_dno", "cs_dno_g0", "cs_dno_no_baseline"):
-        surface_scales = config.get("cs_surface_feature_scales")
-        surface_transform = config.get("cs_surface_feature_transform")
-        model_class = (CraigSulemTermsResidual
-                       if model_name == "cs_dno" and config.get("cs_terms_residual", False) else CraigSulemDNO)
-        model = model_class(
+    if model_name == "cs_dno":
+        model = CraigSulemDNO(
             width=int(config["width"]),
+            surface_feature_scales=tuple(map(float, config["cs_surface_feature_scales"])),
             n_blocks=int(config["n_blocks"]),
-            nested_blocks=int(config.get("cs_nested_blocks", 0)),
-            nested_surface_modulation=bool(config.get("cs_nested_surface_modulation", False)),
-            nested_surface_features=bool(config.get("cs_nested_surface_features", False)),
-            pair_coupling=bool(config.get("cs_pair_coupling", False)),
-            phase_rank_one=bool(config.get("cs_phase_rank_one", False)),
-            phase_wavenumber_hidden=int(config.get("cs_phase_wavenumber_hidden", 0)),
             latent=int(config["latent"]),
+            nested_blocks=int(config["cs_nested_blocks"]),
             n_polys=int(config["cs_n_polys"]),
-            use_first_deriv=bool(config["cs_use_first_deriv"]),
-            use_second_deriv=bool(config["cs_use_second_deriv"]),
-            curvature_cutoff=float(config.get("cs_curvature_cutoff", 0.0)),
-            use_half_deriv=bool(config["cs_use_half_deriv"]),
-            use_hilbert=bool(config["cs_use_hilbert"]),
-            use_relative_elevation=bool(config.get("cs_use_relative_elevation", False)),
-            use_learned_eta_filters=bool(config.get("cs_use_learned_eta_filters", False)),
-            surface_feature_scales=None if surface_scales is None else tuple(map(float, surface_scales)),
-            surface_amplitude_reference=float(config.get("cs_surface_amplitude_reference", 0.0)),
-            surface_feature_transform=(None if surface_transform is None else
-                                       tuple(tuple(map(float, row)) for row in surface_transform)),
-            surface_context_width=int(config.get("cs_surface_context_width", 0)),
-            surface_context_gate=bool(config.get("cs_surface_context_gate", False)),
-            surface_depth_gate=bool(config.get("cs_surface_depth_gate", False)),
-            surface_polynomial_skip=bool(config.get("cs_surface_polynomial_skip", False)),
-            surface_cubic_channels=int(config.get("cs_surface_cubic_channels", 0)),
-            surface_parity_products=bool(config.get("cs_surface_parity_products", False)),
-            surface_parity_streams=bool(config.get("cs_surface_parity_streams", False)),
+            surface_context_width=int(config["cs_surface_context_width"]),
             mult_hidden=int(config["cs_mult_hidden"]),
-            multiplier_skip=bool(config.get("cs_multiplier_skip", False)),
-            log_multiplier_inputs=bool(config.get("cs_log_multiplier_inputs", False)),
-            baseline_order=int(config.get(
-                "cs_baseline_order", {"cs_dno": 1, "cs_dno_g0": 0, "cs_dno_no_baseline": -1}[model_name]
-            )),
-            baseline_true_depth=bool(config.get("cs_baseline_true_depth", False)),
             domain_length=float(config["domain_length"]),
             xi_scale=float(config["xi_scale"]),
             eta_scale=float(config["eta_scale"]),
@@ -167,20 +136,13 @@ def build_predict_gxi_batched(
     ``(batch,)`` or ``(batch, 1)``. The returned field is mean-free per sample.
     With ``center_xi``, remove the physical potential's mean before conversion
     to float32, so a gauge offset cannot change the network's rounded inputs.
-    The CS-term decoder keeps physical normalization in float64; only its
-    geometry encoder uses float32.
     """
-    terms_residual = bool(loaded.config.get("cs_terms_residual", False))
-    model_dtype = jnp.float64 if terms_residual else jnp.float32
+    model_dtype = jnp.float32
     feature_min = target_min = 0.0
     if loaded.norm_mode == "scale":
-        feature_scale = jnp.asarray(
-            (loaded.model.eta_scale, loaded.model.xi_scale) if terms_residual else
-            loaded.stats["feature_absmax"], dtype=model_dtype
-        ).reshape(1, 1, 2)
+        feature_scale = jnp.asarray(loaded.stats["feature_absmax"], dtype=model_dtype).reshape(1, 1, 2)
         feature_scale = jnp.where(feature_scale > 0, feature_scale, 1.0)
-        target_scale = (float(loaded.model.target_scale) if terms_residual else
-                        float(loaded.stats["target_absmax"]) or 1.0)
+        target_scale = float(loaded.stats["target_absmax"]) or 1.0
 
     elif loaded.norm_mode == "minmax":
         feature_min = jnp.asarray(

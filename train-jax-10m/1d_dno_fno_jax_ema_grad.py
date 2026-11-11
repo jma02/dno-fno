@@ -295,7 +295,7 @@ def build_loss_functions(
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, tuple[jax.Array, ...]]:
         eta, xi, gxi, batch_depth = map(training_dtype, (eta, xi, gxi, batch_depth))
         batch_targets = norm_targets_jax(gxi)
-        predictions, baseline, *_ = apply_model(
+        predictions, baseline = apply_model(
             {"params": current_params}, norm_inputs_jax(eta, xi), batch_depth, return_baseline=True,
         )
         pred_hat = jnp.fft.rfft(predictions, axis=1)
@@ -496,7 +496,6 @@ def main() -> None:
             surface_context_width=args.cs_surface_context_width,
             nested_blocks=args.cs_nested_blocks,
             mult_hidden=args.cs_mult_hidden,
-            baseline_true_depth=True,
             domain_length=domain_length,
             xi_scale=xi_scale,
             eta_scale=eta_scale,

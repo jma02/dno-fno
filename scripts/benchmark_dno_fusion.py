@@ -29,17 +29,12 @@ from jax.stages import Wrapped  # noqa: E402
 
 from scripts.benchmark_cufftdx import fft, field_irfft, sandwich  # noqa: E402
 from scripts.benchmark_cufft_library import FFI_LIBRARY, graph_fft  # noqa: E402
-from scripts.benchmark_classical import classical_hat  # noqa: E402
 from scripts.benchmark_dno_dense import (  # noqa: E402
     analytic_g1, context_filter, cuda_tail_weights, dense, exact_analytic_g1, pack_tail_weights, tail_weights,
     trunk_fields, trunk_head, trunk_inputs,
 )
 from solver.evals.model_rollout import LoadedRun, build_predict_gxi_batched, load_run  # noqa: E402
-from dno_net_v2 import (  # noqa: E402
-    CraigSulemBlock, CraigSulemDNO, CraigSulemTermsResidual, DepthAwareMultiplier,
-    PhaseWavenumberMultiplier, phase_rank_one_hat, phase_wavenumber_hat, surface_amplitude,
-    mixed_surface_lift, parity_dense, parity_gelu, surface_parity_products,
-)
+from dno_net_v2 import CraigSulemBlock, CraigSulemDNO, DepthAwareMultiplier  # noqa: E402
 
 VARIANTS = ("original", "g1", "packed", "cached", "all", "batched", "surface", "front")
 TUNED_TRIALS = tuple("fourier_tuned_" + "_".join(map(str, epts)) + suffix
@@ -116,98 +111,8 @@ def build_variant(
     reflection_encoder = reflection_encoder or variant.endswith("_reflectionencoder")
     variant = variant.removesuffix("_reflectionencoder")
     model = loaded.model
-    if (model.surface_parity_products or model.surface_cubic_channels or model.pair_coupling) and not (
-        variant == "original" or variant.startswith("fourier")
-    ):
-        raise ValueError("Experimental surface lifts require original or Fourier branch inference.")
-    if reflection_encoder and (isinstance(model, CraigSulemTermsResidual) or not variant.startswith("fourier")):
+    if reflection_encoder and not variant.startswith("fourier"):
         raise ValueError("Encoder reflection averaging requires Fourier branch inference.")
-    if reflection_encoder and (model.use_learned_eta_filters or model.use_relative_elevation):
-        raise ValueError("Encoder reflection averaging requires the fixed surface-feature path.")
-    if isinstance(model, CraigSulemTermsResidual):
-        if not include_baselines or not include_correction or loaded.norm_mode != "scale":
-            raise ValueError("CS-field inference requires the complete scale-normalized decoder.")
-        if variant == "original":
-            predict = build_predict_gxi_batched(loaded)
-            return jax.jit(lambda eta, xi: predict(eta, xi, depth))
-        if variant not in ("terms_interleaved", "terms_interleaved_features", "terms_interleaved_features_cufftdx",
-                           "terms_interleaved_features_cufftdx_spectral"):
-            raise ValueError("CS-field inference requires an original or terms_interleaved variant.")
-        batch_features = "_features" in variant
-        boundary_cufftdx = "_cufftdx" in variant
-        spectral_io = variant.endswith("_spectral")
-        if batch_features and (model.use_learned_eta_filters or model.surface_feature_transform is not None):
-            raise ValueError("Batched decoder features require fixed, unwhitened surface filters.")
-        log_depth = depth.astype(jnp.float64).reshape(-1, 1)
-        scales = jnp.asarray((model.eta_scale, model.xi_scale), dtype=jnp.float64)
-        k = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float64)
-        g0 = k * jnp.tanh(jnp.exp(log_depth) * k)
-        feature_k = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float32)
-        curvature = -(feature_k ** 2)
-        if model.curvature_cutoff > 0:
-            curvature /= jnp.sqrt(1.0 + (feature_k / model.curvature_cutoff) ** 2)
-        feature_ops = jnp.stack([symbol for enabled, symbol in (
-            (model.use_first_deriv, 1j * feature_k), (model.use_second_deriv, curvature),
-            (model.use_half_deriv, jnp.sqrt(feature_k)), (model.use_hilbert, -1j * jnp.sign(feature_k)),
-        ) if enabled])
-
-        @jax.jit
-        def forward_terms(eta: jax.Array, xi: jax.Array) -> jax.Array:
-            if spectral_io:
-                eta_physical = jnp.fft.irfft(eta.astype(jnp.complex128), n=nx)
-                inputs = jnp.stack((eta_physical / scales[0], jnp.zeros_like(eta_physical)), axis=-1)
-            else:
-                inputs = jnp.stack((eta.astype(jnp.float64), xi.astype(jnp.float64)), axis=-1) / scales
-            if batch_features:
-                eta_norm = inputs[..., 0].astype(jnp.float32)
-                derived = jnp.moveaxis(jnp.fft.irfft(
-                    feature_ops[None, :, :] * jnp.fft.rfft(eta_norm)[:, None, :],
-                    n=nx,
-                ), 1, -1)
-                features = jnp.concatenate((jnp.stack(
-                    [eta_norm ** p for p in range(1, model.n_polys + 1)], axis=-1,
-                ), derived), axis=-1)
-                if model.use_relative_elevation:
-                    features = jnp.concatenate((features, (eta_norm * model.eta_scale
-                        / jnp.exp(log_depth.astype(jnp.float32)))[..., None]), axis=-1)
-                if model.surface_feature_scales is not None:
-                    features /= jnp.asarray(model.surface_feature_scales, dtype=jnp.float32)
-
-                def intercept_features(next_fun: Callable, call_args: tuple, call_kwargs: dict, context: Any) -> Any:
-                    if isinstance(context.module, nn.Dense) and context.module.name == "eta_feat_proj":
-                        call_args = (features,)
-                    return next_fun(*call_args, **call_kwargs)
-
-                with nn.intercept_methods(intercept_features):
-                    coefficients = model.apply({"params": loaded.params}, inputs, log_depth,
-                                               method=model.encode_geometry)
-            else:
-                coefficients = model.apply({"params": loaded.params}, inputs, log_depth,
-                                           method=model.encode_geometry)
-            if spectral_io:
-                # Keep original FP64 spectra, skipping the analytic input normalization/FFT round trip.
-                physical_hat = jnp.stack((eta, xi), axis=-2).astype(jnp.complex128)
-            else:
-                physical = jnp.moveaxis(inputs * scales, -1, -2)
-                physical_hat = fft(physical, nx, ept=fft_ept) if boundary_cufftdx else jnp.fft.rfft(physical)
-            eta_hat, xi_hat = jnp.moveaxis(physical_hat.at[..., -1].set(0), -2, 0)
-            terms_hat = classical_hat(
-                eta_hat, xi_hat, k, g0, nx=nx, order=model.baseline_order, pad_factor=2,
-                backend="interleaved_cufftdx", precision="fp64", ept=fft_ept, return_terms=True,
-            )
-            terms = (fft(terms_hat, nx, inverse=True, ept=fft_ept) if boundary_cufftdx
-                     else jnp.fft.irfft(terms_hat, n=nx))
-            if spectral_io:
-                correction = cast(tuple[jax.Array, ...], model.apply(
-                    {}, coefficients, terms, method=model.decode_terms, return_baseline=True,
-                ))[3][..., 0] * model.target_scale
-                output_hat = jnp.sum(terms_hat, axis=-2) + fft(correction, nx, ept=fft_ept)
-                return output_hat.at[..., 0].set(0).at[..., -1].set(output_hat[..., -1].real)
-            prediction = cast(jax.Array, model.apply({}, coefficients, terms, method=model.decode_terms))
-            output = (prediction[..., 0] * model.target_scale).astype(eta.dtype)
-            return output - output.mean(axis=-1, keepdims=True)
-
-        return forward_terms
     if variant.startswith("terms_"):
         raise ValueError("CS-field inference variants require a CS-field decoder.")
     cuda_fields = variant.endswith("_cudafields")
@@ -292,8 +197,6 @@ def build_variant(
     fused_features = balanced_features or variant in ("fourier_fused_features", "fourier_fused_features_product")
     if coarse_correction and not (overlap_g1 and fused_features and fused_product):
         raise ValueError("The 512-point correction requires fused features/product with G1 overlap.")
-    if model.pair_coupling and (pad_head or (fused_product and (correction_nx != 1024 or fft_ept != 8))):
-        raise ValueError("Fused pair coupling requires the unpadded 1024-point EPT8 head.")
     fused_fields = fused_features or variant in ("fourier_fused_fields", "fourier_fused_both", "fourier_fused_g1")
     fused_inputs = variant in ("fourier_fused_inputs", "fourier_fused_both")
     if fused_fields or fused_inputs:
@@ -305,33 +208,20 @@ def build_variant(
         variant = "front"
     predict = build_predict_gxi_batched(loaded)
     model = loaded.model
-    if (model.phase_rank_one or model.phase_wavenumber_hidden) and (
-        trial == "fourier" or (not spectral_io and variant != "original")
-    ):
-        raise ValueError("Phase correction inference requires original or physically rounded Fourier I/O.")
-    if model.surface_amplitude_reference > 0 and not spectral_io and variant != "original":
-        raise ValueError("Amplitude-conditioned inference requires original or Fourier I/O.")
     if nested_fused and (nx != 1024 or coarse_correction or not model.nested_blocks or not spectral_io):
         raise ValueError("Nested fusion requires a 1024-point nested model with Fourier I/O.")
     if context_batch and not model.surface_context_width:
         raise ValueError("Context/nested FFT batching requires surface context channels.")
-    if context_add and (not context_real or model.surface_context_gate or context_fold):
+    if context_add and (not context_real or context_fold):
         raise ValueError("The fused context residual requires an ungated real-context inverse.")
     if reflection_encoder and context_add:
         raise ValueError("Encoder reflection averaging does not support the fused context-add kernel.")
-    if model.surface_parity_streams and (reflection_encoder or context_fold or context_add):
-        raise ValueError("Parity streams require single-pass, unfused block-diagonal context projections.")
-    if fuse_second_gelu and (not context_add or model.baseline_order != 1 or model.surface_cubic_channels):
+    if fuse_second_gelu and not context_add:
         raise ValueError("The fused second projection requires contextadd and the quadratic lift.")
-    if fuse_tail and (not context_real or context_add or fuse_second_gelu or reflection_encoder or pad_head
-                      or model.baseline_order != 1 or model.surface_cubic_channels or model.surface_context_gate
-                      or model.surface_polynomial_skip or model.surface_parity_products or model.pair_coupling
-                      or model.surface_amplitude_reference > 0):
+    if fuse_tail and (not context_real or context_add or fuse_second_gelu or reflection_encoder or pad_head):
         raise ValueError("The fused tail implements only the hero's real-context M1 trunk.")
     if cuda_head and (not (fused_features and context_batch and nested_fused) or nested_overlap or reflection_encoder
-                      or model.surface_feature_scales is None or model.nested_blocks != 1 or model.nested_surface_features
-                      or model.nested_surface_modulation or model.surface_parity_products or model.surface_polynomial_skip
-                      or model.use_relative_elevation or model.surface_amplitude_reference > 0):
+                      or model.nested_blocks != 1):
         raise ValueError("The CUDA trunk head implements only the hero's fixed-feature, batched-context trunk.")
     if cuda_context and not (cuda_head and context_real and nested_fused) or cuda_context and context_add:
         raise ValueError("The CUDA context filter follows the CUDA head on the real-context fused nested path.")
@@ -339,15 +229,13 @@ def build_variant(
         raise ValueError("The CUDA trunk-input transform supports 1024-point Fourier-I/O inference only.")
     if cuda_fields and not (fused_features and not balanced_features and not coarse_correction):
         raise ValueError("The CUDA trunk-fields kernel replaces the fixed fused surface features and branch fields.")
-    if cuda_g1 and (not overlap_g1 or fused_g1 or split_g1 or g1_fp32 or model.baseline_order != 1
-                    or g1_input_ept != 8 or sandwich_ept != 8):
+    if cuda_g1 and (not overlap_g1 or fused_g1 or split_g1 or g1_fp32 or g1_input_ept != 8 or sandwich_ept != 8):
         raise ValueError("The CUDA G1 kernel replaces the accepted EPT8 FP64 stream-1 M1 G1 region only.")
     if nested_overlap and not (nested_fused and context_batch):
         raise ValueError("Nested overlap requires the fused nested path and batched context FFT.")
-    if context_fold and (not spectral_io or not model.surface_context_width
-                         or model.surface_context_gate or model.surface_amplitude_reference > 0):
+    if context_fold and (not spectral_io or not model.surface_context_width):
         raise ValueError("Context folding requires ungated Fourier-I/O surface context.")
-    if exact_g0 and (solver_g0 is None or not spectral_io or not include_baselines or model.baseline_order != 1):
+    if exact_g0 and (solver_g0 is None or not spectral_io or not include_baselines):
         raise ValueError("Exact solver G0 requires its symbol and Fourier M1 inference with baselines.")
     if model.nested_blocks:
         if not include_baselines or not include_correction:
@@ -366,24 +254,11 @@ def build_variant(
     head_kernel = (jnp.concatenate(tuple(loaded.params[f"cs_block_{i}"]["phi_proj"]["kernel"]
                                         for i in range(ordinary_blocks)), axis=-1)
                    if ordinary_blocks else None)
-    if model.pair_coupling and head_kernel is not None:
-        head_kernel = jnp.concatenate((head_kernel, jnp.concatenate(tuple(
-            loaded.params[f"cs_block_{i}"]["phi_cross"]["kernel"]
-            for i in range(ordinary_blocks)), axis=-1)), axis=-1)
     cached = None
     k = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float32)
-    second_symbol = -(k ** 2)
-    if model.curvature_cutoff > 0:
-        second_symbol = second_symbol / jnp.sqrt(1.0 + (k / model.curvature_cutoff) ** 2)
-    surface_ops = jnp.stack([symbol for enabled, symbol in (
-        (model.use_first_deriv, 1j * k),
-        (model.use_second_deriv, second_symbol),
-        (model.use_half_deriv, jnp.sqrt(k)),
-        (model.use_hilbert, -1j * jnp.sign(k)),
-    ) if enabled])
+    surface_ops = jnp.stack([1j * k, -(k ** 2), jnp.sqrt(k), -1j * jnp.sign(k)])
     if include_correction and variant in ("cached", "all", "batched", "surface", "front"):
-        multiplier = DepthAwareMultiplier(model.latent, model.domain_length, model.h_clip_max,
-                                          model.mult_hidden, model.multiplier_skip, model.log_multiplier_inputs)
+        multiplier = DepthAwareMultiplier(model.latent, model.domain_length, model.h_clip_max, model.mult_hidden)
         # This is a per-checkpoint/grid/depth inference constant, not a training cache.
         cached = jax.jit(lambda d: tuple(multiplier.apply(
             {"params": loaded.params[f"cs_block_{i}"]["m_shared"]}, d, nx // 2 + 1,
@@ -393,16 +268,6 @@ def build_variant(
         jax.block_until_ready(cached)
 
     if spectral_io:
-        if model.surface_depth_gate and head_kernel is not None:
-            # Fold the fixed-depth gain into the head once, outside the rollout.
-            log_h = jnp.minimum(depth.astype(jnp.float32).reshape(-1, 1), jnp.log(model.h_clip_max)) / 4.0
-            gains = 1.0 + 0.5 * jnp.tanh(
-                jnp.concatenate((log_h, log_h**2), axis=-1)
-                @ loaded.params["eta_depth_gate"]["kernel"]
-            )
-            head_kernel = gains[..., None] * head_kernel[None, ...]
-            if head_kernel.shape[0] == 1:
-                head_kernel = head_kernel[0]
         if pad_head:
             head_kernel = jnp.pad(cast(jax.Array, head_kernel),
                                  ((0, 0),) * (cast(jax.Array, head_kernel).ndim - 1)
@@ -413,18 +278,11 @@ def build_variant(
                                                           cast(jax.Array, head_kernel))
             tail_packed = tuple(map(jnp.asarray, tail_packed))
             cuda_tail_kernel = cuda_tail_weights(tail_scales, cast(jax.Array, head_kernel).shape[-1])
-        first_projection_kernel = None
-        if not model.surface_parity_streams:
-            first_projection_kernel = loaded.params["eta_feat_proj"]["kernel"]
-            if model.surface_feature_transform is not None:
-                first_projection_kernel = jnp.asarray(
-                    model.surface_feature_transform, dtype=first_projection_kernel.dtype,
-                ) @ first_projection_kernel
+        first_projection_kernel = loaded.params["eta_feat_proj"]["kernel"]
         filters = jnp.moveaxis(jnp.concatenate(cast(tuple[jax.Array, ...], cached), axis=-1), -1, 1)
-        inner_filters = gamma = nested_symbols = surface_mix = None
+        inner_filters = gamma = nested_symbols = None
         if model.nested_blocks:
-            inner = DepthAwareMultiplier(model.latent, model.domain_length, model.h_clip_max,
-                                         model.mult_hidden, model.multiplier_skip, model.log_multiplier_inputs)
+            inner = DepthAwareMultiplier(model.latent, model.domain_length, model.h_clip_max, model.mult_hidden)
             inner_filters = jnp.moveaxis(jax.jit(lambda d: jnp.concatenate(tuple(cast(jax.Array, inner.apply(
                 {"params": loaded.params[f"cs_block_{i}"]["m_inner"]}, d, nx // 2 + 1,
             )) for i in range(ordinary_blocks, model.n_blocks)), axis=-1))(
@@ -432,9 +290,6 @@ def build_variant(
             ), -1, 1)
             gamma = jnp.concatenate(tuple(loaded.params[f"cs_block_{i}"]["gamma"]
                                          for i in range(ordinary_blocks, model.n_blocks)))
-            if model.nested_surface_features:
-                surface_mix = jnp.concatenate(tuple(loaded.params[f"cs_block_{i}"]["surface_mix"]
-                                                    for i in range(ordinary_blocks, model.n_blocks)), axis=-1)
             jax.block_until_ready((inner_filters, gamma))
             if nested_fused:
                 nested_symbols = jnp.ones(
@@ -446,15 +301,7 @@ def build_variant(
         input_multipliers = (1 / (nx * float(scales[0])), model.xi_scale / (nx * float(scales[1])))
         output_scale = float(loaded.stats["target_absmax"]) / model.target_scale
         log_depth = depth.astype(jnp.float32).reshape(-1, 1)
-        phase_multiplier = None
-        if model.phase_wavenumber_hidden:
-            phase_multiplier = cast(jax.Array, PhaseWavenumberMultiplier(
-                model.phase_wavenumber_hidden, model.domain_length,
-            ).apply({"params": loaded.params["phase_wavenumber"]}, log_depth, nx // 2 + 1))
-            jax.block_until_ready(phase_multiplier)
-        nested_modulation = ((jnp.tanh(loaded.params["nested_surface_gain"]), jnp.exp(log_depth))
-                             if model.nested_surface_modulation else None)
-        h = jnp.exp(log_depth if model.baseline_true_depth else jnp.minimum(log_depth, jnp.log(model.h_clip_max)))
+        h = jnp.exp(log_depth)
         g0 = k[None, :] * jnp.tanh(h * k[None, :])
         k64 = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float64)
         g0_64 = k64[None, :] * jnp.tanh(h.astype(jnp.float64) * k64[None, :])
@@ -489,17 +336,6 @@ def build_variant(
                 context_multiplier = context_multiplier[:, :correction_nx // 2 + 1]
 
         @jax.jit
-        def m2_hat(inputs: jax.Array) -> jax.Array:
-            physical = jnp.stack((inputs[:, 0] * model.eta_scale, inputs[:, 1]), axis=1)
-            eta64_hat, xi64_hat = jnp.moveaxis(
-                fft(physical.astype(jnp.float64), nx, ept=16).at[..., -1].set(0), 1, 0,
-            )
-            return classical_hat(
-                eta64_hat, xi64_hat, k64, g0_64, nx=nx, order=2,
-                pad_factor=2, backend="specialized_cufftdx", precision="fp64", ept=16,
-            )
-
-        @jax.jit
         def forward_hat(eta_hat: jax.Array, xi_hat: jax.Array) -> jax.Array | tuple[jax.Array, jax.Array]:
             analytic_hat = None
             # Preserve the trained surface features' physical-space FP32 rounding.
@@ -509,9 +345,6 @@ def build_variant(
             g1_xi_hat = xi_hat * (model.xi_scale / scales[1]).astype(jnp.float64)
             normalized_hat = normalized_inputs = None
             field_outputs: list[jax.Array] | None = None
-            if trial == "fourier" and model.baseline_order == 2:
-                xi_phys = (jnp.fft.irfft(xi_hat, n=nx).astype(jnp.float32) / scales[1]) * model.xi_scale
-                normalized_inputs = jnp.stack((eta_norm, xi_phys), axis=1)
             if trial != "fourier":
                 if cuda_fields:
                     normalized_inputs, *field_outputs = trunk_fields(eta_hat, xi_hat, surface_ops, filters,
@@ -547,9 +380,7 @@ def build_variant(
                                     ept=g1_input_ept, promote=fused_g1)
                 if overlap_g1:
                     with (nullcontext() if serial_g1 else compute_on("gpu_stream:1")):
-                        if model.baseline_order == 2:
-                            analytic_hat = m2_hat(normalized_inputs)
-                        elif exact_g1:
+                        if exact_g1:
                             analytic_hat = jax.jit(lambda eta, xi: exact_analytic_g1(eta, xi, operators, *g1_factors))(
                                 eta_hat, xi_hat)
                         elif cuda_g1:
@@ -571,14 +402,6 @@ def build_variant(
                                 eta_scale=model.eta_scale if fused_g1 else None,
                             ).sum(axis=1))((normalized_inputs, xi_phys_hat) if reuse_g1 else (normalized_inputs,))
             baseline_xi_hat = xi_phys_hat
-            phase_hat = (phase_rank_one_hat(
-                eta_norm_hat * model.eta_scale, xi_phys_hat, log_depth,
-                loaded.params["phase_rank_one_coefficients"], model.domain_length,
-            ) if model.phase_rank_one else None)
-            if phase_multiplier is not None:
-                phase_hat = phase_wavenumber_hat(
-                    eta_norm_hat * model.eta_scale, xi_phys_hat, phase_multiplier, model.domain_length,
-                )
             if coarse_correction:
                 normalized_hat = resample_rfft(cast(jax.Array, normalized_hat), correction_nx)
                 normalized_inputs = fft(normalized_hat, correction_nx, inverse=True, ept=input_ept)
@@ -605,45 +428,12 @@ def build_variant(
                     jnp.moveaxis(fields[:, :surface_ops.shape[0], :], 1, -1),
                 ), axis=-1)
                 branch_fields = fields[:, surface_ops.shape[0]:, :]
-            if model.surface_parity_products:
-                features = surface_parity_products(features, include_odd=model.surface_parity_streams)
-            nested_eta = eta_norm
-            if model.nested_blocks:
-                nested_eta = eta_norm if model.surface_feature_scales is None else eta_norm / model.surface_feature_scales[0]
-                if model.surface_amplitude_reference > 0:
-                    nested_eta = eta_norm / model.surface_amplitude_reference
-                if nested_modulation is not None:
-                    gain, actual_depth = nested_modulation
-                    nested_eta = nested_eta * (
-                        1.0 + gain * jnp.tanh(eta_norm * model.eta_scale / actual_depth)
-                    )
-            amplitude = None
-            if model.surface_amplitude_reference > 0:
-                amplitude = surface_amplitude(eta_norm, model.surface_amplitude_reference)
-                degrees = jnp.asarray(
-                    [*range(1, model.n_polys + 1), *([1] * surface_ops.shape[0])], dtype=features.dtype,
-                )
-                features = features / amplitude[..., None] ** degrees
-            if model.surface_feature_scales is not None and not cuda_head:
+            nested_eta = eta_norm / model.surface_feature_scales[0] if model.nested_blocks else eta_norm
+            if not cuda_head:
                 features = features / jnp.asarray(model.surface_feature_scales, dtype=features.dtype)
             nested_eta = nested_eta[:, None, :]
-            if model.nested_surface_features:
-                second_index = model.n_polys + int(model.use_first_deriv)
-                half_index = second_index + int(model.use_second_deriv)
-                nested_eta = nested_eta + jnp.moveaxis(
-                    features[..., jnp.asarray([half_index, second_index])] @ cast(jax.Array, surface_mix), -1, 1,
-                )
-            polynomial_features = features[..., 1:3] if model.surface_polynomial_skip else None
-            parity_features = features[..., jnp.asarray([3, 6, 7])] if model.surface_parity_products else None
             if reflection_encoder:
-                parity = jnp.asarray(
-                    [1] * features.shape[-1] if model.surface_parity_products else [1] * model.n_polys + [
-                        sign for enabled, sign in (
-                            (model.use_first_deriv, -1), (model.use_second_deriv, 1),
-                            (model.use_half_deriv, 1), (model.use_hilbert, -1),
-                        ) if enabled
-                    ], dtype=features.dtype,
-                )
+                parity = jnp.asarray([1] * model.n_polys + [-1, 1, 1, -1], dtype=features.dtype)
                 # Two geometry views; the xi fields, nested branches and baseline stay single-pass.
                 features = jnp.stack((features, features * parity), axis=-2)
             context_channels = model.surface_context_width * (2 if reflection_encoder else 1)
@@ -657,20 +447,11 @@ def build_variant(
                 if context_fold and name == "eta_feat_mix":
                     features = nn.gelu(features)
                     continue
-                if name == "eta_feat_mix" and amplitude is not None:
-                    log_amplitude = jnp.log(amplitude)[..., None]
-                    if reflection_encoder:
-                        log_amplitude = log_amplitude[..., None]
-                    features = features * (1.0 + log_amplitude
-                                           * loaded.params["eta_amplitude_gain"])
                 if cuda_head and name == "eta_feat_proj":
                     features, head_input = trunk_head(
                         jnp.moveaxis(features, -1, 1), cast(jax.Array, normalized_inputs), branch_fields,
                         jnp.asarray(model.surface_feature_scales, dtype=jnp.float32), cast(jax.Array, first_projection_kernel),
                         loaded.params["eta_context_in"]["kernel"], cast(tuple, model.surface_feature_scales)[0], ordinary_branches)
-                elif model.surface_parity_streams:
-                    layer = loaded.params[name]
-                    features = parity_gelu(parity_dense(features, layer["even_kernel"], layer["odd_kernel"]))
                 else:
                     kernel = (cast(jax.Array, first_projection_kernel) if name == "eta_feat_proj"
                               else loaded.params[name]["kernel"])
@@ -688,9 +469,6 @@ def build_variant(
                     elif context_fold:
                         joint = features @ cast(jax.Array, context_joint_kernel)
                         features, context = joint[..., :-model.surface_context_width], joint[..., -model.surface_context_width:]
-                    elif model.surface_parity_streams:
-                        layer = loaded.params["eta_context_in"]
-                        context = parity_dense(features, layer["even_kernel"], layer["odd_kernel"])
                     else:
                         context = (transposed_matmul(features, loaded.params["eta_context_in"]["kernel"])
                                    if transpose_context else features @ loaded.params["eta_context_in"]["kernel"])
@@ -755,29 +533,15 @@ def build_variant(
                                          residual=features, input_scale=1 / correction_nx,
                                          tile=(32, 32, 16), num_warps=2, input_transposed=True,
                                          precision=jax.lax.Precision.DEFAULT)
-                    elif model.surface_parity_streams:
-                        layer = loaded.params["eta_context_expand"]
-                        context = parity_dense(context, layer["even_kernel"], layer["odd_kernel"])
-                        features = features + context
                     else:
                         context = context @ (cast(jax.Array, context_folded_kernel) if context_fold
                                              else loaded.params["eta_context_expand"]["kernel"])
                         features = features + context
             if not (fuse_second_gelu or fuse_tail):
-                features = (mixed_surface_lift(features, model.surface_cubic_channels)
-                            if model.surface_cubic_channels else
-                            features * jnp.tanh(features) ** (2 if model.baseline_order == 2 else 1))
-            if model.surface_context_gate and context is not None:
-                features = features * (1.0 + jnp.tanh(context))
+                features = features * jnp.tanh(features)
             if reflection_encoder:
                 # The head is linear; average after every nonlinear geometry operation.
                 features = jnp.mean(features, axis=-2)
-            if polynomial_features is not None:
-                features = jnp.concatenate((features, polynomial_features), axis=-1)
-            if parity_features is not None:
-                features = jnp.concatenate((features, parity_features), axis=-1)
-            if amplitude is not None:
-                features = features * amplitude[..., None] ** 2
             correction_hat = jnp.zeros_like(xi_phys_hat)
             if ordinary_blocks:
                 weights = (cast(jax.Array, tail) if fuse_tail else transposed_matmul(features, cast(jax.Array, head_kernel))
@@ -790,15 +554,7 @@ def build_variant(
                 if fused_product:
                     weighted_hat = fft(weights, correction_nx, b=ordinary_fields, outer=ordinary_filters,
                                        ept=fft_ept, channels_last=True,
-                                       field_stride=field_stride or model.pair_coupling,
-                                       branch_major=branch_major, pair_coupling=model.pair_coupling)
-                elif model.pair_coupling:
-                    weights = jnp.moveaxis(weights, -1, 1)
-                    fields = ordinary_fields[:, :ordinary_branches]
-                    weighted = (weights[:, :ordinary_branches] * fields
-                                + jnp.repeat(weights[:, ordinary_branches:], 2, axis=1)
-                                * fields[:, jnp.arange(ordinary_branches) ^ 1])
-                    weighted_hat = ordinary_filters * jnp.fft.rfft(weighted)
+                                       field_stride=field_stride, branch_major=branch_major)
                 elif trial in ("fourier_product", "fourier_allfft", "fourier_kernels"):
                     weights = jnp.moveaxis(weights, -1, 1)
                     weighted_hat = correction_nx * fft(weights, correction_nx, b=ordinary_fields,
@@ -827,19 +583,14 @@ def build_variant(
             correction_hat = correction_hat / (model.n_blocks * model.latent) ** 0.5
             if coarse_correction:
                 correction_hat = resample_rfft(correction_hat, nx)
-            if phase_hat is not None:
-                correction_hat = correction_hat + phase_hat
             if not overlap_g1:
-                if model.baseline_order == 2:
-                    analytic_hat = m2_hat(cast(jax.Array, normalized_inputs))
-                else:
-                    analytic_hat = -sandwich(
-                        eta_norm if fused_g1 else (eta_norm * model.eta_scale).astype(jnp.float64),
-                        g1_xi_hat, operators,
-                        spectral=True, ept=sandwich_ept, eta_scale=model.eta_scale if fused_g1 else None,
-                    ).sum(axis=1)
+                analytic_hat = -sandwich(
+                    eta_norm if fused_g1 else (eta_norm * model.eta_scale).astype(jnp.float64),
+                    g1_xi_hat, operators,
+                    spectral=True, ept=sandwich_ept, eta_scale=model.eta_scale if fused_g1 else None,
+                ).sum(axis=1)
             analytic_hat = cast(jax.Array, analytic_hat).astype(jnp.complex128)
-            if model.baseline_order != 2 and not exact_g0:
+            if not exact_g0:
                 analytic_hat = g0 * baseline_xi_hat + analytic_hat
             result = output_scale * (analytic_hat + correction_hat)
             if exact_g0:
@@ -875,7 +626,7 @@ def build_variant(
                 input_fields = (jnp.stack((inputs[..., 0], inputs[..., 1] * model.xi_scale), axis=1)
                                 if include_correction else (inputs[..., 1] * model.xi_scale)[:, None, :])
                 spectra = jnp.fft.rfft(input_fields)
-                h = jnp.exp(log_depth if model.baseline_true_depth else jnp.minimum(log_depth, jnp.log(model.h_clip_max)))
+                h = jnp.exp(log_depth)
                 base_k = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1)
                 symbol = base_k[None, :] * jnp.tanh(h * base_k[None, :])
                 packed_hat = (symbol[:, None, :] * spectra[:, -1:, :])[:, :int(include_baselines), :]
@@ -886,13 +637,12 @@ def build_variant(
                     ), axis=1)
                 front_fields = jnp.fft.irfft(packed_hat, n=nx, axis=-1)
             if include_correction and variant in ("surface", "front") and isinstance(module, nn.Dense) and module.name == "eta_feat_proj":
-                if model.surface_feature_transform is None:
-                    features = call_args[0]
-                    eta_norm = features[..., 0]
-                    transformed = (front_fields[:, :surface_ops.shape[0], :] if front_fields is not None
-                                   else jnp.fft.irfft(surface_ops[None, :, :] * jnp.fft.rfft(eta_norm)[:, None, :], n=nx))
-                    call_args = (jnp.concatenate((features[..., :model.n_polys],
-                                                 jnp.moveaxis(transformed, 1, -1)), axis=-1),)
+                features = call_args[0]
+                eta_norm = features[..., 0]
+                transformed = (front_fields[:, :surface_ops.shape[0], :] if front_fields is not None
+                               else jnp.fft.irfft(surface_ops[None, :, :] * jnp.fft.rfft(eta_norm)[:, None, :], n=nx))
+                call_args = (jnp.concatenate((features[..., :model.n_polys],
+                                             jnp.moveaxis(transformed, 1, -1)), axis=-1),)
                 if trial == "cufftdx_dense":
                     hidden = dense(call_args[0], loaded.params["eta_feat_proj"]["kernel"], "gelu")
                     hidden = dense(hidden, loaded.params["eta_feat_mix"]["kernel"], "gelu_lift")
@@ -912,7 +662,7 @@ def build_variant(
                 eta_norm, xi_norm, log_depth = call_args
                 eta_phys = (eta_norm * model.eta_scale).astype(jnp.float64)
                 xi_phys = (xi_norm * model.xi_scale).astype(jnp.float64)
-                h = jnp.exp(log_depth if model.baseline_true_depth else jnp.minimum(log_depth, jnp.log(model.h_clip_max))).astype(jnp.float64)
+                h = jnp.exp(log_depth).astype(jnp.float64)
                 k = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float64)
                 symbol = k[None, :] * jnp.tanh(h * k[None, :])
                 if cufftdx_g1:
