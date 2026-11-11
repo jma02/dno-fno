@@ -757,7 +757,7 @@ if __name__ == "__main__":
         started = time.perf_counter()
         forward = build_variant(loaded, depth, eta.shape[-1], variant,
                                 fft_ept=reference_ept if variant == args.reference else args.ept)
-        if variant.startswith("fourier") or variant == "terms_interleaved_features_cufftdx_spectral":
+        if variant.startswith("fourier"):
             forward = jax.jit(lambda e, x, fn=forward: jnp.fft.irfft(fn(jnp.fft.rfft(e), jnp.fft.rfft(x)), n=e.shape[-1]))
         executable = forward.lower(eta, xi).compile()
         records[variant] = {"setup_compile_s": time.perf_counter() - started, "seconds": [],
@@ -805,13 +805,13 @@ if __name__ == "__main__":
     check_eta, check_xi = map(jnp.asarray, (np.concatenate(validation_eta), np.concatenate(validation_xi)))
     check_depth = jnp.log(jnp.asarray(np.concatenate(validation_depth)))
     reference_predict = build_variant(loaded, check_depth, eta.shape[-1], args.reference, fft_ept=reference_ept)
-    if args.reference.startswith("fourier") or args.reference == "terms_interleaved_features_cufftdx_spectral":
+    if args.reference.startswith("fourier"):
         reference_predict = jax.jit(lambda e, x, fn=reference_predict: jnp.fft.irfft(
             fn(jnp.fft.rfft(e), jnp.fft.rfft(x)), n=e.shape[-1]))
     expected = np.asarray(reference_predict(check_eta, check_xi))
     for variant in (name for name in variants if name != args.reference):
         candidate = build_variant(loaded, check_depth, eta.shape[-1], variant, fft_ept=args.ept)
-        if variant.startswith("fourier") or variant == "terms_interleaved_features_cufftdx_spectral":
+        if variant.startswith("fourier"):
             candidate = jax.jit(lambda e, x, fn=candidate: jnp.fft.irfft(fn(jnp.fft.rfft(e), jnp.fft.rfft(x)), n=e.shape[-1]))
         actual = np.asarray(candidate(check_eta, check_xi))
         relative = np.linalg.norm(actual - expected, axis=-1) / np.linalg.norm(expected, axis=-1)
@@ -843,7 +843,7 @@ if __name__ == "__main__":
             records[variant]["validation"]["passed"] &= bool(
                 instrumented_exact and np.isfinite(correction_actual).all() and correction_relative.max() <= 3e-6,
             )
-        if variant.startswith("fourier") or variant == "terms_interleaved_features_cufftdx_spectral":
+        if variant.startswith("fourier"):
             other_xi = jnp.roll(check_xi, 1, axis=0)
             other = np.asarray(candidate(check_eta, other_xi))
             mixed = np.asarray(candidate(check_eta, 0.3 * check_xi - 0.7 * other_xi))
@@ -882,11 +882,7 @@ if __name__ == "__main__":
         "Original", "Combine G₁ inverse FFTs", "Pack branch FFTs", "Cache depth multipliers",
         "Previous combined", "Batch G₁ FFTs", "Batch surface-feature FFTs", "Pack input-side FFTs", "cuFFTDx G₁",
     )))
-    labels.update(terms_interleaved="CS-field decoder · batched recurrence",
-                  terms_interleaved_features="CS-field decoder · batched recurrence + features",
-                  terms_interleaved_features_cufftdx="CS-field decoder · cuFFTDx boundaries",
-                  terms_interleaved_features_cufftdx_spectral="CS-field decoder · Fourier input/output",
-                  fourier="Fourier input/output", fourier_round="Fourier I/O · physical input rounding",
+    labels.update(fourier="Fourier input/output", fourier_round="Fourier I/O · physical input rounding",
                   fourier_reuse="Reuse FP32 input spectrum for G₁",
                   fourier_input="cuFFTDx FP64 input inverse FFT",
                   fourier_g1fft="cuFFTDx FP64 G₁ input FFT", fourier_features="cuFFTDx feature FFTs",

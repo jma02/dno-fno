@@ -48,7 +48,7 @@ class WeightEMATrainState(train_state.TrainState):
 
 def save_checkpoint(
     output_dir: Path,
-    state: train_state.TrainState,
+    state: WeightEMATrainState,
     history: list[dict[str, float]],
     best_val_loss: float,
     best_epoch: int,
@@ -59,12 +59,11 @@ def save_checkpoint(
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     if weight_ema:
-        ema_state = cast(WeightEMATrainState, state)
-        payload = {"params": jax.device_get(ema_state.weight_ema_params), "step": int(state.step)}
+        payload = {"params": jax.device_get(state.weight_ema_params), "step": int(state.step)}
         metadata = {
             "epoch": int(history[-1]["epoch"]), "stats": stats,
-            "params_kind": "weight_ema", "weight_ema_decay": ema_state.weight_ema_decay,
-            "weight_ema_start_step": ema_state.weight_ema_start_step,
+            "params_kind": "weight_ema", "weight_ema_decay": state.weight_ema_decay,
+            "weight_ema_start_step": state.weight_ema_start_step,
         }
     else:
         host_state = jax.device_get(state)
@@ -72,7 +71,7 @@ def save_checkpoint(
             "params": host_state.params, "opt_state": host_state.opt_state,
             "step": int(host_state.step),
         }
-        if isinstance(host_state, WeightEMATrainState) and host_state.weight_ema_params is not None:
+        if host_state.weight_ema_params is not None:
             payload["weight_ema_params"] = host_state.weight_ema_params
         metadata = {
             "epoch": int(history[-1]["epoch"]),
@@ -94,9 +93,7 @@ def save_checkpoint(
         async_manager=async_manager,
         orbax_checkpointer=ocp.PyTreeCheckpointer(),
     )
-    # Do not advertise an epoch until its Orbax files have been written. Keeping
-    # previous payload and restoring the exact metadata epoch makes interruption
-    # during this wait recoverable instead of silently mixing epochs.
+    # Publish metadata only after its checkpoint is complete.
     async_manager.wait_previous_save()
     metadata_path = output_dir / "metadata.json"
     metadata_tmp = output_dir / "metadata.json.tmp"
@@ -105,11 +102,7 @@ def save_checkpoint(
 
 
 def read_parameter_update_count(update_counter: jax.Array, *, counter_name: str) -> int:
-    """Read the model parameter update counter from every local device, requiring equal counts.
-
-    For example, [100, 100] returns 100; [100, 99] stops training with an error.
-    This checks the counters; it does not advance or synchronize them.
-    """
+    """Read an update count, requiring agreement across local devices."""
     update_counts_per_device = [
         int(np.asarray(device_copy.data))
         for device_copy in update_counter.addressable_shards
@@ -122,7 +115,7 @@ def read_parameter_update_count(update_counter: jax.Array, *, counter_name: str)
 
 
 def training_counter_values(
-    state: train_state.TrainState,
+    state: WeightEMATrainState,
     *,
     context: str,
     announce: bool = False,
@@ -134,7 +127,7 @@ def training_counter_values(
     )
     optimizer_state = cast(
         tuple[optax.ScaleByAdamState, object, optax.ScaleByScheduleState],
-        state.opt_state,
+        cast(tuple[Any, ...], state.opt_state)[1],
     )
     adam_step = read_parameter_update_count(
         cast(jax.Array, optimizer_state[0].count),

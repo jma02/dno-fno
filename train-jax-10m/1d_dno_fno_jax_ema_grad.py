@@ -139,7 +139,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         help="Linear learning-rate warmup from zero before cosine decay. "
         "Useful when a zero-initialized residual sits on top of a strong "
-        "analytic baseline. 0 preserves the original schedule.",
+        "analytic baseline. 0 disables warmup.",
     )
     parser.add_argument("--weight_decay", type=float, default=1e-4)
     parser.add_argument(
@@ -224,8 +224,7 @@ def build_apply_model(
             return (prediction, jnp.zeros_like(prediction)) if return_baseline else prediction
         multiplier_model = DepthAwareMultiplier(args.latent, domain_length, 5.0, args.cs_mult_hidden)
 
-        # Same function as the model, faster to train: the last block computes every branch group at once
-        # and the other blocks return zero.
+        # Pack all branch groups into the last block's transforms.
         def intercept(next_fun: Any, call_args: tuple[Any, ...], call_kwargs: dict[str, Any],
                       context: nn.module.InterceptorContext) -> Any:
             if isinstance(context.module, CraigSulemBlock) and context.method_name == "__call__":
@@ -244,7 +243,7 @@ def build_apply_model(
                 ], axis=-1)
                 xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward")
                 filtered = jnp.fft.irfft(filters * xi_hat[..., None], n=nx, axis=1, norm="forward")
-                weighted = weights[..., :ordinary_branches] * filtered[..., :ordinary_branches]
+                weighted = weights * filtered[..., :ordinary_branches]
                 if args.cs_nested_blocks:
                     nested_eta = call_kwargs["eta_norm"][..., None]
                     inner_filters = jnp.concatenate([
@@ -300,7 +299,6 @@ def build_loss_functions(
         )
         pred_hat = jnp.fft.rfft(predictions, axis=1)
         target_hat = jnp.fft.rfft(batch_targets, axis=1)
-        baseline_hat = jnp.fft.rfft(baseline, axis=1)
         error_hat = pred_hat - target_hat
         squared_error = jnp.sum(jnp.abs(error_hat.astype(jnp.complex128)) ** 2, axis=(1, 2))
         zero_error = squared_error == 0.0
@@ -308,10 +306,6 @@ def build_loss_functions(
         target_norm = jnp.sqrt(jnp.maximum(
             jnp.sum(jnp.abs(target_hat.astype(jnp.complex128)) ** 2, axis=(1, 2)), 1e-12,
         ))
-        residual_squared = jnp.sum(
-            jnp.abs((target_hat - baseline_hat).astype(jnp.complex128)) ** 2, axis=(1, 2),
-        )
-        residual_denominator = jnp.sqrt(residual_squared + (1e-6 * target_norm) ** 2)
         # The data loss is target-relative on |k| <= data_k_max; the full L2 metrics stay unfiltered.
         data_mask = (k_rfft_jax <= args.data_k_max)[None, :, None]
         data_squared_error = jnp.sum(jnp.abs(jnp.where(
@@ -327,6 +321,11 @@ def build_loss_functions(
         full_l2_loss = jnp.mean(error_norm / target_norm)
         family_metrics: tuple[jax.Array, ...] = ()
         if collect_family_metrics:
+            baseline_hat = jnp.fft.rfft(baseline, axis=1)
+            residual_squared = jnp.sum(
+                jnp.abs((target_hat - baseline_hat).astype(jnp.complex128)) ** 2, axis=(1, 2),
+            )
+            residual_denominator = jnp.sqrt(residual_squared + (1e-6 * target_norm) ** 2)
             row_metrics = jnp.stack((
                 jnp.ones_like(error_norm), error_norm / target_norm,
                 error_norm / residual_denominator, squared_error < residual_squared,
@@ -550,13 +549,6 @@ def main() -> None:
     print(f"gradient EMA before AdamW: decay={args.gradient_ema_decay}, debias=True; "
           f"AdamW b1={args.adam_b1}, b2={args.adam_b2}")
 
-    def check_training_counters(
-        state: WeightEMATrainState, *, context: str, announce: bool = False,
-    ) -> tuple[int, int]:
-        # Compare TrainState.step with the AdamW counters behind the gradient EMA.
-        adamw_state = cast(tuple[Any, ...], state.opt_state)[1]
-        return training_counter_values(state.replace(opt_state=adamw_state), context=context, announce=announce)
-
     training_state = WeightEMATrainState.create(
         apply_fn=apply_model, params=params, tx=optimizer,
         weight_ema_params=params if args.weight_ema_decay > 0.0 else None,
@@ -755,7 +747,6 @@ def main() -> None:
         return next_state, loss_value, metrics
 
     # Split divisible batches across GPUs; replicate tiny remainder batches instead.
-    # Creating these callables does not train the model; the epoch loop calls them.
     train_steps = {
         partition: jax.jit(
             shard_map(
@@ -851,7 +842,7 @@ def main() -> None:
 
     # Verify all GPU copies agree before training, including after checkpoint restore.
     # Checkpoints retain the full gradient-EMA and optimizer state.
-    check_training_counters(
+    training_counter_values(
         training_state,
         context="training startup",
         announce=True,
@@ -975,7 +966,7 @@ def main() -> None:
                   f"{args.early_stopping_patience} epochs; best epoch {best_epoch}, "
                   f"validation loss {best_val_loss:.8g}", flush=True)
             break
-        epoch_start_step, epoch_start_optimizer_count = check_training_counters(
+        epoch_start_step, epoch_start_optimizer_count = training_counter_values(
             training_state,
             context=f"epoch {epoch} start",
         )
@@ -1023,7 +1014,7 @@ def main() -> None:
             train_bar.set_postfix(loss=batch_losses[-1], refresh=False)
 
         # Require one optimizer update per batch and matching counters across GPUs.
-        epoch_end_step, epoch_end_optimizer_count = check_training_counters(
+        epoch_end_step, epoch_end_optimizer_count = training_counter_values(
             training_state,
             context=f"epoch {epoch} end",
         )

@@ -92,20 +92,19 @@ for ((epoch=completed + 1; epoch<=60; epoch++)); do
   uv run --no-sync python train-jax-10m/1d_dno_fno_jax_ema_grad.py \
     --model cs_dno --norm scale --dataset "$shared/data" \
     --width 320 --n_blocks 16 --latent 4 --cs_mult_hidden 80 --cs_n_polys 3 \
-    --cs_normalize_surface_features --cs_surface_context_width 8 \
-    --cs_nested_blocks 1 --cs_baseline_order 1 --cs_baseline_true_depth \
+    --cs_surface_context_width 8 --cs_nested_blocks 1 \
     --batch_size 16 --epochs 60 --stop_after_epoch "$epoch" --seed 0 \
     --train_fraction 1 --validation_fraction 1 --early_stopping_patience 5 \
     --lr 8e-5 --lr_warmup_steps 500 --schedule_epochs 1 --lr_continuation 8e-6 \
     --gradient_ema_decay 0.5 --adam_b1 0.5 --adam_b2 0.99 \
     --weight_ema_decay 0.995 --weight_ema_start_fraction 0.8 \
-    --data_normalization target --data_k_max 128 \
+    --data_k_max 128 \
     --mode_balanced_weight 6 --mode_balanced_warmup_steps 500 \
-    --translation_tangent_weight 10 --translation_tangent_scope tanaka \
-    --phase_mechanism all_momentum --phase_mechanism_weight 0.002574349830754761 \
+    --translation_tangent_weight 10 \
+    --phase_mechanism_weight 0.002574349830754761 \
     --hadamard_weight 0.04 --hadamard_warmup_steps 500 --hadamard_interval 16 \
     --val_hadamard_interval 16 --hadamard_microbatch 8 --metric_interval 16 \
-    --rollout_training_weight 1 --rollout_training_loss full \
+    --rollout_training_weight 1 \
     --rollout_training_start_epoch 1 --rollout_training_ramp_epochs 1 \
     --rollout_training_interval 16 --rollout_training_microbatch 8 --rollout_training_steps 10 \
     --run_name "$run_name"

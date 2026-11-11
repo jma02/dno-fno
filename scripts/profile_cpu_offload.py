@@ -1,159 +1,18 @@
-"""Trace one trained-hero DNO call with GPU-only or threaded CPU G0+G1."""
+"""Plot the saved GPU-only versus CPU-offloaded G0+G1 timing and trace."""
 
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 import gzip
-import inspect
 import json
-import os
 from pathlib import Path
-import sys
-from time import perf_counter
-from typing import Callable
-from unittest.mock import patch
 
-os.environ.setdefault("JAX_PLATFORMS", "cuda,cpu")
-os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-import jax  # noqa: E402
-import jax.numpy as jnp  # noqa: E402
-import numpy as np  # noqa: E402
-
-from scripts import benchmark_dno_fusion as fusion  # noqa: E402
-from scripts.benchmark_cufft_library import graph_fft  # noqa: E402
-from solver.evals.model_rollout import load_run  # noqa: E402
-
-RUN = ROOT / "outputs/c27_nested_b16_ema_low_lr_ep60_20261014"
-VARIANT = ("fourier_fused_features_product_overlap_nestedfused_contextbatch_"
-           "projectiontranspose_fieldstride_gelureuse_branchmajor_contextreal")
-
-
-def probe_builder(part: str) -> Callable:
-    """Split the existing forward at its shared preparation, without copying its layers."""
-    source = inspect.getsource(fusion.build_variant).replace("def build_variant(", "def build_probe(", 1)
-    if part == "prepare":
-        source = source.replace("            if overlap_g1:\n",
-            "            return normalized_inputs, normalized_hat, normalized_hat[:, 1]\n"
-            "            if overlap_g1:\n", 1)
-    else:
-        start = source.index("        @jax.jit\n        def forward_hat(")
-        middle = source.index("            phase_hat =", start)
-        end = source.index("            if not overlap_g1:", middle)
-        source = source[:start] + """        @jax.jit
-        def forward_hat(normalized_inputs: jax.Array, normalized_hat: jax.Array) -> jax.Array:
-            eta_norm, xi_phys = jnp.moveaxis(normalized_inputs, 1, 0)
-            eta_norm_hat, xi_phys_hat = jnp.moveaxis(normalized_hat, 1, 0)
-""" + source[middle:end] + "            return correction_hat\n\n        return forward_hat\n"
-    namespace = vars(fusion).copy()
-    exec(compile(source, "<offload_" + part + ">", "exec"), namespace)
-    return namespace["build_probe"]
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "outputs/hero_speed_20261019/cpu_offload_profile")
-    parser.add_argument("--plot-only", action="store_true")
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=True)
-    if not args.plot_only:
-        jax.config.update("jax_enable_x64", True)
-        gpu, cpu = jax.devices("gpu")[0], jax.devices("cpu")[0]
-        loaded = load_run(RUN, checkpoint="best_weight_ema", checkpoint_dir=RUN / "rollout_best_epoch37_ckpt")
-        model = loaded.model
-        with np.load(RUN / "eval_epoch37_weight_ema/tanaka_trajs.npz") as saved:
-            eta, xi = map(jnp.asarray, (saved["truth_eta"][0, :1], saved["truth_xi"][0, :1]))
-            depth = jnp.log(jnp.asarray(saved["depths"][:1]))
-        nx = eta.shape[-1]
-        inputs = jax.block_until_ready((jnp.fft.rfft(eta), jnp.fft.rfft(xi)))
-        prepare_builder, correction_builder = map(probe_builder, ("prepare", "correction"))
-        with patch.object(jnp.fft, "rfft", graph_fft), patch.object(jnp.fft, "irfft", partial(graph_fft, inverse=True)):
-            native = fusion.build_variant(loaded, depth, nx, VARIANT).lower(*inputs).compile()
-            prepare = prepare_builder(loaded, depth, nx, VARIANT).lower(*inputs).compile()
-            prepared = jax.block_until_ready(prepare(*inputs))
-            correction = correction_builder(loaded, depth, nx, VARIANT).lower(*prepared[:2]).compile()
-        k32 = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float32)
-        log_depth = depth.astype(jnp.float32).reshape(-1, 1)
-        h = jnp.exp(log_depth if model.baseline_true_depth else jnp.minimum(log_depth, jnp.log(model.h_clip_max)))
-        k64 = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float64)
-        g0 = jax.device_put(np.asarray(k32[None] * jnp.tanh(h * k32[None])), cpu)
-        operators = jax.device_put(np.asarray(jnp.stack((k64[None] * jnp.tanh(h.astype(jnp.float64) * k64[None]),
-            jnp.broadcast_to(1j * k64, (1, len(k64)))), axis=1)), cpu)
-
-        @jax.jit
-        def cpu_baseline(values: jax.Array, xi_hat: jax.Array) -> jax.Array:
-            eta64 = (values[:, 0] * model.eta_scale).astype(jnp.float64)
-            xi64_hat = jnp.fft.rfft(values[:, 1].astype(jnp.float64))
-            fields = jnp.fft.irfft(operators * xi64_hat[:, None], n=nx)
-            g1 = -jnp.sum(operators * jnp.fft.rfft(eta64[:, None] * fields), axis=1)
-            return g0 * xi_hat + g1
-
-        cpu_values = tuple(jax.device_put(value, cpu) for value in (prepared[0], prepared[2]))
-        cpu_executable = cpu_baseline.lower(*cpu_values).compile()
-        output_scale = float(loaded.stats["target_absmax"]) / model.target_scale
-        join = jax.jit(lambda base, residual: (output_scale * (base + residual)).at[..., 0].set(0)
-            .at[..., -1].set((output_scale * (base + residual))[..., -1].real))
-        joined = join.lower(jax.device_put(cpu_executable(*cpu_values), gpu), correction(*prepared[:2])).compile()
-
-        def worker(values: jax.Array, xi_hat: jax.Array) -> jax.Array:
-            with jax.profiler.TraceAnnotation("offload/d2h_dispatch"):
-                host_values, host_xi = jax.device_put(values, cpu), jax.device_put(xi_hat, cpu)
-            with jax.profiler.TraceAnnotation("offload/cpu_compute_wait"):
-                base = cpu_executable(host_values, host_xi)
-                base.block_until_ready()
-            with jax.profiler.TraceAnnotation("offload/h2d_dispatch"):
-                return jax.device_put(base, gpu)
-
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            def evaluate(mode: str) -> jax.Array:
-                if mode == "all_gpu":
-                    with jax.profiler.TraceAnnotation("offload/native_dispatch"):
-                        result = native(*inputs)
-                else:
-                    with jax.profiler.TraceAnnotation("offload/prepare_dispatch"):
-                        values, spectra, xi_hat = prepare(*inputs)
-                    with jax.profiler.TraceAnnotation("offload/thread_dispatch"):
-                        future = pool.submit(worker, values, xi_hat)
-                    with jax.profiler.TraceAnnotation("offload/correction_dispatch"):
-                        learned = correction(values, spectra)
-                    with jax.profiler.TraceAnnotation("offload/worker_wait"):
-                        base = future.result()
-                    with jax.profiler.TraceAnnotation("offload/join_dispatch"):
-                        result = joined(base, learned)
-                with jax.profiler.TraceAnnotation("offload/final_wait"):
-                    return result.block_until_ready()
-
-            expected, actual = map(lambda mode: np.asarray(evaluate(mode)), ("all_gpu", "cpu_overlap"))
-            relative = float(np.linalg.norm(actual - expected) / np.linalg.norm(expected))
-            correction_norm = float(np.linalg.norm(np.asarray(correction(*prepared[:2]))))
-            if not np.isfinite(actual).all() or relative > 1e-9 or correction_norm == 0:
-                raise AssertionError(f"Offload changed the trained forward: {relative=}, {correction_norm=}")
-            for _ in range(5):
-                for mode in ("all_gpu", "cpu_overlap"):
-                    evaluate(mode)
-            clean_us = {}
-            for mode in ("all_gpu", "cpu_overlap"):
-                start = perf_counter()
-                evaluate(mode)
-                clean_us[mode] = (perf_counter() - start) * 1e6
-            with jax.profiler.trace(str(args.output / "trace")):
-                for mode in ("all_gpu", "cpu_overlap"):
-                    evaluate(mode)
-                    with jax.profiler.TraceAnnotation("offload/" + mode):
-                        evaluate(mode)
-        report = {
-            "device": gpu.device_kind, "batch": 1, "nx": nx, "variant": VARIANT,
-            "checkpoint": str(RUN / "rollout_best_epoch37_ckpt"), "relative_l2": relative,
-            "trained_correction_norm": correction_norm, "clean_us": clean_us,
-            "scope": "One synchronized DNO call, GPU-resident Fourier inputs; not a full rollout.",
-            "timing": "Five warmups, one clean timing per path; separate instrumented trace. No internal synchronization added.",
-        }
-        (args.output / "timing.json").write_text(json.dumps(report, indent=2) + "\n")
-        print(json.dumps(report), flush=True)
 
     import matplotlib
     matplotlib.use("Agg")

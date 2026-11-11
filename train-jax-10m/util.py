@@ -166,17 +166,10 @@ ArrayNormalizer = Callable[[jax.Array], jax.Array]
 NormalizerFunctions = tuple[InputNormalizer, ArrayNormalizer, ArrayNormalizer]
 
 
-def compute_log_depth(depth: np.ndarray, dtype: np.dtype = np.dtype(np.float32)) -> np.ndarray:
-    """Convert physical depth (B,) to log-depth (B, 1)."""
-    arr = np.asarray(depth, dtype=dtype).reshape(-1, 1)
-    return np.log(np.clip(arr, 1e-12, None)).astype(dtype)
-
-
 def make_normalizers(
     stats: StatsDict, mode: str = "minmax", *, dtype: np.dtype = np.dtype(np.float32),
 ) -> NormalizerFunctions:
-    """Return (norm_inputs, norm_targets, denorm_targets) jit-compatible functions
-    that bake the stats as constants in the requested precision."""
+    """Build input/target normalizers and the target inverse in the requested precision."""
     if mode == "scale":
         feature_absmax = np.asarray(
             cast(Sequence[float], stats["feature_absmax"]), dtype=dtype
@@ -248,11 +241,12 @@ def get_batches(
             ordered_indices[divided_end:end],
         ):
             if batch_indices.size:
+                batch_depth = np.asarray(depth[batch_indices], dtype=np.float32).reshape(-1, 1)
                 yield (
                     np.asarray(eta[batch_indices]),
                     _zero_mean_xi(np.asarray(xi[batch_indices])),
                     np.asarray(gxi[batch_indices]),
-                    compute_log_depth(depth[batch_indices], np.dtype(np.float32)),
+                    np.log(np.clip(batch_depth, 1e-12, None)),
                     batch_indices,
                 )
 

@@ -825,7 +825,7 @@ Regenerate the plot without GPU work:
 
 ```sh
 JAX_PLATFORMS=cpu UV_CACHE_DIR=/tmp/dno-uv-cache \
-  uv run --no-sync scripts/profile_cpu_offload.py --plot-only
+  uv run --no-sync scripts/profile_cpu_offload.py
 ```
 
 ### M3 encoder–decoder kernel profile
