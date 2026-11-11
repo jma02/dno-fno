@@ -369,7 +369,7 @@ def build_loss_functions(
         mechanism_loss = jnp.float32(0.0)
         if args.phase_mechanism_weight > 0.0:
             mechanism_loss, mechanism_count = compute_phase_mechanism_loss(
-                eta, xi, gxi_prediction, gxi, jnp.exp(batch_depth[:, 0]), k_grid_jax, mechanism="momentum", horizon=200.0,
+                eta, xi, gxi_prediction, gxi, k_grid_jax, horizon=200.0,
             )
             mechanism_loss *= mechanism_count / full_batch_size
         return data_loss, mode_loss, tangent_loss, mechanism_loss, local_selected / full_batch_size, full_l2_loss, family_metrics
