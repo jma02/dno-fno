@@ -7,10 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..reference_solutions.solitary_wave import (
-    DEFAULT_SOLITON_ROOT,
-    load_soliton_dataset,
-)
+from ..reference_solutions.solitary_wave import load_soliton_dataset
 from .modified_tanaka import (
     DEFAULT_OUTER_ITERATIONS,
     DEFAULT_QC_UPPER,
@@ -25,7 +22,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Build a canonical Tanaka solitary-wave branch sampled uniformly in amplitude."
     )
-    parser.add_argument("--soliton_root", default=str(DEFAULT_SOLITON_ROOT))
+    parser.add_argument("--soliton_root", type=Path, required=True,
+                        help="Directory of external reference soliton trajectories.")
     parser.add_argument("--num_samples", type=int, default=16)
     parser.add_argument("--batch_size", type=int, default=8)
     parser.add_argument(

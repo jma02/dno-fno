@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from numpy.typing import NDArray
 
-from ..reference_solutions.solitary_wave import DEFAULT_SOLITON_ROOT, load_soliton_file
+from ..reference_solutions.solitary_wave import load_soliton_file
 from .modified_tanaka import (
     DEFAULT_OUTER_ITERATIONS,
     DEFAULT_QC_UPPER,
@@ -102,7 +102,8 @@ def parse_args() -> argparse.Namespace:
             "coll.anim_s04",
         ],
     )
-    parser.add_argument("--soliton_root", default=str(DEFAULT_SOLITON_ROOT))
+    parser.add_argument("--soliton_root", type=Path, required=True,
+                        help="Directory of external reference soliton trajectories.")
     parser.add_argument("--output_dir", default="outputs/tanaka_ic_comparisons")
     parser.add_argument("--depth", type=float, default=1.0)
     parser.add_argument("--gravity", type=float, default=1.0)

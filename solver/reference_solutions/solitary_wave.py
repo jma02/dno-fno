@@ -6,13 +6,12 @@ from pathlib import Path
 import numpy as np
 
 
-DEFAULT_SOLITON_ROOT = Path("/home/johnma/dno_locl/soliton_data")
 README_NAME = "README.rtf"
 EXPECTED_NX = 1024
 EXPECTED_LENGTH = 164.0
 
 
-def list_soliton_files(root: str | Path = DEFAULT_SOLITON_ROOT) -> list[Path]:
+def list_soliton_files(root: str | Path) -> list[Path]:
     root_path = Path(root).expanduser().resolve()
     files = sorted(path for path in root_path.iterdir() if path.is_file() and path.name != README_NAME)
     return files
@@ -44,5 +43,5 @@ def load_soliton_file(path: str | Path) -> dict[str, np.ndarray | int | float | 
     }
 
 
-def load_soliton_dataset(root: str | Path = DEFAULT_SOLITON_ROOT) -> list[dict[str, np.ndarray | int | float | str]]:
+def load_soliton_dataset(root: str | Path) -> list[dict[str, np.ndarray | int | float | str]]:
     return [load_soliton_file(path) for path in list_soliton_files(root)]

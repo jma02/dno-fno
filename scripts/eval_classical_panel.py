@@ -8,6 +8,7 @@ already present in it are skipped. The median is over cases that stay finite wit
 Substeps follow the archive's frame spacing (internal step 0.01), so longer-horizon archives work unchanged.
 
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/eval_classical_panel.py --families stokes tanaka \
+        --reference outputs/panel_reference \
         --output outputs/hero37_classical_panel_20261027
 """
 import argparse
@@ -35,7 +36,8 @@ from solver.solvers import time_integrator as ti  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--reference", type=Path, default=Path("/home/johnma/dno-fno/outputs/shared_samzheng_20261026/reference"))
+parser.add_argument("--reference", type=Path, required=True,
+                    help="Directory containing cached M6 <family>_trajs.npz archives.")
 parser.add_argument("--families", nargs="+", required=True)
 parser.add_argument("--orders", type=int, nargs="*", default=[1, 2, 3, 4, 5])
 parser.add_argument("--frames", type=int, default=251)

@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
-# Hero recipe (c27_nested_b16 nested CS-DNO, B16, LR 8e-5 one-epoch schedule then 8e-6 continuation) from scratch on
-# the steep-Stokes dataset. STOP_AFTER_EPOCH (default 1) bounds this launch; rerunning with a larger value resumes.
+# Paper CS-DNO recipe. Existing checkpoints resume; use a new RUN_NAME to start from scratch.
 set -euo pipefail
-cd /home/johnma/dno-fno
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-run_name=c27_nested_b16_steep_stokes_20261105
+dataset=${DATASET:-outputs/paper_dataset/arrays}
+run_name=${RUN_NAME:-paper_csdno}
+output_root=${OUTPUT_ROOT:-outputs}
 stop_after_epoch=${STOP_AFTER_EPOCH:-1}
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
 export JAX_PLATFORMS=cuda PYTHONUNBUFFERED=1
-export UV_CACHE_DIR=/tmp/dno-uv-cache MPLCONFIGDIR=/tmp/dno-matplotlib
+export UV_CACHE_DIR=${UV_CACHE_DIR:-/tmp/dno-uv-cache} MPLCONFIGDIR=${MPLCONFIGDIR:-/tmp/dno-matplotlib}
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-export XLA_PYTHON_CLIENT_PREALLOCATE=true XLA_PYTHON_CLIENT_MEM_FRACTION=0.40
-mkdir -p outputs/$run_name
-exec >> outputs/$run_name/launch.log 2>&1
+export XLA_PYTHON_CLIENT_PREALLOCATE=true XLA_PYTHON_CLIENT_MEM_FRACTION=${XLA_PYTHON_CLIENT_MEM_FRACTION:-0.40}
+mkdir -p "$output_root/$run_name"
+exec >> "$output_root/$run_name/launch.log" 2>&1
 printf '%s training %s through epoch %s on GPU %s\n' "$(date +%H:%M)" "$run_name" "$stop_after_epoch" "$CUDA_VISIBLE_DEVICES"
 uv run --no-sync python train-jax-10m/1d_dno_fno_jax_ema_grad.py \
   --model cs_dno --norm scale \
-  --dataset outputs/paper_dataset_stokes_steep_20261104/arrays \
+  --dataset "$dataset" \
   --width 320 --n_blocks 8 --latent 4 --cs_mult_hidden 80 --cs_n_polys 3 \
   --cs_surface_context_width 8 --cs_nested_blocks 1 \
   --batch_size 16 --epochs 60 --stop_after_epoch "$stop_after_epoch" --seed 0 \
@@ -33,5 +34,5 @@ uv run --no-sync python train-jax-10m/1d_dno_fno_jax_ema_grad.py \
   --rollout_training_weight 1 \
   --rollout_training_start_epoch 1 --rollout_training_ramp_epochs 1 \
   --rollout_training_interval 16 --rollout_training_microbatch 8 --rollout_training_steps 10 \
-  --run_name "$run_name"
+  --output_root "$output_root" --run_name "$run_name"
 printf '%s stopped after epoch %s\n' "$(date +%H:%M)" "$stop_after_epoch"

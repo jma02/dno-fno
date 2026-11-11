@@ -1,59 +1,105 @@
 # dno-fno
 
-JAX FNO and CS-DNO surrogates for the 1D Dirichlet--Neumann operator.
-Training requires an NVIDIA GPU.
+Neural approximations of the Dirichlet–Neumann operator (DNO) for periodic,
+finite-depth water waves. The inputs are a one-dimensional surface elevation,
+surface velocity potential, and depth. The underlying fluid flow is
+two-dimensional, inviscid, and irrotational.
 
-The paper recipe uses `train-jax-10m/1d_dno_fno_jax_ema_grad.py` with gradient
-and weight EMA. Its launcher reads
-`outputs/paper_dataset_stokes_steep_20261104/arrays`.
-See the [script guide](scripts/README.md) for training and dataset assembly.
+The repository contains a Craig–Sulem reference solver, Gauss–Legendre time
+integration, four wave-family data generators, and JAX training and evaluation.
+The CS-DNO network adds a learned Fourier correction to the analytic
+`G0 + G1` terms; an FNO baseline is also available. Training combines data fit
+with physical constraints and can add M6 targets at detached model rollout
+states. It does not backpropagate through those trajectories.
 
-## Setup
+Paper training arrays and trained checkpoints are not included.
 
-```bash
-uv sync --python 3.11
-```
+## Install
 
-## Train
-
-The configured paper run uses a fixed output directory,
-`outputs/c27_nested_b16_steep_stokes_20261105`. It automatically resumes from
-`latest_ckpt` when that directory contains a checkpoint:
-
-```bash
-CUDA_VISIBLE_DEVICES=0 STOP_AFTER_EPOCH=1 bash scripts/launch_steep_stokes_retrain.sh
-```
-
-`STOP_AFTER_EPOCH` defaults to 1. Set it above the last saved epoch to continue;
-the launcher uses a one-epoch learning-rate schedule followed by an `8e-6` continuation rate.
-For a fresh experiment, use a new `--run_name` with the trainer. Its options are:
+Run these commands from the source checkout's root directory, with Python
+3.11+ and [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uv run python train-jax-10m/1d_dno_fno_jax_ema_grad.py --help
+uv sync --locked
 ```
 
-`--model cs_dno --norm scale` selects the CS-DNO model; `--model fno` selects
-the FNO baseline. Fresh scratch experiments default to one epoch at `2e-5`.
+This installs the CPU dependencies and development tools. For GPU training,
+use Linux, an NVIDIA GPU, and a CUDA 12-compatible driver:
 
-## Outputs
+```bash
+uv sync --locked --extra cuda
+```
 
-Each run creates `outputs/<run_name>/` with:
+The workflow below uses float32 networks and float64 reference computations
+and time integration. CPU execution is available for tests and small numerical
+checks; the training launcher selects a GPU.
 
-- `config.json`
-- `train_log.jsonl`
-- `summary.json`
-- `latest_ckpt/`
-- `best_val_ckpt/`
-- `weight_ema_ckpt/`, once weight averaging has started
+## Generate data
 
-`latest_ckpt/` holds model, optimizer, gradient-EMA, and weight-EMA state for
-resumption. `best_val_ckpt/` holds the training state at the epoch selected by
-validation loss. `weight_ema_ckpt/` holds the latest averaged inference weights;
-select them with `--checkpoint weight_ema` in `solver/evals/eval_suite.py`.
+This example generates 100 accepted simulations per family, then assembles
+their saved states into training arrays:
 
-## Split
+```bash
+for family in stokes tanaka benjamin_feir jonswap_tma; do
+  uv run --no-sync python -m scripts.generate_paper_dataset \
+    --family "$family" --num-simulations 100 --batch-size 8 --gpu \
+    --output-root outputs/paper_dataset/generated
+done
+uv run --no-sync python -m scripts.build_paper_dataset \
+  --input-root outputs/paper_dataset/generated \
+  --output-root outputs/paper_dataset/arrays
+```
 
-The [dataset builder](scripts/build_paper_dataset.py) assigns whole simulations
-to train/validation/test splits (80/10/10 by default). The trainer uses those
-saved splits and fits normalization on training rows only. Test evaluation is
-separate, through `solver/evals/eval_suite.py`.
+Choose counts for the intended experiment; equal simulation counts do not
+produce equal numbers of training rows. The builder assigns whole simulations
+to train/validation/test splits, 80/10/10 by default. Normalization is fitted
+on training rows only. See the [dataset guide](solver/gen_data/README.md) for
+sampling, acceptance checks, and storage.
+
+## Train and evaluate
+
+Run the paper CS-DNO recipe with gradient EMA and weight EMA:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 RUN_NAME=paper_csdno \
+  bash scripts/train_paper.sh
+```
+
+The default dataset is `outputs/paper_dataset/arrays`; results go to
+`outputs/paper_csdno`. Override these with `DATASET`, `OUTPUT_ROOT`, and
+`RUN_NAME`. The launcher stops after epoch 1 by default. A repeated invocation
+resumes from `latest_ckpt`; set `STOP_AFTER_EPOCH` above the saved epoch to
+continue. Use a new run name for fresh initialization.
+
+Evaluate the latest averaged weights on held-out initial conditions:
+
+```bash
+uv run --no-sync python -m solver.evals.eval_suite \
+  --run_dir outputs/paper_csdno --dataset outputs/paper_dataset/arrays \
+  --checkpoint weight_ema --n_ics 4 --gpu
+```
+
+Evaluation requires at least `n_ics` test simulations in each selected family.
+It saves trajectories, errors, and failure counts under the run's `eval_suite/`
+directory. The [script guide](scripts/README.md) describes the training
+schedule, configuration options, and reference caching.
+
+Each run saves `config.json`, `train_log.jsonl`, `summary.json`, and checkpoints:
+
+| Directory | Contents |
+|---|---|
+| `latest_ckpt/` | Full state for resuming, including optimizer and both EMAs. |
+| `best_val_ckpt/` | Full state at the epoch with the lowest validation loss. |
+| `weight_ema_ckpt/` | Latest averaged inference weights, once averaging has started. |
+
+`--checkpoint weight_ema` selects averaged weights. `--checkpoint best` selects
+the raw parameters from `best_val_ckpt`; it does not select the EMA parameters.
+
+## Tests
+
+```bash
+uv run --no-sync pytest
+```
+
+Tests default to CPU execution, float64 support, and two logical CPU devices
+for distributed-training checks.

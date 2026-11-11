@@ -1,33 +1,39 @@
-[build-system]
-requires = ["setuptools"]
-build-backend = "setuptools.build_meta"
-
 [project]
 name = "dno-fno"
 version = "0.1.0"
-description = "Add your description here"
+description = "Neural Dirichlet–Neumann operators and spectral solvers for periodic water waves"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 dependencies = [
-    "h5py>=3.14.0",
-    "flax>=0.11 ; python_full_version >= '3.11' and sys_platform == 'linux'",
-    "jax[cuda12]>=0.7 ; python_full_version >= '3.11' and sys_platform == 'linux'",
+    "flax>=0.11",
+    "jax>=0.7",
     "matplotlib>=3.9.4",
     "numpy>=2.0.2",
-    "optax>=0.2.5 ; python_full_version >= '3.11' and sys_platform == 'linux'",
+    "optax>=0.2.5",
     "scipy>=1.13.1",
     "tqdm>=4.67.3",
     "pypdf>=6.9.2",
-    "orbax-checkpoint>=0.11.6 ; python_full_version >= '3.11' and sys_platform == 'linux'",
+    "pillow>=11",
+    "orbax-checkpoint>=0.11.6",
+]
+
+[project.optional-dependencies]
+cuda = ["jax[cuda12]>=0.7; sys_platform == 'linux'"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
     "ruff>=0.15.10",
     "pyright[nodejs]>=1.1.411",
 ]
 
-[tool.setuptools]
-packages = ["solver", "solver.solvers", "solver.reference_solutions", "solver.tanaka_ICs", "solver.gen_data", "solver.gen_data.pipeline", "solver.evals", "fno_jax"]
+[tool.uv]
+package = false
 
-[tool.setuptools.package-dir]
-fno_jax = "models/fno-jax"
+[tool.pytest.ini_options]
+testpaths = ["train-jax-10m/tests", "models/dno-net", "solver", "scripts/tests"]
+python_files = ["test_*.py", "tests_*.py"]
+pythonpath = [".", "train-jax-10m", "models/fno-jax", "models/dno-net"]
 
 [tool.pyright]
 pythonVersion = "3.11"
