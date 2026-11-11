@@ -30,7 +30,7 @@ from solver.evals.eval_suite import (  # noqa: E402
     FAMILY_CONFIGS, RolloutPayload, _load_paper_dataset_ics, _write_json,
     compute_macro_summary, run_family,
 )
-from solver.evals.model_rollout import build_predict_gxi_batched, load_run  # noqa: E402
+from solver.evals.model_rollout import load_run  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
 from scripts.benchmark_dno_fusion import build_variant  # noqa: E402
 from scripts.benchmark_cufft_library import graph_fft  # noqa: E402
@@ -83,10 +83,6 @@ def main() -> None:
     parser.add_argument("--batch-saved-dno", action="store_true", help="Compute all saved-frame DNO diagnostics after integration.")
     parser.add_argument("--pack-saved-inputs", action="store_true", help="Pack eta/xi input FFTs for saved DNO diagnostics.")
     parser.add_argument("--spectral-saved-dno", action="store_true", help="Evaluate saved DNO diagnostics directly from the spectral carry.")
-    parser.add_argument("--cs-terms-variant", choices=("terms_interleaved", "terms_interleaved_features",
-                                                    "terms_interleaved_features_cufftdx",
-                                                    "terms_interleaved_features_cufftdx_spectral"),
-                        help="Use optimized FP64 pad2 CS-field inference; decoder only. Default: native.")
     parser.add_argument("--correction-grid", type=int, choices=(512, 1024), default=1024,
                         help="Learned correction grid; the analytic baseline and solver stay at 1024.")
     args = parser.parse_args()
@@ -136,8 +132,7 @@ def main() -> None:
         + ("_bernoullifused" if args.bernoulli_fft == "cufftdx_fused" else "_bernoullidxboth" if args.bernoulli_fft == "cufftdx_both" else "_bernoullidx" if args.bernoulli_fft == "cufftdx_forward" else "")
         + ("_savedbatch" if args.batch_saved_dno else "")
         + ("_savedpacked" if args.pack_saved_inputs else "")
-        + ("_savedspectral" if args.spectral_saved_dno else "")
-        + (f"_{args.cs_terms_variant}" if args.cs_terms_variant else ""))
+        + ("_savedspectral" if args.spectral_saved_dno else ""))
     checkpoint_dir = args.checkpoint_dir.resolve() if args.checkpoint_dir is not None else None
     loaded = load_run(run_dir, checkpoint=args.checkpoint, checkpoint_dir=checkpoint_dir)
     dataset = Path(loaded.config["dataset"])
@@ -159,27 +154,12 @@ def main() -> None:
                + {None: "", "pallas": "_fusedtail", "cuda": "_cudatail"}[args.fuse_tail]
                + {None: "", "rounded": "_cudag1", "exact": "_cudaexactg1"}[args.cuda_g1]
                + {None: "", "inputs": "_cudainput", "fields": "_cudafields"}[args.cuda_input])
-    terms_decoder = bool(loaded.config.get("cs_terms_residual", False))
-    if args.cs_terms_variant and not terms_decoder:
-        parser.error("--cs-terms-variant requires a CS-field decoder")
-    if terms_decoder:
-        if args.reflection_encoder:
-            parser.error("--reflection-encoder requires a branch model, not a CS-field decoder")
-        if args.reflection_average and not (args.cs_terms_variant or "").endswith("_spectral"):
-            parser.error("--reflection-average requires a spectral predictor")
-        if (args.fold_context or args.fuse_nested_fft or args.batch_context_fft or args.exact_solver_g0
-                or args.correction_grid != 1024 or args.transpose_projections or args.field_stride
-                or args.reuse_first_gelu or args.branch_major or args.real_context_endpoints or args.fuse_context_add):
-            parser.error("CS-field decoder evaluation does not support branch-specific FFT variants")
-        variant = args.cs_terms_variant or f"terms_m{loaded.config['cs_baseline_order']}_jax"
     output_dir.mkdir(parents=True, exist_ok=True)
-    implementation = (f"cuFFTDx FP64 CS fields, M{loaded.config['cs_baseline_order']}, pad2, ept8" if args.cs_terms_variant
-                      else "native CS fields" if terms_decoder else "ept8")
     checkpoint_source = {
         "run_dir": str(run_dir), "selection": args.checkpoint,
         "path": str(checkpoint_dir or run_dir / ("best_val_ckpt" if args.checkpoint == "best_weight_ema"
                                else f"{args.checkpoint}_ckpt")), "epoch": loaded.epoch,
-        "implementation": f"{variant}; {implementation}; spectral carry; local IF; packed boundaries",
+        "implementation": f"{variant}; ept8; spectral carry; local IF; packed boundaries",
         "matmul_precision": args.matmul_precision,
         "project_momentum": args.project_momentum,
         "center_xi": args.center_xi,
@@ -217,39 +197,24 @@ def main() -> None:
         )
         jax.block_until_ready((initial, times, params))
         started = perf_counter()
-        if terms_decoder and not variant.endswith("_spectral"):
-            if args.spectral_saved_dno:
-                parser.error("--spectral-saved-dno requires a spectral predictor")
-            spectral = None
-            if args.cs_terms_variant:
-                physical = build_variant(loaded, jnp.log(depths), nx, variant, fft_ept=8)
-                if args.center_xi:
-                    physical = partial(lambda eta, xi, fn: fn(
-                        eta, xi - jnp.mean(xi, axis=-1, keepdims=True),
-                    ), fn=physical)
-            else:
-                physical = partial(lambda eta, xi, fn, depth: fn(eta, xi, depth),
-                                   fn=build_predict_gxi_batched(loaded, center_xi=args.center_xi),
-                                   depth=jnp.log(depths))
-        else:
-            spectral = build_variant(loaded, jnp.log(depths), nx, variant, fft_ept=8,
-                                     solver_g0=params.g0[..., :nx // 2 + 1] if args.exact_solver_g0 else None,
-                                     reflection_encoder=args.reflection_encoder)
-            if args.center_xi:
-                spectral = partial(lambda eta_hat, xi_hat, fn: fn(
-                    eta_hat, xi_hat.at[..., 0].set(0),
-                ), fn=spectral)
-            if args.reflection_average:
-                spectral = partial(
-                    lambda eta_hat, xi_hat, fn: 0.5 * (
-                        fn(eta_hat, xi_hat)
-                        + jnp.conj(fn(jnp.conj(eta_hat), jnp.conj(xi_hat)))
-                    ), fn=spectral,
-                )
-            physical = jax.jit(partial(physical_from_spectral, predict_hat=spectral)
-                               if args.pack_saved_inputs else partial(lambda eta, xi, fn, n: jnp.fft.irfft(
-                                   fn(jnp.fft.rfft(eta), jnp.fft.rfft(xi)), n=n,
-                               ), fn=spectral, n=nx))
+        spectral = build_variant(loaded, jnp.log(depths), nx, variant, fft_ept=8,
+                                 solver_g0=params.g0[..., :nx // 2 + 1] if args.exact_solver_g0 else None,
+                                 reflection_encoder=args.reflection_encoder)
+        if args.center_xi:
+            spectral = partial(lambda eta_hat, xi_hat, fn: fn(
+                eta_hat, xi_hat.at[..., 0].set(0),
+            ), fn=spectral)
+        if args.reflection_average:
+            spectral = partial(
+                lambda eta_hat, xi_hat, fn: 0.5 * (
+                    fn(eta_hat, xi_hat)
+                    + jnp.conj(fn(jnp.conj(eta_hat), jnp.conj(xi_hat)))
+                ), fn=spectral,
+            )
+        physical = jax.jit(partial(physical_from_spectral, predict_hat=spectral)
+                           if args.pack_saved_inputs else partial(lambda eta, xi, fn, n: jnp.fft.irfft(
+                               fn(jnp.fft.rfft(eta), jnp.fft.rfft(xi)), n=n,
+                           ), fn=spectral, n=nx))
         function = partial(
             rollout_if_trial, params=params, substeps=cfg.substeps,
             carry_spectral=True, local_if=True, predict_gxi=physical, predict_hat=spectral,

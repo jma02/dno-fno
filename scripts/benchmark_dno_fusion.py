@@ -43,9 +43,7 @@ G1_FP32_BASE = "fourier_fused_features_product_overlap_g1fp32"
 G1_FP32_TRIALS = tuple(G1_FP32_BASE + suffix + tuning
     for suffix in ("", "_reuse", "_inputfp32", "_reuse_inputfp32")
     for tuning in ("", *(f"_g1e{a}x{b}" for a, b in product((4, 8, 16), repeat=2))))
-TRIALS = ("terms_interleaved", "terms_interleaved_features", "terms_interleaved_features_cufftdx",
-          "terms_interleaved_features_cufftdx_spectral",
-          "fourier", "fourier_round", "fourier_reuse", "fourier_input",
+TRIALS = ("fourier", "fourier_round", "fourier_reuse", "fourier_input",
           "fourier_g1fft", "fourier_features", "fourier_product", "fourier_allfft",
           "fourier_fields", "fourier_kernels", "fourier_kernels_e4", "fourier_kernels_e16",
           "fourier_transforms", "fourier_transforms_e4", "fourier_transforms_e16",
@@ -113,8 +111,6 @@ def build_variant(
     model = loaded.model
     if reflection_encoder and not variant.startswith("fourier"):
         raise ValueError("Encoder reflection averaging requires Fourier branch inference.")
-    if variant.startswith("terms_"):
-        raise ValueError("CS-field inference variants require a CS-field decoder.")
     cuda_fields = variant.endswith("_cudafields")
     cuda_input = cuda_fields or variant.endswith("_cudainput")
     variant = variant.removesuffix("_cudainput").removesuffix("_cudafields")

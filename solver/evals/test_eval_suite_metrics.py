@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import ast
 from functools import partial
-from importlib import import_module
 from itertools import product
 import json
 import os
@@ -28,7 +26,6 @@ from solver.evals.eval_suite import (  # noqa: E402
     _rollout_ic_chunks,
     _try_load_cached_truth,
     _write_truth_cache,
-    _write_json,
     compute_macro_summary,
     compute_metrics,
     main as eval_main,
@@ -36,11 +33,10 @@ from solver.evals.eval_suite import (  # noqa: E402
 )
 from solver.evals.model_rollout import LoadedRun, build_predict_gxi_batched, load_run  # noqa: E402
 from solver.solvers.dno_series_jax import _dno_series_hat, dno_series_eval  # noqa: E402
-from dno_net_v2 import CraigSulemDNO, CraigSulemTermsResidual, PhaseWavenumberMultiplier  # noqa: E402
+from dno_net_v2 import CraigSulemDNO  # noqa: E402
 from fno1d import SpectralConv1d  # noqa: E402
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
-import optax  # noqa: E402
 from solver.gen_data.pipeline.batch_storage import save_completed_batch  # noqa: E402
 from scripts.build_paper_dataset import build_dataset  # noqa: E402
 from solver.gen_data.pipeline.types import (  # noqa: E402
@@ -105,181 +101,32 @@ class ComputeMetricsTest(unittest.TestCase):
                 classical_hat(spectrum, spectrum, symbol, symbol, nx=64, order=3,
                               return_terms=True, **cast(dict[str, Any], options))
 
-    def test_trainer_milestones_evaluate_weight_ema_without_changing_training(self) -> None:
-        path = Path(__file__).resolve().parents[2] / "train-jax-10m" / "1d_dno_fno_jax_ema_grad.py"
-        milestone = next(
-            node for node in ast.walk(ast.parse(path.read_text()))
-            if isinstance(node, ast.If) and ast.unparse(node.test) == "epoch in args.rollout_epochs"
-        )
-        code = compile(ast.Module(body=[milestone], type_ignores=[]), str(path), "exec")
-        model = CraigSulemDNO(width=8, n_blocks=1, latent=2, mult_hidden=4)
-        inputs = 0.01 * jax.random.normal(jax.random.PRNGKey(4), (1, 16, 2), dtype=jnp.float32)
-        depth = jnp.zeros((1, 1), dtype=jnp.float32)
-        params = model.init(jax.random.PRNGKey(0), inputs, depth)["params"]
-        state = import_module("train-jax-10m.checkpoint_util").WeightEMATrainState.create(
-            apply_fn=model.apply, params=params,
-            tx=optax.chain(optax.ema(0.9, debias=True), optax.adamw(2e-5)),
-            weight_ema_params=params, weight_ema_decay=0.5,
-        )
-        gradients = jax.tree_util.tree_map(jnp.ones_like, params)
-        state = state.apply_gradients(grads=gradients)
-        state = state.apply_gradients(grads=gradients)
-        sharding = jax.sharding.NamedSharding(
-            jax.sharding.Mesh(np.asarray(jax.devices()[:1]), ("data",)), jax.sharding.PartitionSpec(),
-        )
-        state = jax.device_put(state, sharding)
-        self.assertTrue(any(
-            not np.array_equal(raw, averaged)
-            for raw, averaged in zip(jax.tree_util.tree_leaves(state.params),
-                                     jax.tree_util.tree_leaves(state.weight_ema_params), strict=True)
-        ))
-        before = jax.tree_util.tree_map(lambda value: np.asarray(value).copy(), state)
-        expected_next = state.apply_gradients(grads=gradients)
-        config = {"model": "cs_dno"}
-        stats = {"feature_absmax": [1.0, 1.0], "target_absmax": 1.0}
-        train_rng = jax.random.PRNGKey(7)
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            for epoch in (9, 10, 11, 30, 60, 120):
-                with self.subTest(epoch=epoch):
-                    build = Mock(wraps=build_predict_gxi_batched)
-                    evaluate = Mock(return_value={"epoch": epoch})
-                    macro = Mock(return_value={"n_families": 2})
-                    namespace: dict[str, Any] = {
-                        "epoch": epoch,
-                        "args": SimpleNamespace(rollout_epochs=[10, 30, 60],
-                                                rollout_truth_run=str(directory / "truth"), norm="scale"),
-                        "model": model, "training_state": state, "config_payload": config,
-                        "stats": stats, "run_dir": directory, "dataset_path": directory / "dataset",
-                        "LoadedRun": LoadedRun, "build_predict_gxi_batched": build,
-                        "run_family": evaluate, "FAMILY_CONFIGS": FAMILY_CONFIGS,
-                        "compute_macro_summary": macro, "Path": Path, "_write_json": _write_json,
-                        "print": Mock(), "train_rng": train_rng,
-                        "epoch_end_step": 2, "epoch_end_optimizer_count": 2,
-                    }
-                    exec(code, namespace)
-                    self.assertIs(namespace["training_state"], state)
-                    self.assertIs(namespace["train_rng"], train_rng)
-                    self.assertEqual(namespace["epoch_end_step"], 2)
-                    self.assertEqual(namespace["epoch_end_optimizer_count"], 2)
-                    for actual, expected in zip(jax.tree_util.tree_leaves(state), jax.tree_util.tree_leaves(before)):
-                        np.testing.assert_array_equal(actual, expected)
-                    if epoch not in (10, 30, 60):
-                        build.assert_not_called()
-                        evaluate.assert_not_called()
-                        macro.assert_not_called()
-                        continue
-                    loaded = build.call_args.args[0]
-                    build.assert_called_once_with(loaded)
-                    self.assertIs(loaded.model, model)
-                    self.assertIs(loaded.params, state.weight_ema_params)
-                    self.assertIsNot(loaded.params, state.params)
-                    self.assertIs(loaded.config, config)
-                    self.assertIs(loaded.stats, stats)
-                    self.assertEqual((loaded.epoch, loaded.norm_mode), (epoch, "scale"))
-                    self.assertEqual(evaluate.call_count, 4)
-                    for index, family in enumerate(("stokes", "tanaka", "jonswap_tma", "benjamin_feir")):
-                        call = evaluate.call_args_list[index]
-                        group = index // 2
-                        out = directory / f"eval_epoch{epoch}_weight_ema_test_stratified_n32_gpu{group}"
-                        cache = directory / "truth" / f"eval_best_current_test_stratified_n32_fp32net_fp64solver_gpu{group}"
-                        self.assertEqual(call.args[:2], (family, FAMILY_CONFIGS[family]))
-                        self.assertIs(call.args[2], loaded)
-                        self.assertIs(call.args[3], evaluate.call_args_list[0].args[3])
-                        self.assertEqual(call.args[4:], (
-                            out, directory / "dataset", 32, cache,
-                            {"run_dir": str(directory), "selection": "weight_ema",
-                             "path": str(directory / "weight_ema_ckpt"), "epoch": epoch}, 32,
-                        ))
-                        self.assertEqual(call.kwargs, {"ic_selection": "stratified"})
-                        self.assertEqual(json.loads((out / "all_summaries.json").read_text())[family], {"epoch": epoch})
-                        self.assertEqual(json.loads((out / "macro_summary.json").read_text()), {"n_families": 2})
-                    predictor = evaluate.call_args_list[0].args[3]
-                    expected = build_predict_gxi_batched(loaded, center_xi=False)
-                    np.testing.assert_array_equal(
-                        predictor(inputs[..., 0], inputs[..., 1], depth),
-                        expected(inputs[..., 0], inputs[..., 1], depth),
-                    )
-                    actual_next = namespace["training_state"].apply_gradients(grads=gradients)
-                    for actual, expected in zip(jax.tree_util.tree_leaves(actual_next), jax.tree_util.tree_leaves(expected_next)):
-                        np.testing.assert_array_equal(actual, expected)
 
     def test_checkpoint_loader_restores_cs_architecture_options(self) -> None:
         jax.devices()  # Initialize plugin discovery before mocking Path.read_text.
         config = {
             "model": "cs_dno", "norm": "scale", "width": 8, "n_blocks": 1,
             "latent": 2, "cs_n_polys": 3, "cs_mult_hidden": 4,
-            "cs_use_first_deriv": True, "cs_use_second_deriv": True,
-            "cs_use_half_deriv": True, "cs_use_hilbert": True,
             "domain_length": 2 * np.pi, "xi_scale": 1.0,
             "eta_scale": 1.0, "target_scale": 1.0,
         }
-        for options in (
-            {}, {"cs_use_relative_elevation": True}, {"cs_baseline_order": 2},
-            {"cs_nested_blocks": 1, "cs_baseline_order": 1},
-            {"cs_nested_blocks": 1, "cs_nested_surface_modulation": True},
-            {"cs_nested_blocks": 1, "cs_nested_surface_features": True,
-             "cs_surface_feature_scales": [0.1, 0.02, 0.003, 1.0, 10.0, 0.3, 0.1]},
-            {"cs_phase_rank_one": True},
-            {"cs_phase_wavenumber_hidden": 8},
-            {"cs_surface_amplitude_reference": .07, "cs_nested_blocks": 1,
-             "cs_surface_feature_scales": [.1, .02, .003, 1., 10., .3, .1]},
-            {"cs_baseline_true_depth": True},
-            {"cs_use_learned_eta_filters": True},
-            {"cs_curvature_cutoff": 22.727203594311888},
-            {"cs_surface_feature_scales": [0.1, 0.02, 0.003, 1.0, 10.0, 0.3, 0.1]},
-            {"cs_surface_feature_transform": (np.eye(7) + 0.1).tolist()},
-            {"cs_surface_context_width": 4},
-            {"cs_surface_context_width": 4, "cs_surface_context_gate": True},
-            {"cs_surface_depth_gate": True},
-            {"cs_surface_polynomial_skip": True},
-            {"cs_multiplier_skip": True},
-            {"cs_multiplier_skip": True, "cs_nested_blocks": 1},
-            {"cs_log_multiplier_inputs": True},
-            {"cs_log_multiplier_inputs": True, "cs_nested_blocks": 1},
-            {"cs_surface_polynomial_skip": True, "cs_surface_feature_scales": [0.1, 0.02, 0.003, 10.0, 0.3],
-             "cs_use_first_deriv": False, "cs_use_hilbert": False},
-            {"cs_surface_feature_scales": [0.1, 0.02, 0.003, 1.0, 10.0, 0.3, 0.1],
-             "cs_surface_context_width": 4},
-            {"cs_use_relative_elevation": True, "cs_baseline_order": 2, "cs_baseline_true_depth": True},
-        ):
-            with self.subTest(options=options), patch(
-                "solver.evals.model_rollout.Path.read_text",
-                side_effect=[json.dumps({**config, **options}), json.dumps({"epoch": 1, "stats": {}})],
-            ), patch(
-                "solver.evals.model_rollout.checkpoints.restore_checkpoint",
-                return_value={"params": {}},
-            ), patch(
+        config.update(cs_surface_feature_scales=[0.1, 0.02, 0.003, 1.0, 10.0, 0.3, 0.1],
+                      cs_nested_blocks=0, cs_surface_context_width=4)
+        for nested, context in product((0, 1), (4, 8)):
+            with self.subTest(nested=nested, context=context), patch(
+                "solver.evals.model_rollout.Path.read_text", side_effect=[
+                    json.dumps({**config, "cs_nested_blocks": nested, "cs_surface_context_width": context}),
+                    json.dumps({"epoch": 1, "stats": {}}),
+                ],
+            ), patch("solver.evals.model_rollout.checkpoints.restore_checkpoint", return_value={"params": {}}), patch(
                 "solver.evals.model_rollout.ocp.PyTreeCheckpointer",
             ):
                 loaded = load_run("/tmp/dno-architecture-loader-test")
-                self.assertEqual(loaded.model.use_relative_elevation, options.get("cs_use_relative_elevation", False))
-                self.assertEqual(loaded.model.use_learned_eta_filters, options.get("cs_use_learned_eta_filters", False))
-                self.assertEqual(loaded.model.curvature_cutoff, options.get("cs_curvature_cutoff", 0.0))
-                self.assertEqual(loaded.model.baseline_order, options.get("cs_baseline_order", 1))
-                self.assertEqual(loaded.model.nested_blocks, options.get("cs_nested_blocks", 0))
-                self.assertEqual(loaded.model.nested_surface_modulation,
-                                 options.get("cs_nested_surface_modulation", False))
-                self.assertEqual(loaded.model.nested_surface_features,
-                                 options.get("cs_nested_surface_features", False))
-                self.assertEqual(loaded.model.phase_rank_one, options.get("cs_phase_rank_one", False))
-                self.assertEqual(loaded.model.phase_wavenumber_hidden, options.get("cs_phase_wavenumber_hidden", 0))
-                self.assertEqual(loaded.model.surface_amplitude_reference,
-                                 options.get("cs_surface_amplitude_reference", 0.0))
-                self.assertEqual(loaded.model.baseline_true_depth, options.get("cs_baseline_true_depth", False))
-                scales = cast(list[float] | None, options.get("cs_surface_feature_scales"))
-                self.assertEqual(loaded.model.surface_feature_scales, None if scales is None else tuple(scales))
-                transform = cast(list[list[float]] | None, options.get("cs_surface_feature_transform"))
-                self.assertEqual(loaded.model.surface_feature_transform,
-                                 None if transform is None else tuple(map(tuple, transform)))
-                self.assertEqual(loaded.model.surface_context_width, options.get("cs_surface_context_width", 0))
-                self.assertEqual(loaded.model.surface_context_gate, options.get("cs_surface_context_gate", False))
-                self.assertEqual(loaded.model.surface_depth_gate, options.get("cs_surface_depth_gate", False))
-                self.assertEqual(loaded.model.surface_polynomial_skip, options.get("cs_surface_polynomial_skip", False))
-                self.assertEqual(loaded.model.multiplier_skip, options.get("cs_multiplier_skip", False))
-                self.assertEqual(loaded.model.log_multiplier_inputs, options.get("cs_log_multiplier_inputs", False))
-                self.assertEqual(loaded.model.use_first_deriv, options.get("cs_use_first_deriv", True))
-                self.assertEqual(loaded.model.use_hilbert, options.get("cs_use_hilbert", True))
+                self.assertEqual(loaded.model.nested_blocks, nested)
+                self.assertEqual(loaded.model.surface_context_width, context)
+                self.assertEqual(loaded.model.surface_feature_scales, tuple(config["cs_surface_feature_scales"]))
+                self.assertEqual((loaded.model.width, loaded.model.n_blocks, loaded.model.latent), (8, 1, 2))
+                self.assertEqual((loaded.model.n_polys, loaded.model.mult_hidden), (3, 4))
 
         selections: tuple[Literal["weight_ema", "weight_ema_secondary"], ...] = ("weight_ema", "weight_ema_secondary")
         for selection, value in zip(selections, (2.0, 3.0), strict=True):
@@ -311,39 +158,22 @@ class ComputeMetricsTest(unittest.TestCase):
                 self.assertEqual(loaded.epoch, 37)
 
     def test_nested_checkpoint_restores_nonzero_correction_and_m1_baseline(self) -> None:
-        self._check_nested_checkpoint(phase_wavenumber_hidden=0)
-
-    def test_wavenumber_phase_checkpoint_restores_nonzero_correction(self) -> None:
-        self._check_nested_checkpoint(phase_wavenumber_hidden=8)
-
-    def _check_nested_checkpoint(self, phase_wavenumber_hidden: int) -> None:
-        model = CraigSulemDNO(width=8, n_blocks=1, nested_blocks=1, latent=2, mult_hidden=4,
-                             baseline_order=1, nested_surface_modulation=True,
-                             phase_rank_one=not phase_wavenumber_hidden,
-                             phase_wavenumber_hidden=phase_wavenumber_hidden)
+        scales = (0.1, 0.02, 0.003, 1.0, 10.0, 0.3, 0.1)
+        model = CraigSulemDNO(width=8, surface_feature_scales=scales, n_blocks=1,
+                             nested_blocks=1, latent=2, mult_hidden=4, surface_context_width=4)
         inputs = 0.1 * jax.random.normal(jax.random.PRNGKey(4), (2, 32, 2), dtype=jnp.float32)
         depth = jnp.log(jnp.asarray([[0.2], [8.0]], dtype=jnp.float32))
         params = dict(model.init(jax.random.PRNGKey(0), inputs, depth)["params"])
-        params["cs_block_0"]["gamma"] = jnp.full((2,), 0.1, dtype=jnp.float32)
-        params["nested_surface_gain"] = jnp.asarray(0.6, dtype=jnp.float32)
-        if phase_wavenumber_hidden:
-            params["phase_wavenumber"]["out"]["kernel"] = jnp.linspace(-0.15, 0.2, 8, dtype=jnp.float32)[:, None]
-            params["phase_wavenumber"]["out"]["bias"] = jnp.asarray([0.03], dtype=jnp.float32)
-        else:
-            params["phase_rank_one_coefficients"] = jnp.asarray([0.3, -0.4], dtype=jnp.float32)
-        prediction, baseline, m1, correction = cast(tuple[jax.Array, jax.Array, jax.Array, jax.Array],
-                                       model.apply({"params": params}, inputs, depth, return_baseline=True))
-        np.testing.assert_array_equal(baseline, m1)
-        np.testing.assert_array_equal(prediction, baseline + correction)
+        params["cs_block_0"]["gamma"] = jnp.asarray([0.1, -0.2], dtype=jnp.float32)
+        prediction, baseline = cast(tuple[jax.Array, jax.Array],
+                                    model.apply({"params": params}, inputs, depth, return_baseline=True))
+        zero_params = {**params, "cs_block_0": {**params["cs_block_0"], "gamma": jnp.zeros(2, jnp.float32)}}
+        np.testing.assert_array_equal(model.apply({"params": zero_params}, inputs, depth), baseline)
         self.assertGreater(float(jnp.linalg.norm(prediction - baseline)), 1e-7)
         config = {
             "model": "cs_dno", "norm": "scale", "width": 8, "n_blocks": 1,
             "cs_nested_blocks": 1, "latent": 2, "cs_n_polys": 3, "cs_mult_hidden": 4,
-            "cs_nested_surface_modulation": True, "cs_phase_rank_one": not phase_wavenumber_hidden,
-            "cs_phase_wavenumber_hidden": phase_wavenumber_hidden,
-            "cs_use_first_deriv": True, "cs_use_second_deriv": True,
-            "cs_use_half_deriv": True, "cs_use_hilbert": True,
-            "cs_baseline_order": 1, "cs_baseline_true_depth": False,
+            "cs_surface_feature_scales": scales, "cs_surface_context_width": 4,
             "domain_length": 2 * np.pi, "xi_scale": 1.0, "eta_scale": 1.0, "target_scale": 1.0,
         }
         stats = {"feature_absmax": [1.0, 1.0], "target_absmax": 1.0}
@@ -357,278 +187,110 @@ class ComputeMetricsTest(unittest.TestCase):
         expected = prediction[..., 0].astype(jnp.float64)
         np.testing.assert_allclose(actual, expected - expected.mean(axis=-1, keepdims=True),
                                    rtol=2e-6, atol=1e-7)
+        np.testing.assert_array_equal(restored.model.apply({"params": restored.params}, inputs, depth), prediction)
+        np.testing.assert_array_equal(restored.params["cs_block_0"]["gamma"], params["cs_block_0"]["gamma"])
         self.assertEqual(restored.model.nested_blocks, 1)
-        self.assertTrue(restored.model.nested_surface_modulation)
-        np.testing.assert_array_equal(restored.params["nested_surface_gain"], params["nested_surface_gain"])
-        self.assertEqual(restored.model.phase_rank_one, not phase_wavenumber_hidden)
-        self.assertEqual(restored.model.phase_wavenumber_hidden, phase_wavenumber_hidden)
-        key = "phase_wavenumber" if phase_wavenumber_hidden else "phase_rank_one_coefficients"
-        for actual_leaf, expected_leaf in zip(jax.tree.leaves(restored.params[key]), jax.tree.leaves(params[key]), strict=True):
-            np.testing.assert_array_equal(actual_leaf, expected_leaf)
-        self.assertEqual(restored.model.baseline_order, 1)
         self.assertEqual(restored.epoch, 40)
 
-    def test_terms_checkpoint_restores_active_primary_ema_and_native_predictor(self) -> None:
-        self._check_terms_checkpoint(3)
-
-    def test_m1_terms_checkpoint_restores_active_primary_ema_and_native_predictor(self) -> None:
-        self._check_terms_checkpoint(1)
-
-    def _check_terms_checkpoint(self, order: int) -> None:
-        from scripts.benchmark_dno_fusion import build_variant
-        from scripts.benchmark_surrogate_rhs import rollout_if_trial
-        from solver.solvers import time_integrator as ti
-
-        surface_scales = (0.1, 0.02, 0.003, 1.0, 10.0, 0.3, 0.1)
-        model = CraigSulemTermsResidual(
-            width=8, n_blocks=1, nested_blocks=0, latent=2, mult_hidden=4, baseline_order=order,
-            surface_context_width=4, surface_feature_scales=surface_scales,
-            domain_length=4 * np.pi, eta_scale=0.13719012345,
-            xi_scale=0.873501234567, target_scale=0.06123984567,
-        )
-        x = 2 * jnp.pi * jnp.arange(32, dtype=jnp.float64) / 32
-        inputs = jnp.stack((
-            jnp.stack((0.1 * jnp.cos(x), 0.08 * jnp.sin(2 * x)), axis=0),
-            jnp.stack((0.2 * jnp.sin(3 * x) + 4.25, 0.15 * jnp.cos(x) - 3.75), axis=0),
-        ), axis=-1)
-        depth = jnp.log(jnp.asarray([[0.047123456789], [8.123456789]], dtype=jnp.float64))
-        raw_params = dict(model.init(jax.random.PRNGKey(29), inputs, depth)["params"])
-        self.assertTrue(all(value.dtype == jnp.float32 for value in jax.tree.leaves(raw_params)))
-        kernel = cast(jax.Array, raw_params["terms_head"]["kernel"])
-        ema_params = {**raw_params, "terms_head": {"kernel": 0.1 * jax.random.normal(
-            jax.random.PRNGKey(30), kernel.shape, dtype=jnp.float32,
-        )}}
-        expected_components = cast(tuple[jax.Array, jax.Array, jax.Array, jax.Array], model.apply(
-            {"params": ema_params}, inputs, depth, return_baseline=True,
-        ))
-        prediction, baseline, m1, correction = expected_components
-        np.testing.assert_array_equal(prediction, baseline + correction)
-        self.assertGreater(float(jnp.linalg.norm(correction)), 1e-7)
-        if order == 1:
-            np.testing.assert_array_equal(baseline, m1)
-        else:
-            self.assertGreater(float(jnp.linalg.norm(baseline - m1)), 1e-7)
-        config = {
-            "model": "cs_dno", "cs_terms_residual": True, "norm": "scale",
-            "width": 8, "n_blocks": 1, "cs_nested_blocks": 0, "latent": 2,
-            "cs_n_polys": 3, "cs_mult_hidden": 4, "cs_surface_context_width": 4,
-            "cs_surface_feature_scales": list(surface_scales),
-            "cs_use_first_deriv": True, "cs_use_second_deriv": True,
-            "cs_use_half_deriv": True, "cs_use_hilbert": True,
-            "cs_baseline_order": order, "cs_baseline_true_depth": True,
-            "domain_length": model.domain_length, "eta_scale": model.eta_scale,
-            "xi_scale": model.xi_scale, "target_scale": model.target_scale,
-        }
-        stats = {"feature_absmax": np.asarray([model.eta_scale, model.xi_scale], dtype=np.float32).tolist(),
-                 "target_absmax": float(np.float32(model.target_scale))}
-        physical = inputs * jnp.asarray([model.eta_scale, model.xi_scale], dtype=jnp.float64)
-        k = (2 * jnp.pi / model.domain_length) * jnp.arange(17, dtype=jnp.float64)
-        for center_xi in (False, True):
-            potential = physical[..., 1]
-            if center_xi:
-                potential = potential - potential.mean(axis=-1, keepdims=True)
-            terms = dno_series_eval(physical[..., 0], potential, k, jnp.exp(depth),
-                                    order=order, pad_factor=2, return_terms=True)
-            expected_baseline = terms.sum(axis=-2)
-            expected_baseline -= expected_baseline.mean(axis=-1, keepdims=True)
-            zero_head = build_predict_gxi_batched(
-                LoadedRun(model, raw_params, config, stats, "scale", 0), center_xi=center_xi,
-            )(physical[..., 0], physical[..., 1], depth)
-            self.assertEqual(zero_head.dtype, jnp.float64)
-            np.testing.assert_allclose(zero_head, expected_baseline, rtol=3e-12, atol=3e-14)
-            normalized = jnp.stack((physical[..., 0] / model.eta_scale, potential / model.xi_scale), axis=-1)
-            encoded = cast(jax.Array, jax.jit(partial(
-                model.apply, {"params": ema_params}, method=model.encode_geometry,
-            ))(normalized, depth))
-            self.assertEqual(encoded.dtype, jnp.float32)
-            split = cast(jax.Array, model.apply({}, encoded, terms, method=model.decode_terms))[..., 0] * model.target_scale
-            split -= split.mean(axis=-1, keepdims=True)
-            actual = build_predict_gxi_batched(
-                LoadedRun(model, ema_params, config, stats, "scale", 17), center_xi=center_xi,
-            )(physical[..., 0], physical[..., 1], depth)
-            np.testing.assert_allclose(actual, split, rtol=3e-12, atol=3e-14)
-        reference = build_predict_gxi_batched(LoadedRun(model, ema_params, config, stats, "scale", 17))
-        selections: tuple[Literal["weight_ema", "best_weight_ema"], ...] = ("weight_ema", "best_weight_ema")
-        for selection in selections:
-            checkpoint = ({"params": ema_params} if selection == "weight_ema" else
-                          {"params": raw_params, "weight_ema_params": ema_params})
-            with self.subTest(selection=selection), patch(
-                "solver.evals.model_rollout.Path.read_text", side_effect=[
-                    json.dumps(config), json.dumps({"epoch": 17, "stats": stats}),
-                ],
-            ), patch(
-                "solver.evals.model_rollout.checkpoints.restore_checkpoint", return_value=checkpoint,
-            ) as restore, patch("solver.evals.model_rollout.ocp.PyTreeCheckpointer"):
-                loaded = load_run("/tmp/dno-terms-loader-test", checkpoint=selection)
-            self.assertIsInstance(loaded.model, CraigSulemTermsResidual)
-            self.assertEqual(loaded.model.baseline_order, order)
-            self.assertTrue(loaded.model.baseline_true_depth)
-            self.assertEqual(loaded.model.nested_blocks, 0)
-            self.assertEqual(loaded.epoch, 17)
-            self.assertEqual(restore.call_args.kwargs["step"], 17)
-            self.assertEqual(restore.call_args.kwargs["ckpt_dir"].name,
-                             "weight_ema_ckpt" if selection == "weight_ema" else "best_val_ckpt")
-            np.testing.assert_array_equal(loaded.params["terms_head"]["kernel"], ema_params["terms_head"]["kernel"])
-            self.assertFalse(any(name.startswith("cs_block_") for name in loaded.params))
-            actual_components = cast(tuple[jax.Array, jax.Array, jax.Array, jax.Array], loaded.model.apply(
-                {"params": loaded.params}, inputs, depth, return_baseline=True,
-            ))
-            for actual, expected in zip(actual_components, expected_components, strict=True):
-                np.testing.assert_array_equal(actual, expected)
-            np.testing.assert_array_equal(
-                loaded.model.apply({"params": loaded.params}, inputs, depth), prediction,
-            )
-            actual = build_predict_gxi_batched(loaded)(physical[..., 0], physical[..., 1], depth)
-            np.testing.assert_array_equal(actual, reference(physical[..., 0], physical[..., 1], depth))
-            expected = cast(jax.Array, jax.jit(model.apply)({"params": ema_params}, inputs, depth))[..., 0] * model.target_scale
-            np.testing.assert_allclose(actual, expected - expected.mean(axis=-1, keepdims=True),
-                                       rtol=3e-12, atol=3e-14)
-
-        loaded = LoadedRun(model, ema_params, config, stats, "scale", 17)
-        expected = reference(physical[..., 0], physical[..., 1], depth)
-        baseline = build_predict_gxi_batched(loaded._replace(params=raw_params))(
-            physical[..., 0], physical[..., 1], depth,
-        )
-        correction_norm = float(jnp.linalg.norm(expected - baseline))
-        self.assertGreater(correction_norm, 1e-7)
-        self.assertTrue(bool(jnp.all(jnp.linalg.norm(terms, axis=(0, 2)) > 1e-10)))
-        with patch("scripts.benchmark_classical.fft", side_effect=lambda values, n, inverse=False, **kwargs:
-                   (jnp.fft.irfft if inverse else jnp.fft.rfft)(values, n=n)) as native_fft, patch(
-            "scripts.benchmark_dno_fusion.fft", side_effect=native_fft,
-        ):
-            for variant in ("terms_interleaved", "terms_interleaved_features", "terms_interleaved_features_cufftdx"):
-                with self.subTest(variant=variant):
-                    actual = build_variant(loaded, depth, 32, variant)(physical[..., 0], physical[..., 1])
-                    np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=3e-13)
-                    self.assertLess(float(jnp.linalg.norm(actual - expected)) / correction_norm, 2e-6)
-
-            nyquist = (-1.0) ** jnp.arange(32)
-            eta = physical[..., 0] + 0.0011 + 0.0014 * jnp.cos(11 * x) + 0.0005 * nyquist
-            xi = physical[..., 1] + 0.017 * jnp.sin(13 * x) + 0.02 * nyquist
-            eta_hat, xi_hat = map(jnp.fft.rfft, (eta, xi))
-            self.assertGreater(float(jnp.min(jnp.abs(eta_hat[:, -1]))), 1e-3)
-            self.assertGreater(float(jnp.min(jnp.abs(xi_hat[:, -1]))), 1e-2)
-            native_hat = jnp.fft.rfft(reference(eta, xi, depth))
-            optimized = build_variant(
-                loaded, depth, 32, "terms_interleaved_features_cufftdx",
-            )
-            optimized_hat = jnp.fft.rfft(optimized(eta, xi))
-            spectral = build_variant(
-                loaded, depth, 32, "terms_interleaved_features_cufftdx_spectral",
-            )
-            actual_hat = spectral(eta_hat, xi_hat)
-            self.assertEqual(actual_hat.shape, (2, 17))
-            self.assertEqual(actual_hat.dtype, jnp.complex128)
-            np.testing.assert_array_equal(actual_hat[:, 0], 0)
-            np.testing.assert_array_equal(actual_hat[:, -1].imag, 0)
-            retained = slice(1, 9)
-            baseline_hat = jnp.fft.rfft(build_predict_gxi_batched(loaded._replace(params=raw_params))(
-                eta, xi, depth,
-            ))
-            retained_correction_norm = float(jnp.linalg.norm((native_hat - baseline_hat)[:, retained]))
-            self.assertGreater(retained_correction_norm, 1e-7)
-            for reference_hat in (native_hat, optimized_hat):
-                np.testing.assert_allclose(actual_hat[:, retained], reference_hat[:, retained],
-                                           rtol=2e-6, atol=3e-12)
-                self.assertLess(float(jnp.linalg.norm(
-                    (actual_hat - reference_hat)[:, retained],
-                )) / retained_correction_norm, 2e-6)
-
-            solver_params = ti.make_solver_params(
-                32, model.domain_length, jnp.exp(depth), filter_fraction=0.5,
-                nonlinear_ramp_time=jnp.asarray([0.0015, 0.002]),
-            )
-            initial = ti.State(eta, xi)
-            times = jnp.asarray([0.0, 0.001, 0.002], dtype=jnp.float64)
-            physical_rollout = jax.jit(partial(
-                rollout_if_trial, params=solver_params, substeps=1,
-                carry_spectral=True, local_if=True, predict_gxi=optimized,
-            ))(initial, times)
-            spectral_physical = jax.jit(lambda e, q: jnp.fft.irfft(
-                spectral(jnp.fft.rfft(e), jnp.fft.rfft(q)), n=32,
-            ))
-            spectral_rollout = jax.jit(partial(
-                rollout_if_trial, params=solver_params, substeps=1,
-                carry_spectral=True, local_if=True,
-                predict_gxi=spectral_physical, predict_hat=spectral,
-            ))(initial, times)
-            for field in ("eta", "xi", "gxi"):
-                self.assertTrue(bool(jnp.all(jnp.isfinite(spectral_rollout[field]))))
-                np.testing.assert_allclose(spectral_rollout[field], physical_rollout[field],
-                                           rtol=2e-6, atol=3e-12)
-
-    def test_cached_fourier_multiplier_skip_matches_nonzero_native_branches(self) -> None:
-        from scripts.benchmark_dno_fusion import build_variant
-
-        nx = 64
-        inputs = 0.1 * jax.random.normal(jax.random.PRNGKey(14), (2, nx, 2), dtype=jnp.float32)
-        depth = jnp.log(jnp.asarray([[0.2], [8.0]], dtype=jnp.float32))
-        stats = {"feature_absmax": [1.0, 1.0], "target_absmax": 1.0}
-        # Use the identical sandwich algebra on CPU; only the native FFT binding is replaced. Full FP32 matmuls: GPU
-        # TF32 defaults put ~1e-5 regrouping noise on both paths, above the 5e-7 equivalence tolerance.
-        with jax.default_matmul_precision("highest"), patch("scripts.benchmark_dno_fusion.sandwich", side_effect=lambda eta, xi, symbols, **kwargs:
-                   symbols * jnp.fft.rfft(eta[:, None, :] * jnp.fft.irfft(
-                       symbols * xi[:, None, :], n=nx), n=nx)):
-            cases = [(nested, log_inputs, whiten, False, whiten, 4 if whiten else 0, 2, 0.0)
-                     for nested, log_inputs, whiten in ((0, False, False), (1, False, False), (0, True, False),
-                                                        (1, True, False), (0, False, True), (1, False, True))]
-            cases += [(0, False, False, True, polynomial, context, batch, 0.0)
-                      for polynomial, context, batch in product((False, True), (0, 4), (1, 2))]
-            cases += [(0, False, False, False, False, 4, batch, 22.727203594311888) for batch in (1, 2)]
-            for nested, log_inputs, whiten, depth_gate, polynomial, context, batch, cutoff in cases:
-                with self.subTest(nested=nested, log_inputs=log_inputs, whiten=whiten,
-                                  depth_gate=depth_gate, polynomial=polynomial, context=context, batch=batch,
-                                  curvature_cutoff=cutoff):
-                    fields, log_depth = inputs[:batch], depth[:batch]
-                    model = CraigSulemDNO(width=8, n_blocks=2, nested_blocks=nested, latent=2,
-                                         mult_hidden=4, multiplier_skip=True, baseline_true_depth=True,
-                                         curvature_cutoff=cutoff, domain_length=(3 if cutoff else 2) * np.pi,
-                                         log_multiplier_inputs=log_inputs,
-                                         surface_feature_transform=tuple(map(tuple, (np.eye(7) + 0.1).tolist())) if whiten else None,
-                                         surface_feature_scales=(0.2, 0.04, 0.008, 2., 8., 0.7, 0.3) if whiten or cutoff else None,
-                                         surface_context_width=context,
-                                         surface_context_gate=depth_gate and bool(context),
-                                         surface_depth_gate=depth_gate, surface_polynomial_skip=polynomial)
-                    params = dict(model.init(jax.random.PRNGKey(0), fields, log_depth)["params"])
-                    if depth_gate:
-                        shape = cast(jax.Array, params["eta_depth_gate"]["kernel"]).shape
-                        params["eta_depth_gate"]["kernel"] = jnp.linspace(
-                            -0.6, 0.7, int(np.prod(shape)), dtype=jnp.float32,
-                        ).reshape(shape)
-                    for index in range(2):
-                        block = params[f"cs_block_{index}"]
-                        for name in ("m_shared", "m_inner") if index >= 2 - nested else ("m_shared",):
-                            block[name]["symbol_skip"]["kernel"] = jnp.asarray(
-                                [[0.4, -0.3], [1.0, 0.7], [-0.2, 0.5]], dtype=jnp.float32)
-                        if index >= 2 - nested:
-                            block["gamma"] = jnp.full((2,), 0.2, dtype=jnp.float32)
-                        else:
-                            block["phi_proj"]["kernel"] = jnp.full_like(cast(jax.Array, block["phi_proj"]["kernel"]), 0.1)
-                    loaded = LoadedRun(model, params, {"model": "cs_dno"}, stats, "scale", 1)
-                    expected = build_predict_gxi_batched(loaded)(fields[..., 0], fields[..., 1], log_depth)
-                    transformed = build_variant(loaded, log_depth, nx, "fourier_round")
-                    actual = jnp.fft.irfft(transformed(
-                        jnp.fft.rfft(fields[..., 0].astype(jnp.float64)),
-                        jnp.fft.rfft(fields[..., 1].astype(jnp.float64)),
-                    ), n=nx)
-                    relative = jnp.linalg.norm(actual - expected) / jnp.linalg.norm(expected)
-                    self.assertLess(float(relative), 5e-7)
-                    if (whiten or depth_gate) and not nested:
-                        for variant in ("cached", "surface", "front"):
-                            physical = build_variant(loaded, log_depth, nx, variant)(fields[..., 0], fields[..., 1])
-                            error = physical - expected
-                            # FP32 regrouping near output zeros is measured against the field scale.
-                            self.assertLess(float(jnp.linalg.norm(error) / jnp.linalg.norm(expected)), 5e-7)
-                            self.assertLess(float(jnp.max(jnp.abs(error)) / jnp.sqrt(jnp.mean(expected**2))), 1e-6)
 
     def test_nested_fused_fourier_path_preserves_signed_nested_contribution(self) -> None:
-        self._check_nested_fused_fourier_path(phase_wavenumber_hidden=0)
+        from contextlib import nullcontext
+        from scripts import benchmark_dno_fusion as fusion
 
-    def test_wavenumber_phase_fused_fourier_path_preserves_signed_correction(self) -> None:
-        self._check_nested_fused_fourier_path(phase_wavenumber_hidden=8)
+        nx = 1024
 
-    def test_pair_coupling_fused_fourier_path_preserves_native_and_nested_outputs(self) -> None:
-        self._check_nested_fused_fourier_path(phase_wavenumber_hidden=0, pair_coupling=True)
+        def fft_cpu(a: jax.Array, n: int, *, inverse: bool = False,
+                    b: jax.Array | None = None, outer: jax.Array | None = None,
+                    channels_last: bool = False, **_: Any) -> jax.Array:
+            if b is not None:
+                a = (jnp.moveaxis(a, -1, -2) if channels_last else a) * b
+            result = jnp.fft.irfft(a, n=n) if inverse else jnp.fft.rfft(a, n=n)
+            return result if outer is None else result * outer
+
+        def fields_cpu(inputs_hat: jax.Array, operators: jax.Array, filters: jax.Array,
+                       *, n: int, normalized_inputs: jax.Array, **_: Any) -> tuple[jax.Array, jax.Array]:
+            eta = normalized_inputs[:, 0]
+            features = jnp.concatenate((jnp.stack((eta, eta**2, eta**3), axis=1),
+                                        jnp.fft.irfft(operators * inputs_hat[:, :1], n=n)), axis=1)
+            return features, jnp.fft.irfft(filters * inputs_hat[:, 1:2], n=n)
+
+        def sandwich_cpu(eta: jax.Array, xi: jax.Array, symbols: jax.Array, **_: Any) -> jax.Array:
+            return symbols * jnp.fft.rfft(
+                eta[:, None, :] * jnp.fft.irfft(symbols * xi[:, None, :], n=nx), n=nx)
+
+        model = CraigSulemDNO(width=8, n_blocks=2, nested_blocks=1, latent=2, mult_hidden=4,
+                             eta_scale=0.3, xi_scale=0.7, target_scale=0.8, domain_length=3 * np.pi,
+                             surface_feature_scales=(0.2, 0.04, 0.008, 2., 8., 0.7, 0.3),
+                             surface_context_width=4)
+        params = cast(dict[str, Any], model.init(
+            jax.random.PRNGKey(83), jnp.zeros((1, nx, 2), jnp.float32),
+            jnp.zeros((1, 1), jnp.float32))["params"])
+        params["cs_block_0"]["phi_proj"]["kernel"] = jnp.full_like(
+            params["cs_block_0"]["phi_proj"]["kernel"], 0.1)
+        block = params["cs_block_1"]
+        block["gamma"] = jnp.asarray([0.13, -0.19], jnp.float32)
+        for name, bias in (("m_shared", [0.6, -0.45]), ("m_inner", [-0.4, 0.7])):
+            block[name]["out"]["kernel"] *= 0.03
+            block[name]["out"]["bias"] = jnp.asarray(bias, jnp.float32)
+        stats = {"feature_absmax": [0.3, 0.7], "target_absmax": 1.1}
+        name = "fourier_fused_features_product_overlap"
+        x = 2 * jnp.pi * jnp.arange(nx, dtype=jnp.float64) / nx
+        with patch.object(fusion, "fft", side_effect=fft_cpu), patch.object(
+            fusion, "field_irfft", side_effect=fields_cpu,
+        ), patch.object(fusion, "sandwich", side_effect=sandwich_cpu), patch.object(
+            fusion, "compute_on", return_value=nullcontext(),
+        ):
+            for batch in (1, 32):
+                with self.subTest(batch=batch):
+                    loaded = LoadedRun(model, params, {"model": "cs_dno"}, stats, "scale", 1)
+                    zero = loaded._replace(params={**params, "cs_block_1": {**block, "gamma": jnp.zeros_like(block["gamma"])}})
+                    phase = jnp.arange(batch, dtype=jnp.float64)[:, None] / 7
+                    eta = 0.015 + 0.04 * jnp.cos(2 * x + phase) + 0.01 * jnp.sin(5 * x - phase)
+                    xi = 0.2 * jnp.sin(x + phase) - 0.05 * jnp.cos(3 * x - phase) + 0.12 * jnp.sin(2 * x + phase)
+                    depth = jnp.log(jnp.linspace(0.08, 8., batch, dtype=jnp.float32))[:, None]
+                    paths = [fusion.build_variant(loaded, depth, nx, name + suffix)
+                             for suffix in ("", "_nestedfused", "_nestedfused_contextbatch")]
+                    without = [fusion.build_variant(zero, depth, nx, name + suffix)
+                               for suffix in ("", "_nestedfused", "_nestedfused_contextbatch")]
+                    eta_hat, xi_hat = jnp.fft.rfft(eta), jnp.fft.rfft(xi)
+                    expected = paths[0](eta_hat, xi_hat)
+                    native = build_predict_gxi_batched(loaded)(eta, xi, depth)
+                    self.assertLess(float(jnp.linalg.norm(jnp.fft.irfft(expected, n=nx) - native)
+                                          / jnp.linalg.norm(native)), 3e-6)
+                    multiplier = fusion.DepthAwareMultiplier(2, model.domain_length, model.h_clip_max, 4)
+                    outer, inner = (jnp.moveaxis(cast(jax.Array, multiplier.apply(
+                        {"params": block[key]}, depth, nx // 2 + 1)), -1, 1)
+                        for key in ("m_shared", "m_inner"))
+                    eta_norm = jax.jit(lambda value: jnp.fft.irfft(value, n=nx).astype(jnp.float32)
+                                       / np.float32(0.3))(eta_hat)
+                    surface = (eta_norm / np.float32(0.2))[:, None, :]
+                    potential = (jnp.fft.irfft(xi_hat, n=nx).astype(jnp.float32) / np.float32(0.7)) * model.xi_scale
+                    middle = jnp.fft.irfft(inner * jnp.fft.rfft(
+                        surface * jnp.fft.irfft(outer * jnp.fft.rfft(potential)[:, None], n=nx)), n=nx)
+                    nested = jnp.sum(outer * jnp.fft.rfft(block["gamma"][None, :, None] * surface * middle), axis=1)
+                    nested = (nested / 2).astype(jnp.complex128) * (1.1 / model.target_scale)
+                    nested = nested.at[:, 0].set(0).at[:, -1].set(nested[:, -1].real)
+                    self.assertGreater(float(jnp.linalg.norm(nested)), 1e-3)
+                    stages_eta = jnp.stack((eta_hat, eta_hat))
+                    stages_xi = jnp.stack((xi_hat, 1.3 * xi_hat))
+                    reference_stages = jax.jit(jax.vmap(paths[0]))(stages_eta, stages_xi)
+                    for forward, zero_forward in zip(paths, without, strict=True):
+                        actual = forward(eta_hat, xi_hat)
+                        np.testing.assert_allclose(actual, expected, rtol=3e-6, atol=2e-7)
+                        self.assertLess(float(jnp.linalg.norm(actual - zero_forward(eta_hat, xi_hat) - nested)
+                                              / jnp.linalg.norm(nested)), 3e-6)
+                        stages = jax.jit(jax.vmap(forward))(stages_eta, stages_xi)
+                        np.testing.assert_allclose(stages, reference_stages, rtol=3e-6, atol=2e-7)
+                        isolated = stages - jax.jit(jax.vmap(zero_forward))(stages_eta, stages_xi)
+                        reference_nested = jnp.stack((nested, 1.3 * nested))
+                        self.assertLess(float(jnp.linalg.norm(isolated - reference_nested)
+                                              / jnp.linalg.norm(reference_nested)), 3e-6)
+                    for unsupported in ("packed", "front"):
+                        with self.assertRaisesRegex(ValueError, "Nested inference supports"):
+                            fusion.build_variant(loaded, depth, nx, unsupported)
+                    original = fusion.build_variant(loaded, depth, nx, "original")
+                    self.assertLess(float(jnp.linalg.norm(original(eta, xi) - native) / jnp.linalg.norm(native)), 5e-7)
+
 
     def test_pair_coupling_branchmajor_layout_and_stage_batching(self) -> None:
         from scripts import benchmark_cufftdx as native
@@ -678,238 +340,6 @@ class ComputeMetricsTest(unittest.TestCase):
                         head, fields, symbols)
                     np.testing.assert_array_equal(paired, symbols * jnp.fft.rfft(weighted))
 
-    def _check_nested_fused_fourier_path(self, phase_wavenumber_hidden: int,
-                                       pair_coupling: bool = False) -> None:
-        from contextlib import nullcontext
-        from scripts import benchmark_dno_fusion as fusion
-
-        nx = 1024
-
-        def fft_cpu(a: jax.Array, n: int, *, inverse: bool = False,
-                    b: jax.Array | None = None, outer: jax.Array | None = None,
-                    channels_last: bool = False, pair_coupling: bool = False, **_: Any) -> jax.Array:
-            if b is not None:
-                a = jnp.moveaxis(a, -1, -2) if channels_last else a
-                if pair_coupling:
-                    branches = cast(jax.Array, outer).shape[-2]
-                    a = (a[..., :branches, :] * b[..., :branches, :]
-                         + jnp.repeat(a[..., branches:, :], 2, axis=-2)
-                         * b[..., jnp.arange(branches) ^ 1, :])
-                else:
-                    a = a * b
-            result = jnp.fft.irfft(a, n=n) if inverse else jnp.fft.rfft(a, n=n)
-            return result if outer is None else result * outer
-
-        def fields_cpu(inputs_hat: jax.Array, operators: jax.Array, filters: jax.Array,
-                       *, n: int, normalized_inputs: jax.Array, **_: Any) -> tuple[jax.Array, jax.Array]:
-            eta = normalized_inputs[:, 0]
-            features = jnp.concatenate((jnp.stack((eta, eta**2, eta**3), axis=1),
-                                        jnp.fft.irfft(operators * inputs_hat[:, :1], n=n)), axis=1)
-            return features, jnp.fft.irfft(filters * inputs_hat[:, 1:2], n=n)
-
-        def sandwich_cpu(eta: jax.Array, xi: jax.Array, symbols: jax.Array, **_: Any) -> jax.Array:
-            return symbols * jnp.fft.rfft(
-                eta[:, None, :] * jnp.fft.irfft(symbols * xi[:, None, :], n=nx), n=nx,
-            )
-
-        model = CraigSulemDNO(width=8, n_blocks=2, nested_blocks=1, latent=2, mult_hidden=4,
-                             eta_scale=0.3, xi_scale=0.7, target_scale=0.8,
-                             nested_surface_modulation=True, phase_rank_one=not phase_wavenumber_hidden,
-                             phase_wavenumber_hidden=phase_wavenumber_hidden, domain_length=3 * np.pi,
-                             surface_feature_scales=(0.2, 0.04, 0.008, 2., 8., 0.7, 0.3),
-                             surface_context_width=4, pair_coupling=pair_coupling)
-        params = cast(dict[str, Any], model.init(
-            jax.random.PRNGKey(83), jnp.zeros((1, nx, 2), jnp.float32),
-            jnp.zeros((1, 1), jnp.float32))["params"])
-        params["nested_surface_gain"] = jnp.asarray(0.6, jnp.float32)
-        if phase_wavenumber_hidden:
-            params["phase_wavenumber"]["out"]["kernel"] = jnp.linspace(-0.15, 0.2, 8, dtype=jnp.float32)[:, None]
-            params["phase_wavenumber"]["out"]["bias"] = jnp.asarray([0.03], dtype=jnp.float32)
-        else:
-            params["phase_rank_one_coefficients"] = jnp.asarray([0.3, -0.4], jnp.float32)
-        params["cs_block_0"]["phi_proj"]["kernel"] = jnp.full_like(
-            params["cs_block_0"]["phi_proj"]["kernel"], 0.1)
-        if pair_coupling:
-            params["cs_block_0"]["phi_cross"]["kernel"] = jnp.linspace(
-                -0.3, 0.2, params["cs_block_0"]["phi_cross"]["kernel"].size,
-                dtype=jnp.float32).reshape(params["cs_block_0"]["phi_cross"]["kernel"].shape)
-        block = params["cs_block_1"]
-        block["gamma"] = jnp.asarray([0.13, -0.19], jnp.float32)
-        for name, bias in (("m_shared", [0.6, -0.45]), ("m_inner", [-0.4, 0.7])):
-            block[name]["out"]["kernel"] *= 0.03
-            block[name]["out"]["bias"] = jnp.asarray(bias, jnp.float32)
-        stats = {"feature_absmax": [0.3, 0.7], "target_absmax": 1.1}
-        name = "fourier_fused_features_product_overlap"
-        x = 2 * jnp.pi * jnp.arange(nx, dtype=jnp.float64) / nx
-        with patch.object(fusion, "fft", side_effect=fft_cpu), patch.object(
-            fusion, "field_irfft", side_effect=fields_cpu,
-        ), patch.object(fusion, "sandwich", side_effect=sandwich_cpu), patch.object(
-            fusion, "compute_on", return_value=nullcontext(),
-        ):
-            cases = [(features, batch, 0.0) for features, batch in product((False, True), (1, 32))]
-            cases += [(False, batch, .07) for batch in (1, 32)]
-            if phase_wavenumber_hidden:
-                cases = [(False, batch, 0.0) for batch in (1, 32)]
-            if pair_coupling:
-                cases = [(False, batch, 0.0) for batch in (1, 2)]
-            for surface_features, batch, amplitude_reference in cases:
-                with self.subTest(surface_features=surface_features, batch=batch,
-                                  amplitude_reference=amplitude_reference):
-                    case_model = model.clone(nested_surface_features=surface_features,
-                                             nested_surface_modulation=not surface_features and not amplitude_reference
-                                             and not phase_wavenumber_hidden,
-                                             surface_amplitude_reference=amplitude_reference)
-                    case_block = {**block, "surface_mix": jnp.asarray([[0.17, -0.11], [-0.09, 0.23]], jnp.float32)} if surface_features else block
-                    case_params = {**params, "cs_block_1": case_block}
-                    if amplitude_reference:
-                        fresh_params = cast(dict[str, Any], case_model.init(
-                            jax.random.PRNGKey(83), jnp.zeros((1, nx, 2), jnp.float32),
-                            jnp.zeros((1, 1), jnp.float32))["params"])
-                        self.assertEqual(fresh_params["eta_amplitude_gain"].dtype, jnp.float32)
-                        case_params["eta_amplitude_gain"] = jnp.asarray([.2, -.3, .1, .4], jnp.float32)
-                    zero_params = {**case_params, "cs_block_1": {**case_block, "gamma": jnp.zeros_like(block["gamma"])}}
-                    loaded = LoadedRun(case_model, case_params, {"model": "cs_dno"}, stats, "scale", 1)
-                    zero = loaded._replace(params=zero_params)
-                    phase = jnp.arange(batch, dtype=jnp.float64)[:, None] / 7
-                    eta = 0.015 + 0.04 * jnp.cos(2 * x + phase) + 0.01 * jnp.sin(5 * x - phase)
-                    if amplitude_reference:
-                        eta = eta * jnp.linspace(0.7, 1.3, batch)[:, None]
-                    xi = 0.2 * jnp.sin(x + phase) - 0.05 * jnp.cos(3 * x - phase) + 0.12 * jnp.sin(2 * x + phase)
-                    depth = jnp.log(jnp.linspace(0.08, 8., batch, dtype=jnp.float32))[:, None]
-                    forward = fusion.build_variant(loaded, depth, nx, name)
-                    fused = fusion.build_variant(loaded, depth, nx, name + "_nestedfused")
-                    context_fused = fusion.build_variant(loaded, depth, nx, name + "_nestedfused_contextbatch")
-                    without = fusion.build_variant(zero, depth, nx, name)
-                    fused_without = fusion.build_variant(zero, depth, nx, name + "_nestedfused")
-                    context_without = fusion.build_variant(zero, depth, nx, name + "_nestedfused_contextbatch")
-                    eta_hat, xi_hat = jnp.fft.rfft(eta), jnp.fft.rfft(xi)
-                    expected, actual = forward(eta_hat, xi_hat), fused(eta_hat, xi_hat)
-                    np.testing.assert_allclose(actual, expected, rtol=3e-6, atol=2e-7)
-                    np.testing.assert_allclose(context_fused(eta_hat, xi_hat), expected, rtol=3e-6, atol=2e-7)
-                    if pair_coupling:
-                        advanced = fusion.build_variant(loaded, depth, nx, name
-                            + "_nestedfused_contextbatch_projectiontranspose_fieldstride_gelureuse_branchmajor")
-                        np.testing.assert_allclose(advanced(eta_hat, xi_hat), expected, rtol=3e-6, atol=2e-7)
-                        plain = fusion.build_variant(loaded, depth, nx, "fourier_round")
-                        np.testing.assert_allclose(plain(eta_hat, xi_hat), expected, rtol=3e-6, atol=2e-7)
-                    native = build_predict_gxi_batched(loaded)(eta, xi, depth)
-                    self.assertLess(float(jnp.linalg.norm(jnp.fft.irfft(expected, n=nx) - native)
-                                          / jnp.linalg.norm(native)), 3e-6)
-                    multiplier = fusion.DepthAwareMultiplier(2, model.domain_length, model.h_clip_max, 4)
-                    outer, inner = (jnp.moveaxis(cast(jax.Array, multiplier.apply(
-                        {"params": block[key]}, depth, nx // 2 + 1)), -1, 1)
-                        for key in ("m_shared", "m_inner"))
-                    eta_norm = jax.jit(lambda value: jnp.fft.irfft(value, n=nx).astype(jnp.float32)
-                                       / np.float32(0.3))(eta_hat)
-                    surface = (eta_norm / np.float32(amplitude_reference or 0.2))[:, None, :]
-                    k = (2 * np.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float32)
-                    if surface_features:
-                        raw_features = jnp.stack((
-                            jnp.fft.irfft(jnp.sqrt(k) * jnp.fft.rfft(eta_norm), n=nx) / np.float32(0.7),
-                            jnp.fft.irfft(-k**2 * jnp.fft.rfft(eta_norm), n=nx) / np.float32(8.),
-                        ), axis=-1)
-                        surface = surface + jnp.moveaxis(raw_features @ case_block["surface_mix"], -1, 1)
-                    elif case_model.nested_surface_modulation:
-                        surface = surface * (1 + jnp.tanh(params["nested_surface_gain"])
-                                             * jnp.tanh(eta_norm * model.eta_scale / jnp.exp(depth)))[:, None, :]
-                    potential = (jnp.fft.irfft(xi_hat, n=nx).astype(jnp.float32)
-                                 / np.float32(0.7)) * model.xi_scale
-                    u_hat = (1j * k * jnp.sqrt(k) * jnp.fft.rfft(eta_norm) * model.eta_scale).at[:, -1].set(0)
-                    u = jnp.fft.irfft(u_hat, n=nx)
-                    beta = 0.3 - 0.4 * (depth + jnp.log(2 * jnp.pi / model.domain_length))
-                    rank_one = beta * u * jnp.mean(u * potential, axis=-1, keepdims=True)
-                    phase_multiplier = beta
-                    if phase_wavenumber_hidden:
-                        phase_multiplier = cast(jax.Array, PhaseWavenumberMultiplier(8, model.domain_length).apply(
-                            {"params": params["phase_wavenumber"]}, depth, nx // 2 + 1,
-                        ))
-                        v = jnp.fft.irfft(phase_multiplier * u_hat, n=nx)
-                        rank_one = 0.5 * (u * jnp.mean(v * potential, axis=-1, keepdims=True)
-                                          + v * jnp.mean(u * potential, axis=-1, keepdims=True))
-                    rank_one *= 1.1 / model.target_scale
-                    # Isolate the head: subtracting full FP32 corrections loses its small signal.
-                    isolated_params = {
-                        **case_params,
-                        "cs_block_0": {**case_params["cs_block_0"], "phi_proj": {
-                            "kernel": jnp.zeros_like(case_params["cs_block_0"]["phi_proj"]["kernel"]),
-                        }},
-                        "cs_block_1": {**case_block, "gamma": jnp.zeros_like(block["gamma"])},
-                    }
-                    if pair_coupling:
-                        isolated_params["cs_block_0"]["phi_cross"] = jax.tree.map(
-                            jnp.zeros_like, case_params["cs_block_0"]["phi_cross"])
-                    phase_only = loaded._replace(params=isolated_params)
-                    zero_phase = ({"phase_wavenumber": params["phase_wavenumber"] | {
-                        "out": jax.tree.map(jnp.zeros_like, params["phase_wavenumber"]["out"]),
-                    }} if phase_wavenumber_hidden else {"phase_rank_one_coefficients": jnp.zeros((2,), jnp.float32)})
-                    no_phase = loaded._replace(params=isolated_params | zero_phase)
-                    phase_forward = fusion.build_variant(phase_only, depth, nx, name + "_nestedfused_contextbatch")
-                    phase_free = fusion.build_variant(no_phase, depth, nx, name + "_nestedfused_contextbatch")
-                    phase_increment = jnp.fft.irfft(phase_forward(eta_hat, xi_hat) - phase_free(eta_hat, xi_hat), n=nx)
-                    normalized = jax.jit(lambda e, q: jnp.stack(
-                        (e.astype(jnp.float32), q.astype(jnp.float32)), axis=-1,
-                    ) / jnp.asarray([0.3, 0.7], jnp.float32))(eta, xi)
-                    native_increment = jax.jit(lambda values: cast(tuple[jax.Array, ...], case_model.apply(
-                        {"params": isolated_params}, values, depth, return_baseline=True,
-                    ))[3][..., 0] * 1.1)(normalized)
-                    self.assertEqual(native_increment.dtype, jnp.float32)
-                    native_u_hat = (1j * k * jnp.sqrt(k) * jnp.fft.rfft(normalized[..., 0])
-                                    * model.eta_scale).at[:, -1].set(0)
-                    native_u = jnp.fft.irfft(native_u_hat, n=nx)
-                    native_rank_one = beta * native_u * jnp.mean(
-                        native_u * normalized[..., 1] * model.xi_scale, axis=-1, keepdims=True,
-                    ) * (1.1 / model.target_scale)
-                    if phase_wavenumber_hidden:
-                        native_v = jnp.fft.irfft(phase_multiplier * native_u_hat, n=nx)
-                        native_potential = normalized[..., 1] * model.xi_scale
-                        native_rank_one = 0.5 * (
-                            native_u * jnp.mean(native_v * native_potential, axis=-1, keepdims=True)
-                            + native_v * jnp.mean(native_u * native_potential, axis=-1, keepdims=True)
-                        ) * (1.1 / model.target_scale)
-                    self.assertGreater(float(jnp.linalg.norm(rank_one)), 1e-5)
-                    for increment, reference_phase in ((phase_increment, rank_one), (native_increment, native_rank_one)):
-                        self.assertLess(float(jnp.linalg.norm(increment - reference_phase)
-                                              / jnp.linalg.norm(reference_phase)), 1e-6)
-                    if batch == 1 and not surface_features and not pair_coupling:
-                        for unsupported in ("fourier", "packed", "front"):
-                            with self.assertRaisesRegex(ValueError, "physically rounded Fourier"):
-                                fusion.build_variant(loaded, depth, nx, unsupported)
-                        original = fusion.build_variant(loaded, depth, nx, "original")
-                        self.assertLess(float(jnp.linalg.norm(original(eta, xi) - native) / jnp.linalg.norm(native)), 5e-7)
-                        coarse = fusion.build_variant(phase_only, depth, nx, name + "_grid512")
-                        coarse_without = fusion.build_variant(no_phase, depth, nx, name + "_grid512")
-                        coarse_increment = jnp.fft.irfft(coarse(eta_hat, xi_hat) - coarse_without(eta_hat, xi_hat), n=nx)
-                        self.assertLess(float(jnp.linalg.norm(coarse_increment - rank_one) / jnp.linalg.norm(rank_one)), 1e-6)
-                    middle = jnp.fft.irfft(inner * jnp.fft.rfft(
-                        surface * jnp.fft.irfft(outer * jnp.fft.rfft(potential)[:, None], n=nx)), n=nx)
-                    nested = jnp.sum(outer * jnp.fft.rfft(block["gamma"][None, :, None] * surface * middle), axis=1)
-                    nested = (nested / 2).astype(jnp.complex128) * (1.1 / model.target_scale)
-                    nested = nested.at[:, 0].set(0).at[:, -1].set(nested[:, -1].real)
-                    self.assertGreater(float(jnp.linalg.norm(nested)), 1e-3)
-                    for result in (expected - without(eta_hat, xi_hat), actual - fused_without(eta_hat, xi_hat),
-                                   context_fused(eta_hat, xi_hat) - context_without(eta_hat, xi_hat)):
-                        self.assertLess(float(jnp.linalg.norm(result - nested) / jnp.linalg.norm(nested)), 3e-6)
-                    stages_eta = jnp.stack((eta_hat, eta_hat))
-                    stages_xi = jnp.stack((xi_hat, 1.3 * xi_hat))
-                    stages = jax.jit(jax.vmap(fused))(stages_eta, stages_xi)
-                    np.testing.assert_allclose(stages, jax.jit(jax.vmap(forward))(stages_eta, stages_xi),
-                                               rtol=3e-6, atol=2e-7)
-                    np.testing.assert_allclose(stages, jax.jit(jax.vmap(context_fused))(stages_eta, stages_xi),
-                                               rtol=3e-6, atol=2e-7)
-                    isolated = stages - jax.jit(jax.vmap(fused_without))(stages_eta, stages_xi)
-                    reference = jnp.stack((nested, 1.3 * nested))
-                    self.assertLess(float(jnp.linalg.norm(isolated - reference) / jnp.linalg.norm(reference)), 3e-6)
-                    if surface_features:
-                        np.testing.assert_array_equal(
-                            context_fused(jnp.zeros_like(eta_hat), xi_hat),
-                            context_without(jnp.zeros_like(eta_hat), xi_hat),
-                        )
-                        other_xi = 0.7 * xi + 0.1 * jnp.cos(4 * x - phase)
-                        other_hat = jnp.fft.rfft(other_xi)
-                        other_nested = context_fused(eta_hat, other_hat) - context_without(eta_hat, other_hat)
-                        left = jnp.sum(other_xi * jnp.fft.irfft(nested, n=nx))
-                        right = jnp.sum(xi * jnp.fft.irfft(other_nested, n=nx))
-                        np.testing.assert_allclose(left, right, rtol=3e-6, atol=2e-7)
 
     def test_exact_solver_g0_uses_original_spectrum_without_rescaling_other_terms(self) -> None:
         from scripts.benchmark_dno_fusion import build_variant
@@ -924,9 +354,9 @@ class ComputeMetricsTest(unittest.TestCase):
         depths = jnp.asarray([0.137123456789, 7.0000031415926], dtype=jnp.float64)
         model = CraigSulemDNO(width=8, n_blocks=1, latent=2, mult_hidden=4,
                              eta_scale=0.3, xi_scale=0.7, target_scale=0.8,
-                             baseline_true_depth=True)
-        params = model.init(jax.random.PRNGKey(7), jnp.zeros((1, nx, 2), jnp.float32),
-                            jnp.zeros((1, 1), jnp.float32))["params"]
+                             surface_feature_scales=(1.0,) * 7)
+        params = cast(dict[str, Any], model.init(jax.random.PRNGKey(7), jnp.zeros((1, nx, 2), jnp.float32),
+                                                jnp.zeros((1, 1), jnp.float32))["params"])
         params["cs_block_0"]["phi_proj"]["kernel"] = jnp.full_like(
             params["cs_block_0"]["phi_proj"]["kernel"], 0.2)
         stats = {"feature_absmax": [0.3, 0.7], "target_absmax": 2.5}
@@ -957,10 +387,9 @@ class ComputeMetricsTest(unittest.TestCase):
                 (loaded, variant, {}),
                 (loaded, "original_exactg0", {"solver_g0": symbol}),
                 (loaded, variant, {"solver_g0": symbol, "include_baselines": False}),
-                (loaded._replace(model=model.clone(baseline_order=2)), variant, {"solver_g0": symbol}),
             ):
                 with self.subTest(invalid=name, kwargs=kwargs), self.assertRaises(ValueError):
-                    build_variant(candidate, log_depth, nx, name, **kwargs)
+                    build_variant(candidate, log_depth, nx, name, **cast(dict[str, Any], kwargs))
 
     def test_spectral_rollout_projects_batched_momentum_after_each_substep(self) -> None:
         from scripts.benchmark_surrogate_rhs import rollout_if_trial
@@ -1016,74 +445,6 @@ class ComputeMetricsTest(unittest.TestCase):
                             run(times, substeps=1, project_momentum=True,
                                 carry_spectral=carry_spectral, half_spectrum=half_spectrum)
 
-    def test_fast_evaluator_selects_native_or_interleaved_cs_terms(self) -> None:
-        from scripts import eval_fast_rollouts as fast
-
-        directory = Path("/tmp/dno-cs-evaluator-test")
-        reference = directory / "reference"
-        fields = np.zeros((2, 32, 8), dtype=np.float64)
-        ics = [IC(fields[0, i], fields[0, i], 0.1 + i / 32, i) for i in range(32)]
-        loaded = LoadedRun(None, {}, {"dataset": "arrays", "cs_terms_residual": True,
-                                     "cs_baseline_order": 3}, {}, "scale", 1)
-        compiled = Mock()
-        compiled.lower.return_value.compile.return_value.return_value = {
-            name: fields for name in ("eta", "xi", "gxi")
-        }
-        with patch.object(fast, "load_run", return_value=loaded) as load, patch.object(
-            fast, "_load_paper_dataset_ics", return_value=(ics, {}, 8, 2 * np.pi),
-        ) as load_ics, patch.object(fast, "build_variant") as build, patch.object(
-            fast, "build_predict_gxi_batched",
-        ) as native, patch.object(fast.jax, "jit", return_value=compiled) as jit, patch.object(
-            fast.jax, "block_until_ready",
-        ), patch.object(fast.jax, "clear_caches"), patch.object(
-            fast.ti, "make_solver_params", return_value=SimpleNamespace(nx=8),
-        ), patch.object(fast, "run_family", return_value={}) as evaluate, patch.object(
-            fast, "compute_macro_summary", return_value={},
-        ), patch.object(fast, "_write_json"), patch.object(Path, "mkdir") as mkdir, patch("builtins.print"):
-            for decoder, variant in ((True, None), (True, "terms_interleaved"),
-                                     (True, "terms_interleaved_features"), (True, "terms_interleaved_features_cufftdx"),
-                                     (True, "terms_interleaved_features_cufftdx_spectral"),
-                                     (False, "terms_interleaved"), (False, "terms_interleaved_features"),
-                                     (False, "terms_interleaved_features_cufftdx"),
-                                     (False, "terms_interleaved_features_cufftdx_spectral")):
-                with self.subTest(decoder=decoder, variant=variant), patch("sys.argv", [
-                    "eval_fast_rollouts", "--run-dir", str(directory), "--reference-dir", str(reference),
-                    *(["--cs-terms-variant", variant] if variant else []),
-                ]):
-                    for mocked in (load_ics, build, native, jit, evaluate, mkdir):
-                        mocked.reset_mock()
-                    load.return_value = loaded._replace(config={**loaded.config, "cs_terms_residual": decoder})
-                    if not decoder:
-                        with patch("sys.stderr"), self.assertRaises(SystemExit) as error:
-                            fast.main()
-                        self.assertEqual(error.exception.code, 2)
-                        mkdir.assert_not_called()
-                        load_ics.assert_not_called()
-                        continue
-                    fast.main()
-                    self.assertEqual(load_ics.call_count, 4)
-                    self.assertEqual(build.call_count, 4 if variant else 0)
-                    self.assertEqual(native.call_count, 0 if variant else 4)
-                    spectral = bool(variant and variant.endswith("_spectral"))
-                    for call in build.call_args_list:
-                        self.assertEqual(call.args[2:], (8, variant))
-                        self.assertEqual(call.kwargs, {"fft_ept": 8, **({"solver_g0": None} if spectral else {})})
-                    rollouts = [call.args[0] for call in jit.call_args_list
-                                if getattr(call.args[0], "func", None) is fast.rollout_if_trial]
-                    self.assertEqual(len(rollouts), 4)
-                    for function in rollouts:
-                        self.assertIs(function.keywords["predict_hat"], build.return_value if spectral else None)
-                        self.assertTrue(function.keywords["carry_spectral"])
-                        self.assertTrue(function.keywords["local_if"])
-                        if variant:
-                            self.assertIs(function.keywords["predict_gxi"], compiled if spectral else build.return_value)
-                    for call in evaluate.call_args_list:
-                        self.assertEqual(call.args[4], directory / (
-                            "eval_fast_weight_ema" + (f"_{variant}" if variant else "")))
-                        self.assertEqual(call.args[6:8], (32, reference))
-                        self.assertEqual(call.args[9], 32)
-                        self.assertIn(f"{variant}; cuFFTDx FP64 CS fields, M3, pad2, ept8" if variant
-                                      else "terms_m3_jax; native CS fields", call.args[8]["implementation"])
 
     def test_fast_evaluator_uses_candidate_ics_reference_truth_and_exact_spectral_execution(self) -> None:
         from scripts import eval_fast_rollouts as fast
@@ -1163,10 +524,11 @@ class ComputeMetricsTest(unittest.TestCase):
                                              + ("_nestedfused" if fuse_nested else "")
                                              + ("_contextbatch" if checkpoint_dir else ""))
                             if exact_g0:
-                                self.assertEqual(set(call.kwargs), {"fft_ept", "solver_g0"})
+                                self.assertEqual(set(call.kwargs), {"fft_ept", "solver_g0", "reflection_encoder"})
+                                self.assertFalse(call.kwargs["reflection_encoder"])
                                 np.testing.assert_array_equal(call.kwargs["solver_g0"], solver_g0[..., :5])
                             else:
-                                self.assertEqual(call.kwargs, {"fft_ept": 8, "solver_g0": None})
+                                self.assertEqual(call.kwargs, {"fft_ept": 8, "solver_g0": None, "reflection_encoder": False})
             load.assert_called_once_with(directory, checkpoint="weight_ema_secondary", checkpoint_dir=None)
             self.assertFalse(any(directory.glob("eval_epoch*_test_*")))
             self.assertIs(fast.ti._state_to_hat, original_boundary)
@@ -1185,7 +547,7 @@ class ComputeMetricsTest(unittest.TestCase):
                 self.assertIs(call.args[0], loaded)
                 np.testing.assert_allclose(call.args[1], np.log([ic.depth for ic in ics]), rtol=1e-15)
                 self.assertEqual(call.args[2:], (8, "fourier_fused_features_product_overlap"))
-                self.assertEqual(call.kwargs, {"fft_ept": 8, "solver_g0": None})
+                self.assertEqual(call.kwargs, {"fft_ept": 8, "solver_g0": None, "reflection_encoder": False})
             rollouts = [call.args[0] for call in jit.call_args_list
                         if getattr(call.args[0], "func", None) is fast.rollout_if_trial]
             self.assertEqual(len(rollouts), 4)
@@ -1273,7 +635,7 @@ class ComputeMetricsTest(unittest.TestCase):
                 self.assertEqual(write_json.call_args_list[0].args[1], {"tanaka": {"center_xi": enabled}})
 
     def test_evaluation_uses_float32_network_and_float64_output(self) -> None:
-        model = CraigSulemDNO(width=8, n_blocks=1, latent=2, mult_hidden=4)
+        model = CraigSulemDNO(width=8, surface_feature_scales=(1.0,) * 7, n_blocks=1, latent=2, mult_hidden=4)
         inputs = 0.01 * jax.random.normal(jax.random.PRNGKey(3), (1, 16, 2), dtype=jnp.float32)
         depth = jnp.zeros((1, 1), dtype=jnp.float32)
         params = dict(model.init(jax.random.PRNGKey(0), inputs, depth)["params"])
@@ -1294,7 +656,7 @@ class ComputeMetricsTest(unittest.TestCase):
         np.testing.assert_allclose(output, expected - expected.mean(axis=-1, keepdims=True), rtol=1e-12, atol=1e-14)
 
     def test_center_xi_removes_offsets_before_float32_rounding(self) -> None:
-        model = CraigSulemDNO(width=8, n_blocks=1, latent=2, mult_hidden=4)
+        model = CraigSulemDNO(width=8, surface_feature_scales=(1.0,) * 7, n_blocks=1, latent=2, mult_hidden=4)
         nx = 32
         x = jnp.arange(nx, dtype=jnp.float64) * (2.0 * jnp.pi / nx)
         eta = jnp.stack((0.03 * jnp.cos(x), 0.02 * jnp.sin(2.0 * x)))
