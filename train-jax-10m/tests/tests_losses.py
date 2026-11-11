@@ -2,16 +2,14 @@
 
 import argparse
 import ast
-import json
 from collections.abc import Callable
 from importlib import import_module
 from itertools import product
 from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import jax
 import jax.numpy as jnp
@@ -684,123 +682,6 @@ def test_rollout_teacher_schedule_detachment_projection_and_rejection() -> None:
             np.testing.assert_array_equal(actual[:1], clean[:1])
     assert "rollout" not in ast.unparse(trainer_function("eval_step"))
     assert "compute_dno_target" not in ast.unparse(trainer_function("eval_step"))
-
-
-def test_lbfgs_rejected_trials_cannot_update_parameters_or_weight_ema() -> None:
-    refinement = import_module("finetune_lbfgs")
-    for mode, maxls in (("value", 8), ("gradient", 8), ("raise", 8), ("all", 8), ("value", 1)):
-        initial = np.array([0.0])
-        accepted, shadow = initial.copy(), initial.copy()
-        values: list[float] = []
-        counts: list[int] = []
-
-        def objective(vector: np.ndarray) -> tuple[float, np.ndarray]:
-            value, gradient = float((vector[0] - 0.1)**2), 2 * (vector - 0.1)
-            invalid = vector[0] != 0 if mode == "all" else abs(vector[0]) >= 0.25
-            if invalid:
-                if mode == "raise":
-                    raise FloatingPointError("Non-finite L-BFGS objective/gradient")
-                if mode == "gradient":
-                    gradient[:] = np.nan
-                else:
-                    value = np.nan
-            return value, gradient
-
-        def accept(vector: np.ndarray, value: float, evaluations: int) -> None:
-            nonlocal accepted, shadow
-            accepted = vector.copy()
-            shadow = 0.995 * shadow + 0.005 * vector
-            values.append(value)
-            counts.append(evaluations)
-
-        result = refinement.run_lbfgs(
-            objective, initial, 0.01, accept, maxiter=20, maxls=maxls, seconds=5,
-        )
-        assert result["invalid_trials"] > 0
-        assert result["evaluations"] <= 1 + 40 * maxls
-        np.testing.assert_array_equal(initial, [0.0])
-        assert np.all(np.diff([0.01, *values]) < 0)
-        assert np.all(np.diff([0, *counts]) > 0)
-        if mode == "all" or maxls == 1:
-            assert not values and result["termination"].startswith("ABNORMAL")
-            np.testing.assert_array_equal(accepted, initial)
-            np.testing.assert_array_equal(shadow, initial)
-        else:
-            assert values[-1] < 1e-12
-            np.testing.assert_allclose(accepted, [0.1], atol=1e-8)
-            assert shadow[0] > 0
-
-    # Native maxls exhaustion need not call NEW_X. Force that route explicitly,
-    # including a stale genuine evaluation and a mismatched callback value.
-    for failure in ("invalid", "mismatch", "nondecreasing", "wrong_value"):
-        accepted, shadow = np.zeros(1), np.zeros(1)
-        values, counts = [], []
-        mode = "raise"
-
-        def warn_minimize(
-            evaluate: Callable[[np.ndarray], tuple[float, np.ndarray]], initial: np.ndarray,
-            *, callback: Callable[[Any], None], **kwargs: Any,
-        ) -> Any:
-            vector = np.array([0.05])
-            value, _ = evaluate(vector)
-            callback(SimpleNamespace(x=vector, fun=value))
-            vector = np.array([1.0 if failure == "invalid" else 0.0 if failure == "nondecreasing" else 0.075])
-            value, _ = evaluate(vector)
-            if failure == "mismatch":
-                vector = np.array([0.1])
-            if failure == "wrong_value":
-                value *= 0.5
-            callback(SimpleNamespace(x=vector, fun=value))
-            raise AssertionError("The invalid NEW_X callback was accepted")
-
-        with patch.object(refinement, "minimize", warn_minimize):
-            result = refinement.run_lbfgs(
-                objective, np.zeros(1), 0.01, accept, maxiter=20, maxls=8, seconds=5,
-            )
-        assert "Rejected invalid or nondecreasing" in result["termination"]
-        assert len(values) == 1 and counts == [1]
-        assert result["evaluations"] == 2
-        np.testing.assert_array_equal(accepted, [0.05])
-        np.testing.assert_array_equal(shadow, [0.005 * 0.05])
-
-
-def test_lbfgs_exports_keep_training_epoch_and_distinct_weight_kinds() -> None:
-    from finetune_lbfgs import save_iterate
-    from solver.evals.model_rollout import LoadedRun, load_run
-
-    options = import_module("1d_dno_fno_jax_ema_grad").build_parser().parse_args(["--dataset", "unused"])
-    config = vars(options) | {
-        "model": "cs_dno", "norm": "scale", "width": 8, "n_blocks": 1, "latent": 1,
-        "cs_n_polys": 1, "cs_mult_hidden": 4, "domain_length": float(2 * np.pi),
-        "cs_surface_feature_scales": [1.0] * 5,
-        "eta_scale": 0.1, "xi_scale": 0.2, "target_scale": 0.3,
-    }
-    model = CraigSulemDNO(width=8, surface_feature_scales=(1.0,) * 5, n_blocks=1, latent=1, n_polys=1, mult_hidden=4,
-                          eta_scale=0.1, xi_scale=0.2, target_scale=0.3)
-    x = jnp.arange(32, dtype=jnp.float32) * jnp.float32(2 * np.pi / 32)
-    inputs = jnp.stack((0.1 * jnp.cos(x), 0.2 * jnp.sin(2 * x)), axis=-1)[None]
-    depth = jnp.zeros((1, 1), dtype=jnp.float32)
-    params = dict(model.init(jax.random.PRNGKey(0), inputs, depth)["params"])
-    stats = {"feature_absmax": [0.1, 0.2], "target_absmax": 0.3, "surface_feature_rms": [1.0] * 5}
-    source = LoadedRun(model, params, config, stats, "scale", 37)
-    with TemporaryDirectory(prefix="dno-lbfgs-checkpoint-") as directory:
-        run_dir = Path(directory)
-        (run_dir / "config.json").write_text(json.dumps(config))
-        for kind, selection, increment in (("raw", "latest", 0.01), ("weight_ema", "weight_ema", 0.02)):
-            candidate = jax.tree.map(lambda value: value + jnp.float32(increment), params)
-            save_iterate(run_dir, candidate, 3, source, cast(Any, kind))
-            restored = load_run(run_dir, checkpoint=cast(Any, selection))
-            assert restored.epoch == 37
-            assert restored.stats == stats
-            metadata = json.loads((run_dir / f"{selection}_ckpt" / "metadata.json").read_text())
-            assert metadata["fine_tune_iteration"] == 3
-            assert metadata["params_kind"] == kind
-            for actual, expected in zip(jax.tree.leaves(restored.params), jax.tree.leaves(candidate)):
-                np.testing.assert_array_equal(actual, expected)
-            np.testing.assert_array_equal(
-                restored.model.apply({"params": restored.params}, inputs, depth),
-                model.apply({"params": candidate}, inputs, depth),
-            )
 
 
 if __name__ == "__main__":

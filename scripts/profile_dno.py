@@ -89,7 +89,7 @@ def summarize_jax_trace(path: Path, names: set[str]) -> dict[str, Any]:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, default=ROOT / "outputs/c27_w320_b4_h80_tanaka_hard128_20260924")
-    parser.add_argument("--checkpoint", choices=("weight_ema", "weight_ema_secondary"), default="weight_ema")
+    parser.add_argument("--checkpoint", choices=("weight_ema",), default="weight_ema")
     parser.add_argument("--output", type=Path, default=ROOT / "outputs/dno_profile_20260924")
     parser.add_argument("--depth-mode", choices=("fixed", "dynamic"), default="fixed")
     parser.add_argument("--variant", choices=("original", "cufftdx", "fourier_round",

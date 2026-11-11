@@ -49,7 +49,7 @@ def load_run(
     run_dir: str | Path,
     *,
     checkpoint: Literal[
-        "best", "best_weight_ema", "latest", "final", "weight_ema", "weight_ema_secondary"
+        "best", "best_weight_ema", "latest", "final", "weight_ema"
     ] = "best",
     checkpoint_dir: str | Path | None = None,
     domain_length_override: float | None = None,
@@ -67,7 +67,6 @@ def load_run(
             "latest": "latest_ckpt",
             "final": "final_ckpt",
             "weight_ema": "weight_ema_ckpt",
-            "weight_ema_secondary": "weight_ema_secondary_ckpt",
         }[checkpoint]
     )
     metadata = json.loads(

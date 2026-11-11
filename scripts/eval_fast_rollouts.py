@@ -44,7 +44,7 @@ def main() -> None:
     parser.add_argument("--matmul-precision", choices=("default", "highest"), default="default",
                         help="Precision for both cached multipliers and runtime matrix products.")
     parser.add_argument("--run-dir", type=Path, required=True)
-    parser.add_argument("--checkpoint", choices=("weight_ema", "weight_ema_secondary", "best_weight_ema", "latest"), default="weight_ema")
+    parser.add_argument("--checkpoint", choices=("weight_ema", "best_weight_ema", "latest"), default="weight_ema")
     parser.add_argument("--checkpoint-dir", type=Path, help="Directory containing metadata.json and ckpt_<epoch>; use --checkpoint best_weight_ema for EMA from a full state.")
     reference = parser.add_mutually_exclusive_group()
     reference.add_argument("--reference-run", type=Path, help="Run with saved epoch-one M6 reference trajectories")

@@ -112,10 +112,6 @@ FUSION_VARIANTS.update({f"{variant}_spectral_all": variant for variant in (
 )})
 FUSION_VARIANTS["baseline-only"] = "cufftdx"
 FUSION_VARIANTS["shared_m1_spectral_all"] = "front"
-FUSION_VARIANTS["terms_interleaved"] = "terms_interleaved"
-FUSION_VARIANTS["terms_interleaved_features"] = "terms_interleaved_features"
-FUSION_VARIANTS["terms_interleaved_features_cufftdx"] = "terms_interleaved_features_cufftdx"
-FUSION_VARIANTS["terms_interleaved_features_cufftdx_spectral"] = "terms_interleaved_features_cufftdx_spectral"
 METHODS = ("M1", "M2", "M3", "M4", "M5", "M6", "small", "full", "compact", *FUSION_VARIANTS)
 
 
@@ -176,12 +172,12 @@ if __name__ == "__main__":
     parser.add_argument("--hero-nnet", type=int, default=0,
                         help="Run the epoch-37 hero variant in the optimized kernel with this many network CTAs.")
     parser.add_argument("--candidate-run", type=Path, help="Include another checkpoint as the compact model.")
-    parser.add_argument("--checkpoint", choices=("best", "best_weight_ema", "latest", "final", "weight_ema", "weight_ema_secondary"), default="best")
+    parser.add_argument("--checkpoint", choices=("best", "best_weight_ema", "latest", "final", "weight_ema"), default="best")
     parser.add_argument("--checkpoint-dir", type=Path, help="Preserved candidate checkpoint directory; best_weight_ema reads its primary EMA.")
     parser.add_argument("--methods", nargs="+", choices=tuple(
         f"{method}{boundary}{stages}" for method in METHODS
         for boundary in ("", "_boundaries") for stages in ("", "_stages")) + tuple(
-        f"{method}_boundaries_stages{trial}" for method in METHODS if method.startswith(("M", "fourier_", "terms_")) or method == "compact"
+        f"{method}_boundaries_stages{trial}" for method in METHODS if method.startswith(("M", "fourier_")) or method == "compact"
         for trial in ("_carry", "_local", "_carry_local", "_carry_local_half", "_carry_momentum", "_carry_local_momentum")))
     parser.add_argument("--reference", default="M6", help="Method in --methods, or cached_M6 to use the saved reference trajectory.")
     parser.add_argument("--reference-once", action="store_true", help="Run the numerical reference once while repeating the timing candidates.")
@@ -335,7 +331,7 @@ if __name__ == "__main__":
                             jnp.fft.rfft(xi).at[..., p.nx // 2].set(0), p, r,
                         ), n=p.nx), p=params, r=correction,
                     )
-                if method.startswith("fourier_") or method == "terms_interleaved_features_cufftdx_spectral":
+                if method.startswith("fourier_"):
                     spectral_predict = predict
                     predict = (partial(physical_from_spectral, predict_hat=spectral_predict)
                                if args.pack_saved_inputs and ("carry" in options or "local" in options)
@@ -354,7 +350,8 @@ if __name__ == "__main__":
                                 rollout_surrogate, params=params, substeps=cfg.substeps, predict_gxi=predict))
                 if args.hero_nnet and FUSION_VARIANTS.get(method) == HERO:
                     function = partial(optimized_rollout, params=params, substeps=cfg.substeps,
-                                       predict_hat=spectral_predict, nnet=args.hero_nnet,
+                                       predict_hat=cast(Callable[[jax.Array, jax.Array], jax.Array], spectral_predict),
+                                       nnet=args.hero_nnet,
                                        network=hero_network(loaded["compact"], jnp.log(depth)))
             runner = jax.jit(function)
             jax.block_until_ready((initial, times, params))

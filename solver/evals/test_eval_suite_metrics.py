@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
-from typing import Any, Literal, cast
+from typing import Any, cast
 import unittest
 from unittest.mock import Mock, patch
 
@@ -128,17 +128,15 @@ class ComputeMetricsTest(unittest.TestCase):
                 self.assertEqual((loaded.model.width, loaded.model.n_blocks, loaded.model.latent), (8, 1, 2))
                 self.assertEqual((loaded.model.n_polys, loaded.model.mult_hidden), (3, 4))
 
-        selections: tuple[Literal["weight_ema", "weight_ema_secondary"], ...] = ("weight_ema", "weight_ema_secondary")
-        for selection, value in zip(selections, (2.0, 3.0), strict=True):
-            with patch("solver.evals.model_rollout.Path.read_text", side_effect=[
-                json.dumps(config), json.dumps({"epoch": 1, "stats": {}}),
-            ]), patch("solver.evals.model_rollout.checkpoints.restore_checkpoint", return_value={
-                "params": {"value": np.array([value], dtype=np.float32)},
-            }) as restore, patch("solver.evals.model_rollout.ocp.PyTreeCheckpointer"):
-                loaded = load_run("/tmp/dno-architecture-loader-test", checkpoint=selection)
-                self.assertEqual(restore.call_args.kwargs["ckpt_dir"].name, f"{selection}_ckpt")
-            np.testing.assert_array_equal(loaded.params["value"], [value])
-            self.assertEqual(loaded.epoch, 1)
+        with patch("solver.evals.model_rollout.Path.read_text", side_effect=[
+            json.dumps(config), json.dumps({"epoch": 1, "stats": {}}),
+        ]), patch("solver.evals.model_rollout.checkpoints.restore_checkpoint", return_value={
+            "params": {"value": np.array([2.0], dtype=np.float32)},
+        }) as restore, patch("solver.evals.model_rollout.ocp.PyTreeCheckpointer"):
+            loaded = load_run("/tmp/dno-architecture-loader-test", checkpoint="weight_ema")
+            self.assertEqual(restore.call_args.kwargs["ckpt_dir"].name, "weight_ema_ckpt")
+        np.testing.assert_array_equal(loaded.params["value"], [2.0])
+        self.assertEqual(loaded.epoch, 1)
 
         for checkpoint_dir in (None, Path("/tmp/dno-preserved-epoch37")):
             with self.subTest(checkpoint_dir=checkpoint_dir), patch(
@@ -490,7 +488,6 @@ class ComputeMetricsTest(unittest.TestCase):
                     (["--reference-run", str(reference)], 0.5, "", True, False, "weight_ema", None),
                     (["--reference-run", str(reference)], 0.5, "", False, False, "weight_ema", None),
                     (["--reference-dir", str(source), "--ic-quantile-offset", "0.25"], 0.25, "_q0.25", False, False, "weight_ema", None),
-                    (["--reference-dir", str(source), "--ic-quantile-offset", "0.25"], 0.25, "_q0.25", False, False, "weight_ema_secondary", None),
                 ):
                     with self.subTest(offset=offset, selection=selection), patch("sys.argv", [
                         "eval_fast_rollouts", "--run-dir", str(directory), "--project-momentum", *reference_args,
@@ -529,7 +526,7 @@ class ComputeMetricsTest(unittest.TestCase):
                                 np.testing.assert_array_equal(call.kwargs["solver_g0"], solver_g0[..., :5])
                             else:
                                 self.assertEqual(call.kwargs, {"fft_ept": 8, "solver_g0": None, "reflection_encoder": False})
-            load.assert_called_once_with(directory, checkpoint="weight_ema_secondary", checkpoint_dir=None)
+            load.assert_called_once_with(directory, checkpoint="weight_ema", checkpoint_dir=None)
             self.assertFalse(any(directory.glob("eval_epoch*_test_*")))
             self.assertIs(fast.ti._state_to_hat, original_boundary)
             self.assertEqual(load_ics.call_count, 4)
@@ -566,9 +563,9 @@ class ComputeMetricsTest(unittest.TestCase):
                 np.testing.assert_array_equal(call.args[1], np.arange(251) * cfg.dt)
             self.assertEqual(evaluate.call_count, 4)
             for call in evaluate.call_args_list:
-                self.assertEqual(call.args[4], directory / "eval_fast_weight_ema_secondary_q0.25_momentum")
+                self.assertEqual(call.args[4], directory / "eval_fast_weight_ema_q0.25_momentum")
                 self.assertEqual(call.args[5:8], (fast.ROOT / "relative/arrays", 32, source))
-                self.assertEqual(call.args[8]["selection"], "weight_ema_secondary")
+                self.assertEqual(call.args[8]["selection"], "weight_ema")
                 self.assertTrue(call.args[8]["project_momentum"])
                 self.assertIn("spectral carry", call.args[8]["implementation"])
                 self.assertEqual(call.args[9], 32)

@@ -39,8 +39,7 @@ selected by validation loss. Use `--checkpoint weight_ema` for EMA rollouts in
 `uv run modal run scripts/modal_train.py::train ...` dispatches the same EMA
 trainer to Modal. Upload arrays with `scripts/modal_train.py::upload_dataset`,
 then pass the model dimensions and recipe options explicitly; `--trainer-args`
-accepts additional trainer flags. The older C27 launch scripts do not describe
-the current paper recipe.
+accepts additional trainer flags.
 
 ## Dataset assembly
 
