@@ -16,7 +16,7 @@ from matplotlib.ticker import LogLocator, NullLocator
 from style import AXIS, BLUE, INK_2, MUTED, TEXT_WIDTH, plt
 
 ROOT = Path(__file__).resolve().parents[1]
-TIMINGS = ROOT / "outputs/hero_persistent_20261103/timing_T200"
+TIMINGS = ROOT / "outputs/final_paper_timing_ada_T200"
 CLASSICAL = ROOT / "outputs/final_paper_classical_kernel_T200"
 MODEL = ROOT / "outputs/steep_stokes_figures_20261105/panel_retrained_epoch38_T200"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
@@ -31,7 +31,7 @@ def median_percent(record: dict) -> float:
 fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 4.6))
 fig.subplots_adjust(left=0.09, right=0.985, top=0.88, bottom=0.1, hspace=0.42, wspace=0.2)
 for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
-    methods = json.loads((TIMINGS / f"persistent_{family}.json").read_text())["families"][family]["methods"]
+    methods = json.loads((TIMINGS / f"ada_{family}.json").read_text())["families"][family]["methods"]
     seconds = {name.split("_")[0] if name.startswith("M") else "model": float(np.median(record["seconds"]))
                for name, record in methods.items()}
     sweep = json.loads((CLASSICAL / f"{family}.json").read_text())["orders"]
