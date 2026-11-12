@@ -2,7 +2,8 @@
 
 MODAL_PROFILE=sciml-at-ud modal run scripts/modal_benchmark.py --command \
   'python scripts/benchmark_dno_dense.py --output outputs/modal_result/dense.json'
-Only listed code, the candidate checkpoint, and four reference cases/family upload.
+Only listed code, the paper model's epoch-38 checkpoint, and the first T = 200 reference case per family upload.
+The CUDA libraries are not uploaded; build them in the command for the target GPU (sm_80 on an A100).
 """
 from __future__ import annotations
 
@@ -65,6 +66,9 @@ def main(command: str, result_dir: str = "outputs/modal_result", output: str = "
         "scripts/benchmark_cufftdx.py", "scripts/cufftdx_fft.cu", "scripts/benchmark_dno_fusion.py",
         "scripts/benchmark_surrogate_rhs.py",
         "scripts/benchmark_dno_dense.py", "scripts/time_single_rollouts.py", "scripts/profile_dno.py",
+        "scripts/classical_optimized.py", "scripts/classical_optimized.cu", "scripts/benchmark_classical.py",
+        "scripts/benchmark_cufft_library.py", "scripts/cufft_graph_ffi.cu", "scripts/eval_classical_panel.py",
+        "scripts/dno_trunk_head.cu", "scripts/dno_context_filter.cu",
         "models/dno-net/dno_net_v2.py", "models/fno-jax/fno1d.py",
         "solver/__init__.py", "solver/solvers/__init__.py", "solver/solvers/dno_series_jax.py",
         "solver/solvers/time_integrator.py", "solver/evals/__init__.py", "solver/evals/model_rollout.py",
@@ -73,9 +77,9 @@ def main(command: str, result_dir: str = "outputs/modal_result", output: str = "
         "solver/reference_solutions/stokes_wave.py", "solver/gen_data/__init__.py",
         "solver/gen_data/pipeline/__init__.py", "solver/gen_data/pipeline/types.py",
     )
-    run = ROOT / "outputs/c27_w320_b4_h80_tanaka_hard128_20260924"
+    run = ROOT / "outputs/c27_nested_b16_steep_stokes_20261105"
     selected = [*(ROOT / name for name in code), run / "config.json",
-                *(p for p in (run / "best_val_ckpt").rglob("*") if p.is_file()),
+                *(p for p in (run / "epoch38_ckpt").rglob("*") if p.is_file()),
                 *(ROOT / name for name in shlex.split(extra_files))]
     # Modal's isolated CLI environment need not contain NumPy; use the project interpreter.
     trimmed = subprocess.run([str(ROOT / ".venv/bin/python"), "-c", """
@@ -86,11 +90,10 @@ root = Path(sys.argv[1])
 buffer = io.BytesIO()
 with zipfile.ZipFile(buffer, 'w', compression=zipfile.ZIP_STORED) as archive:
     for family in ('stokes', 'tanaka', 'benjamin_feir', 'jonswap_tma'):
-        path = next((root / 'outputs/c27_tanaka_hard128_full_equal_local_20260918').glob(
-            f'eval_best_current_test_stratified_n32*/{family}_trajs.npz'))
+        path = root / f'outputs/steep_stokes_figures_20261105/reference_T200/{family}_trajs.npz'
         with np.load(path) as data:
-            fields = {key: data[key][:, :4] for key in ('truth_eta', 'truth_xi', 'truth_gxi')}
-            fields.update(times=data['times'], depths=data['depths'][:4], simulation_ids=data['simulation_ids'][:4])
+            fields = {key: data[key][:, :1] for key in ('truth_eta', 'truth_xi', 'truth_gxi')}
+            fields.update(times=data['times'], depths=data['depths'][:1], simulation_ids=data['simulation_ids'][:1])
             contents = io.BytesIO()
             np.savez_compressed(contents, **fields)
             archive.writestr(str(path.relative_to(root)), contents.getvalue())
