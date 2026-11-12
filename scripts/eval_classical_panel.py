@@ -81,13 +81,16 @@ for family in args.families:
                 eta.append(np.asarray(jax.jit(partial(optimized_rollout, params=params, substeps=substeps,
                                                       **kernel))(state, times)["eta"][-1, 0]))
             eta = np.stack(eta)
-        else:
-            params = ti.make_solver_params(1024, 2 * np.pi, jnp.asarray(depths)[:, None], dno_order=order,
-                                           pad_factor=8, filter_fraction=cfg.filter_fraction)
-            runner = jax.jit(lambda state, saved_times, p=params: ti.rollout(
-                state, saved_times, p, save_gxi=False, substeps_per_interval=substeps, method="gl2_if",
-                implicit_iterations=4, zero_mean_xi=True)["eta"][-1])
-            eta = np.asarray(jax.block_until_ready(runner(initial, times)))
+        else:  # 40 cases per batch: the pad-8 FFT plans for about 70 cases exceed GPU memory
+            eta = []
+            for start in range(0, depths.shape[0], 40):
+                params = ti.make_solver_params(1024, 2 * np.pi, jnp.asarray(depths[start:start + 40])[:, None],
+                                               dno_order=order, pad_factor=8, filter_fraction=cfg.filter_fraction)
+                runner = jax.jit(lambda state, saved_times, p=params: ti.rollout(
+                    state, saved_times, p, save_gxi=False, substeps_per_interval=substeps, method="gl2_if",
+                    implicit_iterations=4, zero_mean_xi=True)["eta"][-1])
+                eta.append(np.asarray(runner(ti.State(initial.eta[start:start + 40], initial.xi[start:start + 40]), times)))
+            eta = np.concatenate(eta)
         finite = np.isfinite(eta).all(axis=-1) & ((eta + depths[:, None]).min(axis=-1) > 0)
         with np.errstate(invalid="ignore", over="ignore"):
             errors = np.linalg.norm(eta - truth, axis=-1) / np.linalg.norm(truth, axis=-1)
