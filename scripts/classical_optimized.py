@@ -47,6 +47,8 @@ def workspace_bytes(hero: bool) -> int:
         # R, nest and bs are sized for the two alternating buffers of a -DDNO_LAG_NET build.
         sizes += [2 * 16 * 2 * 2 * 513, 4 * 2 * 28 * 1024, 4 * 2 * 8 * 1024, 4 * 2 * 8 * 1024, 2 * 8 * 2 * 4 * 513,
                   4 * 2 * 28 * 1024, 2 * 8 * 2 * 14 * 513]
+    else:  # R, the helpers' transpose buffer and their G_2 + ... + G_M for a -DDNO_LAG_NET build
+        sizes += [2 * 16 * 2 * 2 * 513, 16 * 2 * 2 * 4096, 16 * 2 * 2 * 513]
     return 256 + sum(-(-size // 256) * 256 for size in sizes)
 
 

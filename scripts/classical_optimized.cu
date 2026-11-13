@@ -83,7 +83,10 @@ struct Params {
     double2* Y;              // [2 parity][2 stage][YSTAGE]
     double2* YB;             // [2 stage][2048]
     double2* X;              // [2 stage][513]
-    unsigned* counter;       // [0] solver barrier, [1] network barrier, [2] stage spectra ready, [3] correction ready
+    unsigned* counter;       // [0] solver barrier, [1] network barrier, [2] stage spectra ready, [3] correction ready,
+                             // [4] helper barrier
+    double2* Yh;             // DNO_LAG_NET helpers' transpose buffer, as Y
+    double2* hc;             // [2 parity][2 stage][513] helpers' G_2 + ... + G_M
     int intervals, substeps;
     // Hero network (nnet = 0 for the classical solver).
     int nnet;
@@ -942,14 +945,14 @@ __device__ void rotate(const Shared& sm, int i, double c, double s, double2 eta,
 
 __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
     extern __shared__ __align__(16) unsigned char smem_raw[];
-    if (blockIdx.x >= JOBS) {
+    if (blockIdx.x >= JOBS && P.nnet) {
         network(P, *reinterpret_cast<NetShared*>(smem_raw));
         return;
     }
     Shared& sm = *reinterpret_cast<Shared*>(smem_raw);
     const int tid = threadIdx.x;
     if (tid == 0) {
-        sm.s = blockIdx.x / 16;
+        sm.s = blockIdx.x % JOBS / 16;
         sm.p = blockIdx.x % 16;
         sm.r2[0] = sm.p == 0 ? 0 : sm.p;
         sm.r2[1] = sm.p == 0 ? 16 : 32 - sm.p;
@@ -990,8 +993,99 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
 
     unsigned phase = 0, rhs = 0;
     MARK_START();
-    auto ywrite = [&](int stage) { return P.Y + ((phase & 1) * 2 + stage) * YSTAGE; };
-    auto yread = [&](int stage) { return P.Y + (((phase & 1) ^ 1) * 2 + stage) * YSTAGE; };
+    // DNO_LAG_NET with M >= 2: CTAs JOBS.. are helpers with their own barrier and transpose buffer.
+    const bool lagseries = LAG && !P.nnet && order >= 2, helper = blockIdx.x >= JOBS;
+    if (helper && !lagseries) return;
+    const unsigned producers = P.nnet ? P.nnet + NESTED_CTAS : JOBS;
+    unsigned* const bar = P.counter + (helper ? 4 : 0);
+    double2* const ybase = helper ? P.Yh : P.Y;
+    auto ywrite = [&](int stage) { return ybase + ((phase & 1) * 2 + stage) * YSTAGE; };
+    auto yread = [&](int stage) { return ybase + (((phase & 1) ^ 1) * 2 + stage) * YSTAGE; };
+    // Orders 1..oe of the recurrence for evaluation e. The solver's last order adds the network's or the helpers'
+    // correction and starts G xi's 2N inverse transform; a helper stores G_2 + ... + G_oe instead.
+    auto series = [&](int oe, unsigned e) {
+        for (int m = 1; m <= oe; ++m) {
+            const int* row = sm.sched + 1 + (m - 1) * SCHED_STRIDE;
+            // Truncating below the schedule's order drops the power product row m appends for order m + 1.
+            const int np = row[0] - (m == oe && oe < order), nsym = row[1], symoff = row[2];
+            // Phase B_m: finish the previous inverse transform and start the products' forward transform.
+            if (m == 1) {
+                const int targets[3] = {0, 1, 2};
+                inverse_pass2_1024(sm, yread(s), targets, 3);
+            } else {
+                const int targets[2] = {m == 1 ? 2 : 1 + m, order + m};
+                inverse_pass2_1024(sm, yread(s), targets, 2);
+            }
+            forward_pass1_1024(sm, row + 3, np, ywrite(s));
+            MARK(1);
+            grid_barrier(bar, phase);
+            MARK(7);
+            // Phase C_m: product spectra, G_m, and the next inverse transform.
+            forward_pass2_1024(sm, yread(s), np);
+            if (!helper && (P.nnet || lagseries) && m == oe) wait_count(P.counter + 3, producers * (e + 1));
+            for (int i = tid; i < nh; i += blockDim.x) {
+                double2 total = make_double2(0.0, 0.0);
+                for (int j = 0; j < nsym; ++j) total = cadd(total, cmul(sm.symv[symoff + j][i], sm.prodh[j][i]));
+                sm.gm[i] = make_double2(-total.x, -total.y);
+                sm.gsum[i] = cadd(sm.gsum[i], sm.gm[i]);
+                if (helper && m == 1) sm.f[0][0][i] = sm.gsum[i];  // G0 xi + G1 xi
+                if (P.nnet && m == oe && sm.modes[i] != 0) {
+                    const int mode = sm.modes[i];
+                    float2 correction = make_float2(0.0f, 0.0f);
+                    for (int b = 0; b < NORD / 2; ++b) correction = fadd2(correction, __ldcg(P.bs + (e & LAG) * NORD * NH + (s * (NORD / 2) + b) * NH + mode));
+                    for (int j = 0; j < NNEST; ++j)
+                        correction = fadd2(correction, fscale(__ldcg(P.nest + (e & LAG) * 2 * NNEST * NH + (s * NNEST + j) * NH + mode),
+                                                              __ldg(P.filters + (NORD + j) * NH + mode)));
+                    correction = fscale(correction, __ldg(P.consts + 16));
+                    sm.gsum[i] = cadd(sm.gsum[i], make_double2(correction.x, correction.y));
+                }
+                if (lagseries && !helper && m == oe)
+                    sm.gsum[i] = cadd(sm.gsum[i], __ldcg(P.hc + ((e & 1) * 2 + s) * NH + sm.modes[i]));
+                if (m < oe) {
+                    double2 power = sm.prodh[np - 1][i];
+                    sm.prodh[np - 1][i] = make_double2(power.x / (m + 1), power.y / (m + 1));
+                } else if (helper) {
+                    __stcg(P.hc + ((e & 1) * 2 + s) * NH + sm.modes[i], csub(sm.gsum[i], sm.f[0][0][i]));
+                } else {
+                    sm.etat[i] = csub(sm.gsum[i], rmul(sm.g0v[i], sm.rxi[i]));
+                    __stcg(P.X + s * NH + sm.modes[i], sm.etat[i]);
+                }
+            }
+            __syncthreads();
+            if (m < oe) {
+                const double2* fields[2] = {sm.gm, sm.prodh[np - 1]};
+                inverse_pass1<1024>(sm, fields, 2, ywrite(s));
+            } else if (!helper) {
+                const double2* fields[1] = {sm.gsum};
+                inverse_pass1<2048>(sm, fields, 1, ywrite(s));
+            }
+            if (helper && m == oe) break;
+            MARK(2);
+            grid_barrier(bar, phase);
+            MARK(7);
+        }
+    };
+
+    if (helper) {
+        // DNO_LAG_NET helpers: G_2 + ... + G_M of each published stage state, which the solver's next sweep adds.
+        for (unsigned e = 0; e < unsigned(P.intervals) * P.substeps * 4; ++e) {
+            wait_count(P.counter + 2, JOBS * (e + 1));
+            for (int i = tid; i < nh; i += blockDim.x) {
+                const double2* R = P.R + ((e & 1) * 2 + s) * 2 * NH + sm.modes[i];
+                sm.reta[i] = __ldcg(R);
+                sm.rxi[i] = __ldcg(R + NH);
+                sm.gsum[i] = rmul(sm.g0v[i], sm.rxi[i]);
+                sm.etat[i] = times_ik(sm.kv[i], sm.rxi[i]);
+            }
+            __syncthreads();
+            const double2* fields[3] = {sm.reta, sm.etat, sm.gsum};
+            inverse_pass1<1024>(sm, fields, 3, ywrite(s));
+            grid_barrier(bar, phase);
+            series(order, e);
+            signal_count(P.counter + 3);
+        }
+        return;
+    }
 
     for (int interval = 0; interval < P.intervals; ++interval) {
         for (int idx = tid; idx < 3 * nh; idx += blockDim.x) {
@@ -1008,10 +1102,10 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
             }
             __syncthreads();
             for (int iteration = 0; iteration < 5; ++iteration) {
-                // Network evaluation this sweep publishes, and the one whose correction it adds.
+                // Network or helper evaluation this sweep publishes, and the one whose correction it adds.
                 const unsigned epub = LAG ? 4 * (rhs / 5) + iteration : rhs;
                 const unsigned euse = LAG && iteration ? epub - 1 : epub;
-                const bool publish = P.nnet && !(LAG && iteration == 4);
+                const bool publish = (P.nnet || lagseries) && !(LAG && iteration == 4);
                 // Phase A: rotate the stage, transform eta, xi_x, G0 xi (DNO grid) and eta_x, xi_x (2N grid).
                 for (int i = tid; i < nh; i += blockDim.x) {
                     rotate(sm, i, sm.cosv[s][i], sm.sinv[s][i], sm.cand[0][i], sm.cand[1][i], sm.reta[i], sm.rxi[i]);
@@ -1034,59 +1128,7 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
                 MARK(0);
                 grid_barrier(P.counter, phase);
                 MARK(7);
-                for (int m = 1; m <= order; ++m) {
-                    const int* row = sm.sched + 1 + (m - 1) * SCHED_STRIDE;
-                    const int np = row[0], nsym = row[1], symoff = row[2];
-                    // Phase B_m: finish the previous inverse transform and start the products' forward transform.
-                    if (m == 1) {
-                        const int targets[3] = {0, 1, 2};
-                        inverse_pass2_1024(sm, yread(s), targets, 3);
-                    } else {
-                        const int targets[2] = {m == 1 ? 2 : 1 + m, order + m};
-                        inverse_pass2_1024(sm, yread(s), targets, 2);
-                    }
-                    forward_pass1_1024(sm, row + 3, np, ywrite(s));
-                    MARK(1);
-                    grid_barrier(P.counter, phase);
-                    MARK(7);
-                    // Phase C_m: product spectra, G_m, and the next inverse transform.
-                    forward_pass2_1024(sm, yread(s), np);
-                    if (P.nnet && m == order) wait_count(P.counter + 3, unsigned(P.nnet + NESTED_CTAS) * (euse + 1));
-                    for (int i = tid; i < nh; i += blockDim.x) {
-                        double2 total = make_double2(0.0, 0.0);
-                        for (int j = 0; j < nsym; ++j) total = cadd(total, cmul(sm.symv[symoff + j][i], sm.prodh[j][i]));
-                        sm.gm[i] = make_double2(-total.x, -total.y);
-                        sm.gsum[i] = cadd(sm.gsum[i], sm.gm[i]);
-                        if (P.nnet && m == order && sm.modes[i] != 0) {
-                            const int mode = sm.modes[i];
-                            float2 correction = make_float2(0.0f, 0.0f);
-                            for (int b = 0; b < NORD / 2; ++b) correction = fadd2(correction, __ldcg(P.bs + (euse & LAG) * NORD * NH + (s * (NORD / 2) + b) * NH + mode));
-                            for (int j = 0; j < NNEST; ++j)
-                                correction = fadd2(correction, fscale(__ldcg(P.nest + (euse & LAG) * 2 * NNEST * NH + (s * NNEST + j) * NH + mode),
-                                                                      __ldg(P.filters + (NORD + j) * NH + mode)));
-                            correction = fscale(correction, __ldg(P.consts + 16));
-                            sm.gsum[i] = cadd(sm.gsum[i], make_double2(correction.x, correction.y));
-                        }
-                        if (m < order) {
-                            double2 power = sm.prodh[np - 1][i];
-                            sm.prodh[np - 1][i] = make_double2(power.x / (m + 1), power.y / (m + 1));
-                        } else {
-                            sm.etat[i] = csub(sm.gsum[i], rmul(sm.g0v[i], sm.rxi[i]));
-                            __stcg(P.X + s * NH + sm.modes[i], sm.etat[i]);
-                        }
-                    }
-                    __syncthreads();
-                    if (m < order) {
-                        const double2* fields[2] = {sm.gm, sm.prodh[np - 1]};
-                        inverse_pass1<1024>(sm, fields, 2, ywrite(s));
-                    } else {
-                        const double2* fields[1] = {sm.gsum};
-                        inverse_pass1<2048>(sm, fields, 1, ywrite(s));
-                    }
-                    MARK(2);
-                    grid_barrier(P.counter, phase);
-                    MARK(7);
-                }
+                series(lagseries ? 1 : order, euse);
                 // Phase D: 2N physical eta_x, xi_x, G xi -> Bernoulli term -> first forward pass.
                 {
                     const double2* yb = P.YB + s * 2048;
@@ -1192,6 +1234,10 @@ size_t workspace_layout(Params& P, unsigned char* base, bool hero) {
         P.nest = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * NNEST * NH * (1 + LAG)));
         P.wf = reinterpret_cast<float*>(take(sizeof(float) * 2 * NORD * NPTS));
         P.bs = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * (NORD / 2) * NH * (1 + LAG)));
+    } else if (LAG) {
+        P.R = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH * 2));
+        P.Yh = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * YSTAGE));
+        P.hc = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH));
     }
     return offset;
 }
@@ -1206,10 +1252,10 @@ ffi::Error launch(cudaStream_t stream, Params& P, ffi::AnyBuffer sched, ffi::Any
         return ffi::Error::InvalidArgument("optimized rollout: bad workspace or schedule size");
     int smem = sizeof(Shared) > sizeof(NetShared) ? sizeof(Shared) : sizeof(NetShared);
     cudaError_t error = cudaFuncSetAttribute(rollout_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
-    if (error == cudaSuccess) error = cudaMemsetAsync(P.counter, 0, 4 * sizeof(unsigned), stream);
+    if (error == cudaSuccess) error = cudaMemsetAsync(P.counter, 0, 8 * sizeof(unsigned), stream);
     void* args[] = {&P};
     if (error == cudaSuccess)
-        error = cudaLaunchCooperativeKernel(reinterpret_cast<void*>(rollout_kernel), dim3(JOBS + (nnet ? nnet + NESTED_CTAS : 0)),
+        error = cudaLaunchCooperativeKernel(reinterpret_cast<void*>(rollout_kernel), dim3(JOBS + (nnet ? nnet + NESTED_CTAS : LAG * JOBS)),
                                             dim3(nnet ? THREADS : 256), args, smem, stream);
     return error == cudaSuccess ? ffi::Error::Success() : ffi::Error::Internal(cudaGetErrorString(error));
 }
