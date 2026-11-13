@@ -49,6 +49,13 @@ constexpr int JOBS = 32;
 constexpr int NPTS = 1024, WIDTH = 160, NCTX = 8, NNEST = 4, NORD = 28, NBR = NORD + NNEST, NFEAT = 7;
 constexpr int NSURF = 4;  // surface operators of eta among the features
 constexpr int NESTED_CTAS = 2 * (NNEST / 2);        // one per stage and nested-branch pair
+// DNO_LAG_NET: the network evaluates sweeps 0-3 of each step; sweep 0 waits for its own correction and sweep n >= 1
+// uses sweep n - 1's, so the network runs behind the solver. R, nest and bs alternate between two buffers.
+#ifdef DNO_LAG_NET
+constexpr unsigned LAG = 1;
+#else
+constexpr unsigned LAG = 0;
+#endif
 constexpr int NH = 513;       // half-spectrum modes of the 1024-point grid
 constexpr int MAXH = 32;      // owned half modes per CTA; the Nyquist mode 512 is identically zero and unowned
 constexpr int MAXORDER = 6;
@@ -591,16 +598,17 @@ __device__ void network(const Params& P, NetShared& sn) {
     __syncthreads();
     const float eta_mult = sn.consts[0], xi_mult = sn.consts[1], nested_recip = sn.consts[9];
     const int nnet = P.nnet;
-    const unsigned total = unsigned(P.intervals) * P.substeps * 5;
+    const unsigned total = unsigned(P.intervals) * P.substeps * (LAG ? 4 : 5);
     if (q >= nnet) {
         // Nested branches need only eta and their filtered xi, never the trunk, so they run on their own CTAs
         // outside the trunk barriers: inverse FFTs of (F_j, F_j+1) and eta, then forward, inner filter,
         // inverse / N, gamma * surface, forward.
         const int s = (q - nnet) / (NNEST / 2), j = 2 * ((q - nnet) % (NNEST / 2));
-        const double2* R = P.R + s * 2 * NH;
         float* surface = reinterpret_cast<float*>(&sn.h2[0][0][0]);
         float2* branch = reinterpret_cast<float2*>(surface + NPTS);
         for (unsigned rhs = 0; rhs < total; ++rhs) {
+            const double2* R = P.R + (rhs & LAG) * 4 * NH + s * 2 * NH;
+            float2* nest = P.nest + (rhs & LAG) * 2 * NNEST * NH;
             wait_count(P.counter + 2, JOBS * (rhs + 1));
             for (int k = tid; k < NPTS; k += blockDim.x) {
                 const int m = k <= NPTS / 2 ? k : NPTS - k;
@@ -658,8 +666,8 @@ __device__ void network(const Params& P, NetShared& sn) {
                 float2 a, b;
                 separate(y, k, a, b);
                 if (k == 0 || k == NPTS / 2) { a.y = 0.0f; b.y = 0.0f; }
-                __stcg(P.nest + (s * NNEST + j) * NH + k, a);
-                __stcg(P.nest + (s * NNEST + j + 1) * NH + k, b);
+                __stcg(nest + (s * NNEST + j) * NH + k, a);
+                __stcg(nest + (s * NNEST + j + 1) * NH + k, b);
             }
             signal_count(P.counter + 3);
         }
@@ -692,6 +700,7 @@ __device__ void network(const Params& P, NetShared& sn) {
     float h1[2][2][4];  // [stage][mix tile][fragment]
     MARK_START();
     for (unsigned rhs = 0; rhs < total; ++rhs) {
+        const double2* R = P.R + (rhs & LAG) * 4 * NH;
         wait_count(P.counter + 2, JOBS * (rhs + 1));
         NMARK(8);
         // N2: trunk head on 16 points of both stages: features, h1 = GELU(features Wproj), context = h1 Wcin.
@@ -701,7 +710,7 @@ __device__ void network(const Params& P, NetShared& sn) {
             for (int m = tid; m <= NPTS / 2; m += blockDim.x) {
                 float2 u = make_float2(0.0f, 0.0f), v = u;
                 if (m < NPTS / 2) {
-                    const double2 a = __ldcg(P.R + m), b = __ldcg(P.R + 2 * NH + m);
+                    const double2 a = __ldcg(R + m), b = __ldcg(R + 2 * NH + m);
                     u = make_float2(float(a.x), m ? float(a.y) : 0.0f);
                     v = make_float2(float(b.x), m ? float(b.y) : 0.0f);
                 }
@@ -791,7 +800,7 @@ __device__ void network(const Params& P, NetShared& sn) {
         // further CTAs the inverse FFTs of the filtered xi branches, two at a time, needed from N4 on.
         if (q >= NCTX && q < NCTX + NORD) {
             const int s = (q - NCTX) / (NORD / 2), c0 = 2 * ((q - NCTX) % (NORD / 2));
-            const double2* X = P.R + (s * 2 + 1) * NH;
+            const double2* X = R + (s * 2 + 1) * NH;
             for (int k = tid; k < NPTS; k += blockDim.x) {
                 const int m = k <= NPTS / 2 ? k : NPTS - k;
                 float2 a = make_float2(0.0f, 0.0f), b = a;
@@ -913,7 +922,7 @@ __device__ void network(const Params& P, NetShared& sn) {
             for (int k = tid; k <= NPTS / 2; k += blockDim.x) {
                 float2 a, b;
                 separate(z, k, a, b);
-                __stcg(P.bs + (s * (NORD / 2) + b0 / 2) * NH + k,
+                __stcg(P.bs + (rhs & LAG) * NORD * NH + (s * (NORD / 2) + b0 / 2) * NH + k,
                        fadd2(fscale(a, __ldg(P.filters + b0 * NH + k)), fscale(b, __ldg(P.filters + (b0 + 1) * NH + k))));
             }
             __syncthreads();
@@ -999,18 +1008,22 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
             }
             __syncthreads();
             for (int iteration = 0; iteration < 5; ++iteration) {
+                // Network evaluation this sweep publishes, and the one whose correction it adds.
+                const unsigned epub = LAG ? 4 * (rhs / 5) + iteration : rhs;
+                const unsigned euse = LAG && iteration ? epub - 1 : epub;
+                const bool publish = P.nnet && !(LAG && iteration == 4);
                 // Phase A: rotate the stage, transform eta, xi_x, G0 xi (DNO grid) and eta_x, xi_x (2N grid).
                 for (int i = tid; i < nh; i += blockDim.x) {
                     rotate(sm, i, sm.cosv[s][i], sm.sinv[s][i], sm.cand[0][i], sm.cand[1][i], sm.reta[i], sm.rxi[i]);
                     sm.gsum[i] = rmul(sm.g0v[i], sm.rxi[i]);
                     sm.etat[i] = times_ik(sm.kv[i], sm.rxi[i]);   // temporarily i k xi
                     sm.gm[i] = times_ik(sm.kv[i], sm.reta[i]);    // temporarily i k eta
-                    if (P.nnet) {
-                        __stcg(P.R + (s * 2) * NH + sm.modes[i], sm.reta[i]);
-                        __stcg(P.R + (s * 2 + 1) * NH + sm.modes[i], sm.rxi[i]);
+                    if (publish) {
+                        __stcg(P.R + (epub & LAG) * 4 * NH + (s * 2) * NH + sm.modes[i], sm.reta[i]);
+                        __stcg(P.R + (epub & LAG) * 4 * NH + (s * 2 + 1) * NH + sm.modes[i], sm.rxi[i]);
                     }
                 }
-                if (P.nnet) signal_count(P.counter + 2);
+                if (publish) signal_count(P.counter + 2);
                 __syncthreads();
                 {
                     const double2* fields[3] = {sm.reta, sm.etat, sm.gsum};
@@ -1038,7 +1051,7 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
                     MARK(7);
                     // Phase C_m: product spectra, G_m, and the next inverse transform.
                     forward_pass2_1024(sm, yread(s), np);
-                    if (P.nnet && m == order) wait_count(P.counter + 3, unsigned(P.nnet + NESTED_CTAS) * (rhs + 1));
+                    if (P.nnet && m == order) wait_count(P.counter + 3, unsigned(P.nnet + NESTED_CTAS) * (euse + 1));
                     for (int i = tid; i < nh; i += blockDim.x) {
                         double2 total = make_double2(0.0, 0.0);
                         for (int j = 0; j < nsym; ++j) total = cadd(total, cmul(sm.symv[symoff + j][i], sm.prodh[j][i]));
@@ -1047,9 +1060,9 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
                         if (P.nnet && m == order && sm.modes[i] != 0) {
                             const int mode = sm.modes[i];
                             float2 correction = make_float2(0.0f, 0.0f);
-                            for (int b = 0; b < NORD / 2; ++b) correction = fadd2(correction, __ldcg(P.bs + (s * (NORD / 2) + b) * NH + mode));
+                            for (int b = 0; b < NORD / 2; ++b) correction = fadd2(correction, __ldcg(P.bs + (euse & LAG) * NORD * NH + (s * (NORD / 2) + b) * NH + mode));
                             for (int j = 0; j < NNEST; ++j)
-                                correction = fadd2(correction, fscale(__ldcg(P.nest + (s * NNEST + j) * NH + mode),
+                                correction = fadd2(correction, fscale(__ldcg(P.nest + (euse & LAG) * 2 * NNEST * NH + (s * NNEST + j) * NH + mode),
                                                                       __ldg(P.filters + (NORD + j) * NH + mode)));
                             correction = fscale(correction, __ldg(P.consts + 16));
                             sm.gsum[i] = cadd(sm.gsum[i], make_double2(correction.x, correction.y));
@@ -1172,13 +1185,13 @@ size_t workspace_layout(Params& P, unsigned char* base, bool hero) {
     P.YB = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2048));
     P.X = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * NH));
     if (hero) {
-        P.R = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH));
+        P.R = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH * (1 + LAG)));
         P.fld = reinterpret_cast<float*>(take(sizeof(float) * 2 * NORD * NPTS));
         P.hin = reinterpret_cast<float*>(take(sizeof(float) * 2 * NCTX * NPTS));
         P.ctxout = reinterpret_cast<float*>(take(sizeof(float) * 2 * NCTX * NPTS));
-        P.nest = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * NNEST * NH));
+        P.nest = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * NNEST * NH * (1 + LAG)));
         P.wf = reinterpret_cast<float*>(take(sizeof(float) * 2 * NORD * NPTS));
-        P.bs = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * (NORD / 2) * NH));
+        P.bs = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * (NORD / 2) * NH * (1 + LAG)));
     }
     return offset;
 }
