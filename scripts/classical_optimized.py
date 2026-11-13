@@ -49,11 +49,11 @@ def workspace_bytes(hero: bool) -> int:
     return 256 + sum(-(-size // 256) * 256 for size in sizes)
 
 
-def build(sm: int = 89) -> None:
-    LIBRARY.parent.mkdir(parents=True, exist_ok=True)
+def build(sm: int = 89, library: Path = LIBRARY, defines: tuple[str, ...] = ()) -> None:
+    library.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run([shutil.which("nvcc") or "/usr/local/cuda-12.9/bin/nvcc", "-std=c++17", "-O3",
-                    f"-arch=sm_{sm}", "--shared", "-Xcompiler", "-fPIC", f"-I{jax.ffi.include_dir()}",
-                    str(SOURCE), "-o", str(LIBRARY)], check=True)
+                    f"-arch=sm_{sm}", "--shared", "-Xcompiler", "-fPIC", f"-I{jax.ffi.include_dir()}", *defines,
+                    str(SOURCE), "-o", str(library)], check=True)
 
 
 @cache

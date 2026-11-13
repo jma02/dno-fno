@@ -362,6 +362,39 @@ __device__ __forceinline__ void dft16(float2 (&c)[16], const float2* tw) {
 
 __device__ __forceinline__ int fft_pad(int j) { return j + (j >> 4); }
 
+#if __CUDA_ARCH__ == 800
+// One 1024-point complex FFT by the CTA (unnormalized), five radix-4 Stockham passes on 256 threads. Alone it is
+// slower than the radix-16 transform below (scripts/fft1024_bench.cu), but on an A100 dropping the radix-16 passes'
+// 16-element register arrays cuts the kernel's spills from 108 to 28 bytes, and the rollout is 0.5 us per
+// right-hand side faster. Input and output are in natural order. Returns dst.
+template <bool INV>
+__device__ __forceinline__ float2* fft1024(float2* src, float2* dst, const float2* tw, const float2 (*)[16]) {
+    int p = 1;
+#pragma unroll
+    for (int stage = 0; stage < 5; ++stage) {
+        const int step = NPTS / (4 * p);
+        for (int i = threadIdx.x; i < NPTS / 4; i += blockDim.x) {
+            const int k = i & (p - 1);
+            float2 u0 = src[i], u1 = src[i + 256], u2 = src[i + 512], u3 = src[i + 768];
+            if (p > 1) {
+                u1 = fmul2(u1, twiddle_f(tw[k * step], INV));
+                u2 = fmul2(u2, twiddle_f(tw[2 * k * step], INV));
+                u3 = fmul2(u3, twiddle_f(tw[(3 * k * step) & (NPTS - 1)], INV));
+            }
+            dft4<INV>(u0, u1, u2, u3);
+            const int j = (i - k) * 4 + k;
+            dst[j] = u0;
+            dst[j + p] = u1;
+            dst[j + 2 * p] = u2;
+            dst[j + 3 * p] = u3;
+        }
+        __syncthreads();
+        float2* t = src; src = dst; dst = t;
+        p *= 4;
+    }
+    return src;
+}
+#else
 // One 1024-point complex FFT by the CTA (unnormalized), Stockham radix 16, 16 (64 threads, in registers) and 4
 // (256 threads); the intermediate layouts are padded by one element per 16 so the strided stores are bank-conflict
 // free. src and dst hold NPTS + FFT_PAD elements; input and output are in natural order. Returns dst.
@@ -404,6 +437,7 @@ __device__ __forceinline__ float2* fft1024(float2* src, float2* dst, const float
     __syncthreads();
     return dst;
 }
+#endif
 
 // Real-pair separation of a forward transform Z = FFT(a + i b): A[k], B[k] for k <= 512.
 __device__ __forceinline__ void separate(const float2* z, int k, float2& a, float2& b) {
@@ -441,8 +475,14 @@ __device__ __forceinline__ void mma_tf32(float (&d)[4], const uint32_t (&a)[4], 
 
 // XLA's fast F32 tanh, as emitted inside its GELU fusions (scripts/dno_trunk_head.cu).
 // The denominator lies in [0.0049, 1], where div.approx (n * rcp(d)) equals XLA's div.full bit for bit.
+// An A100 uses the hardware tanh.approx instead: 3.3 us per right-hand side faster, and the paper panels' median
+// terminal errors move by under 0.3%.
 __device__ __forceinline__ float xla_tanh(float x) {
     float y;
+#if __CUDA_ARCH__ == 800
+    asm("tanh.approx.f32 %0, %1;" : "=f"(y) : "f"(x));
+    return y;
+#endif
     asm("{ .reg .f32 c, s, n, d; .reg .pred p0, p1;\n\t"
         "setp.ge.f32 p0, %1, 0f40FFF644;\n\t"
         "selp.f32 c, 0f40FFF644, %1, p0;\n\t"
