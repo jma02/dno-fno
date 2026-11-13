@@ -13,6 +13,14 @@ Runtimes are one simulation, median of three runs.
         --classical $L --model $L --xlim 0.8 3.8 --output accuracy-vs-runtime-lagged
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_a100_timing_T200_lag \
         --classical $L --model $L --xlim 1.0 4.75 --output accuracy-vs-runtime-lagged-a100
+
+H100, whose build uses the hardware tanh.approx in the network's GELU; the model's panels are rerun with it:
+
+    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_tanh \
+        --model outputs/final_paper_model_panel_T200_tanh --xlim 0.9 4.5 --output accuracy-vs-runtime-h100
+    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_lag_tanh \
+        --classical $L --model outputs/final_paper_model_panel_T200_lag_tanh --xlim 0.8 3.4 \
+        --output accuracy-vs-runtime-lagged-h100
 """
 import argparse
 import json
