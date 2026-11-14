@@ -15,8 +15,8 @@ import modal
 ROOT = Path(__file__).resolve().parents[1]
 image = (
     modal.Image.debian_slim(python_version="3.11")
-    .pip_install("jax[cuda12]==0.9.2", "numpy==2.4.2")
-    .env({"XLA_PYTHON_CLIENT_PREALLOCATE": "false", "PYTHONPATH": "/repo"})
+    .pip_install("jax[cuda12]==0.9.2", "numpy==2.4.2", "matplotlib>=3.8")
+    .env({"XLA_PYTHON_CLIENT_PREALLOCATE": "false", "PYTHONPATH": "/repo", "MPLBACKEND": "Agg"})
     .add_local_dir(ROOT / "solver", "/repo/solver", ignore=["**/tests", "**/__pycache__"])
     .add_local_file(ROOT / "scripts/generate_paper_dataset.py", "/repo/scripts/generate_paper_dataset.py")
 )
