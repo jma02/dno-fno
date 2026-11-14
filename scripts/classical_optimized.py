@@ -42,7 +42,7 @@ SCHED_STRIDE = 3 + 2 * MAXPROD
 
 def workspace_bytes(hero: bool) -> int:
     """Counters plus 256-byte aligned buffers, as workspace_layout in the .cu file."""
-    sizes = [16 * 2 * 2 * 4096, 16 * 2 * 2048, 16 * 2 * 513]
+    sizes = [16 * 2 * 2 * 4096, 16 * 2 * 2048, 16 * 2 * 2 * 513]
     if hero:
         # R, nest and bs are sized for the two alternating buffers of a -DDNO_LAG_NET build.
         sizes += [2 * 16 * 2 * 2 * 513, 4 * 2 * 28 * 1024, 4 * 2 * 8 * 1024, 4 * 2 * 8 * 1024, 2 * 8 * 2 * 4 * 513,
@@ -53,7 +53,9 @@ def workspace_bytes(hero: bool) -> int:
 
 
 def build(sm: int = 89, library: Path = LIBRARY, defines: tuple[str, ...] = ()) -> None:
+    """An H100 (sm_90) build exchanges each stage's transposes through thread-block cluster shared memory."""
     library.parent.mkdir(parents=True, exist_ok=True)
+    defines = (*defines, "-DDNO_CLUSTER") if sm == 90 else defines
     subprocess.run([shutil.which("nvcc") or "/usr/local/cuda-12.9/bin/nvcc", "-std=c++17", "-O3",
                     f"-arch=sm_{sm}", "--shared", "-Xcompiler", "-fPIC", f"-I{jax.ffi.include_dir()}", *defines,
                     str(SOURCE), "-o", str(library)], check=True)

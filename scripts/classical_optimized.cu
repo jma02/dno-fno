@@ -19,6 +19,10 @@
 #include <cuda_fp16.h>
 #include <cstdint>
 #include "xla/ffi/api/ffi.h"
+#ifdef DNO_CLUSTER
+#include <cooperative_groups.h>
+namespace cg = cooperative_groups;
+#endif
 
 namespace ffi = xla::ffi;
 
@@ -138,6 +142,11 @@ struct Shared {
     short lidx[NH];
     int sched[SCHED_SIZE];
     int nh, s, p, r2[2], r4[4];
+#ifdef DNO_CLUSTER
+    // Receive buffers of the stage-local transposes, alternating by barrier: first passes store straight into the CTA
+    // that owns the column's residue, whose second pass then transforms in place.
+    double2 xin[2][256];
+#endif
 };
 
 __device__ __forceinline__ double2 cadd(double2 a, double2 b) { return make_double2(a.x + b.x, a.y + b.y); }
@@ -177,6 +186,16 @@ __device__ __forceinline__ void grid_barrier(unsigned* counter, unsigned& phase,
     __syncthreads();
     ++phase;
 }
+
+#ifdef DNO_CLUSTER
+// DNO_CLUSTER (H100): each stage's 16 solver CTAs form one thread-block cluster, with cluster rank p. A first pass
+// stores its value for second-pass column k2 into the receive buffer y of the CTA owning residue k2 mod 32, in the
+// order that CTA's second pass reads: slot (c + k2 / 32) * 2 + ki, then the writer's residue r.
+__device__ __forceinline__ void put(double2* y, int c, int r, int k2, double2 value) {
+    int rho = k2 & 31, ki = rho >> 4;
+    cg::this_cluster().map_shared_rank(y, (ki ? -rho : rho) & 15)[((c + (k2 >> 5)) * 2 + ki) * 32 + r] = value;
+}
+#endif
 
 // Batched natural-order Stockham FFT of `count` contiguous length-L items; returns the buffer holding the result.
 template <int L>
@@ -250,20 +269,28 @@ __device__ void inverse_pass1(Shared& sm, const double2* const* fields, int nf, 
     double2* out = fft_items<Q>(sm.bufA, sm.bufB, items, true, sm);
     for (int idx = threadIdx.x; idx < items * Q; idx += blockDim.x) {
         int item = idx / Q, k2 = idx % Q, c = item >> 1, r = sm.r2[item & 1];
+#ifdef DNO_CLUSTER
+        put(y, c, r, k2, cmul(out[idx], twiddle(sm, r * k2 * (2048 / N), true)));
+#else
         __stcg(y + c * N + r * Q + k2, cmul(out[idx], twiddle(sm, r * k2 * (2048 / N), true)));
+#endif
     }
     __syncthreads();
 }
 
 // Second inverse 1024 pass: physical values at n = r2[ki] + 32 k1 into the target slots.
-__device__ void inverse_pass2_1024(Shared& sm, const double2* y, const int* targets, int nf) {
+__device__ void inverse_pass2_1024(Shared& sm, double2* y, const int* targets, int nf) {
     int items = 2 * ((nf + 1) / 2);
+#ifdef DNO_CLUSTER
+    double2* out = fft_items<32>(y, sm.bufB, items, true, sm);
+#else
     for (int idx = threadIdx.x; idx < items * 32; idx += blockDim.x) {
         int item = idx / 32, r = idx % 32, c = item >> 1, k2 = sm.r2[item & 1];
         sm.bufA[idx] = __ldcg(y + c * 1024 + r * 32 + k2);
     }
     __syncthreads();
     double2* out = fft_items<32>(sm.bufA, sm.bufB, items, true, sm);
+#endif
     for (int idx = threadIdx.x; idx < items * 32; idx += blockDim.x) {
         int item = idx / 32, k1 = idx % 32, c = item >> 1, ki = item & 1;
         double2 z = out[idx];
@@ -286,20 +313,28 @@ __device__ void forward_pass1_1024(Shared& sm, const int* pairs, int np, double2
     double2* out = fft_items<32>(sm.bufA, sm.bufB, items, false, sm);
     for (int idx = threadIdx.x; idx < items * 32; idx += blockDim.x) {
         int item = idx / 32, k2 = idx % 32, c = item >> 1, r = sm.r2[item & 1];
+#ifdef DNO_CLUSTER
+        put(y, c, r, k2, cmul(out[idx], twiddle(sm, 2 * r * k2, false)));
+#else
         __stcg(y + c * 1024 + r * 32 + k2, cmul(out[idx], twiddle(sm, 2 * r * k2, false)));
+#endif
     }
     __syncthreads();
 }
 
 // Second forward 1024 pass; separates packed real pairs into owned half spectra prodh[0..np).
-__device__ void forward_pass2_1024(Shared& sm, const double2* y, int np) {
+__device__ void forward_pass2_1024(Shared& sm, double2* y, int np) {
     int items = 2 * ((np + 1) / 2);
+#ifdef DNO_CLUSTER
+    double2* out = fft_items<32>(y, sm.bufB, items, false, sm);
+#else
     for (int idx = threadIdx.x; idx < items * 32; idx += blockDim.x) {
         int item = idx / 32, r = idx % 32, c = item >> 1, k2 = sm.r2[item & 1];
         sm.bufA[idx] = __ldcg(y + c * 1024 + r * 32 + k2);
     }
     __syncthreads();
     double2* out = fft_items<32>(sm.bufA, sm.bufB, items, false, sm);
+#endif
     for (int idx = threadIdx.x; idx < (items / 2) * sm.nh; idx += blockDim.x) {
         int c = idx / sm.nh, i = idx % sm.nh, m = sm.modes[i], neg = (1024 - m) & 1023;
         double2 zk = out[(2 * c + ((m & 31) == sm.r2[0] ? 0 : 1)) * 32 + (m >> 5)];
@@ -946,7 +981,7 @@ __device__ void rotate(const Shared& sm, int i, double c, double s, double2 eta,
 __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
     extern __shared__ __align__(16) unsigned char smem_raw[];
     if (blockIdx.x >= JOBS && P.nnet) {
-        network(P, *reinterpret_cast<NetShared*>(smem_raw));
+        if (blockIdx.x < JOBS + P.nnet + NESTED_CTAS) network(P, *reinterpret_cast<NetShared*>(smem_raw));
         return;
     }
     Shared& sm = *reinterpret_cast<Shared*>(smem_raw);
@@ -990,6 +1025,9 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
         sm.symv[idx / nh][idx % nh] = P.symbols[(idx / nh) * NH + sm.modes[idx % nh]];
     const double w[2][2] = {{P.weights[0], P.weights[1]}, {P.weights[2], P.weights[3]}};
     __syncthreads();
+#ifdef DNO_CLUSTER
+    cg::this_cluster().sync();  // the whole cluster runs before the first shared-memory store
+#endif
 
     unsigned phase = 0, rhs = 0;
     MARK_START();
@@ -997,10 +1035,19 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
     const bool lagseries = LAG && !P.nnet && order >= 2, helper = blockIdx.x >= JOBS;
     if (helper && !lagseries) return;
     const unsigned producers = P.nnet ? P.nnet + NESTED_CTAS : JOBS;
+#ifdef DNO_CLUSTER
+    // Stage-local transposes go through the cluster's shared memory, separated by cluster barriers. Only phase D's
+    // Bernoulli spectra cross stages, through P.Y and P.X alternating by RHS and one grid barrier.
+    auto ywrite = [&](int) { return sm.xin[phase & 1]; };
+    auto yread = [&](int) { return sm.xin[(phase & 1) ^ 1]; };
+    auto barrier = [&] { cg::this_cluster().sync(); ++phase; };
+#else
     unsigned* const bar = P.counter + (helper ? 4 : 0);
     double2* const ybase = helper ? P.Yh : P.Y;
     auto ywrite = [&](int stage) { return ybase + ((phase & 1) * 2 + stage) * YSTAGE; };
     auto yread = [&](int stage) { return ybase + (((phase & 1) ^ 1) * 2 + stage) * YSTAGE; };
+    auto barrier = [&] { grid_barrier(bar, phase); };
+#endif
     // Orders 1..oe of the recurrence for evaluation e. The solver's last order adds the network's or the helpers'
     // correction and starts G xi's 2N inverse transform; a helper stores G_2 + ... + G_oe instead.
     auto series = [&](int oe, unsigned e) {
@@ -1018,7 +1065,7 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
             }
             forward_pass1_1024(sm, row + 3, np, ywrite(s));
             MARK(1);
-            grid_barrier(bar, phase);
+            barrier();
             MARK(7);
             // Phase C_m: product spectra, G_m, and the next inverse transform.
             forward_pass2_1024(sm, yread(s), np);
@@ -1048,7 +1095,7 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
                     __stcg(P.hc + ((e & 1) * 2 + s) * NH + sm.modes[i], csub(sm.gsum[i], sm.f[0][0][i]));
                 } else {
                     sm.etat[i] = csub(sm.gsum[i], rmul(sm.g0v[i], sm.rxi[i]));
-                    __stcg(P.X + s * NH + sm.modes[i], sm.etat[i]);
+                    __stcg(P.X + ((rhs & 1) * 2 + s) * NH + sm.modes[i], sm.etat[i]);
                 }
             }
             __syncthreads();
@@ -1061,7 +1108,7 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
             }
             if (helper && m == oe) break;
             MARK(2);
-            grid_barrier(bar, phase);
+            barrier();
             MARK(7);
         }
     };
@@ -1080,7 +1127,7 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
             __syncthreads();
             const double2* fields[3] = {sm.reta, sm.etat, sm.gsum};
             inverse_pass1<1024>(sm, fields, 3, ywrite(s));
-            grid_barrier(bar, phase);
+            barrier();
             series(order, e);
             signal_count(P.counter + 3);
         }
@@ -1123,14 +1170,24 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
                     const double2* fields[3] = {sm.reta, sm.etat, sm.gsum};
                     inverse_pass1<1024>(sm, fields, 3, ywrite(s));
                     const double2* bern[2] = {sm.gm, sm.etat};
+#ifdef DNO_CLUSTER
+                    // Slots 4-7 of this parity: until phase D, the barriers of this parity store slots 0-3 only.
+                    inverse_pass1<2048>(sm, bern, 2, ywrite(s) + 128);
+#else
                     inverse_pass1<2048>(sm, bern, 2, P.YB + s * 2048);
+#endif
                 }
                 MARK(0);
-                grid_barrier(P.counter, phase);
+                barrier();
                 MARK(7);
                 series(lagseries ? 1 : order, euse);
                 // Phase D: 2N physical eta_x, xi_x, G xi -> Bernoulli term -> first forward pass.
                 {
+#ifdef DNO_CLUSTER
+                    double2* out = fft_items<32>(yread(s), sm.bufB, 8, true, sm);
+                    double2* y = P.Y + ((rhs & 1) * 2 + s) * YSTAGE;
+                    constexpr int slopes = 4 * 32;  // items 0-3 hold G xi, 4-7 eta_x and xi_x
+#else
                     const double2* yb = P.YB + s * 2048;
                     const double2* yg = yread(s);
                     for (int idx = tid; idx < 8 * 32; idx += blockDim.x) {
@@ -1139,9 +1196,12 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
                     }
                     __syncthreads();
                     double2* out = fft_items<32>(sm.bufA, sm.bufB, 8, true, sm);
+                    double2* y = ywrite(s);
+                    constexpr int slopes = 0;
+#endif
                     double2* next = out == sm.bufA ? sm.bufB : sm.bufA;
                     for (int idx = tid; idx < 4 * 32; idx += blockDim.x) {
-                        double2 z1 = out[idx], z2 = out[4 * 32 + idx];
+                        double2 z1 = out[slopes + idx], z2 = out[(4 * 32 ^ slopes) + idx];
                         double eta_x = 2.0 * (z1.x * (1.0 / 2048.0));
                         double xi_x = 2.0 * (z1.y * (1.0 / 2048.0));
                         double gxi = 2.0 * (z2.x * (1.0 / 2048.0));
@@ -1151,19 +1211,25 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
                     }
                     __syncthreads();
                     double2* spectrum = fft_items<32>(next, out, 4, false, sm);
-                    double2* y = ywrite(s);
                     for (int idx = tid; idx < 4 * 32; idx += blockDim.x) {
                         int r = sm.r4[idx / 32], k2 = idx % 32;
                         __stcg(y + r * 32 + k2, cmul(spectrum[idx], twiddle(sm, r * k2, false)));
                     }
                 }
                 MARK(3);
+#ifdef DNO_CLUSTER
+                unsigned rounds = rhs;
+                grid_barrier(P.counter, rounds);
+                const double2* y0 = P.Y + (rhs & 1) * 2 * YSTAGE;
+                const double2* y1 = y0 + YSTAGE;
+#else
                 grid_barrier(P.counter, phase);
+                const double2* y0 = yread(0);
+                const double2* y1 = yread(1);
+#endif
                 MARK(7);
                 // Phase E: both stages' Bernoulli spectra, nonlinear fields and the GL2 update (no barrier).
                 {
-                    const double2* y0 = yread(0);
-                    const double2* y1 = yread(1);
                     for (int idx = tid; idx < 2 * 64; idx += blockDim.x) {
                         int ki = idx / 64, r = idx % 64, k2 = sm.r2[ki];
                         double2 a = __ldcg(y0 + r * 32 + k2), b = __ldcg(y1 + r * 32 + k2);
@@ -1179,7 +1245,7 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
                                          make_double2(0.5 * (zk.y + zn.y), -0.5 * (zk.x - zn.x))};
                         for (int st = 0; st < 2; ++st) {
                             double2 xi_t = rmul(0.5, xt[st]);
-                            double2 eta_t = st == s ? sm.etat[i] : __ldcg(P.X + st * NH + m);
+                            double2 eta_t = st == s ? sm.etat[i] : __ldcg(P.X + ((rhs & 1) * 2 + st) * NH + m);
                             double mask = sm.mk[i];
                             rotate(sm, i, sm.cosv[st][i], -sm.sinv[st][i], rmul(mask, eta_t), rmul(mask, xi_t),
                                    sm.f[st][0][i], sm.f[st][1][i]);
@@ -1225,7 +1291,7 @@ size_t workspace_layout(Params& P, unsigned char* base, bool hero) {
     P.counter = reinterpret_cast<unsigned*>(base);
     P.Y = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * YSTAGE));
     P.YB = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2048));
-    P.X = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * NH));
+    P.X = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH));
     if (hero) {
         P.R = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH * (1 + LAG)));
         P.fld = reinterpret_cast<float*>(take(sizeof(float) * 2 * NORD * NPTS));
@@ -1253,10 +1319,23 @@ ffi::Error launch(cudaStream_t stream, Params& P, ffi::AnyBuffer sched, ffi::Any
     int smem = sizeof(Shared) > sizeof(NetShared) ? sizeof(Shared) : sizeof(NetShared);
     cudaError_t error = cudaFuncSetAttribute(rollout_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
     if (error == cudaSuccess) error = cudaMemsetAsync(P.counter, 0, 8 * sizeof(unsigned), stream);
+    const int grid = JOBS + (nnet ? nnet + NESTED_CTAS : LAG * JOBS);
+#ifdef DNO_CLUSTER
+    // Clusters of 16 CTAs, the grid rounded up to whole clusters (the spare network CTAs return at once).
+    if (error == cudaSuccess) error = cudaFuncSetAttribute(rollout_kernel, cudaFuncAttributeNonPortableClusterSizeAllowed, 1);
+    cudaLaunchAttribute attributes[2];
+    attributes[0].id = cudaLaunchAttributeClusterDimension;
+    attributes[0].val.clusterDim.x = 16; attributes[0].val.clusterDim.y = 1; attributes[0].val.clusterDim.z = 1;
+    attributes[1].id = cudaLaunchAttributeCooperative;
+    attributes[1].val.cooperative = 1;
+    cudaLaunchConfig_t config = {dim3((grid + 15) / 16 * 16), dim3(nnet ? THREADS : 256), size_t(smem), stream, attributes, 2};
+    if (error == cudaSuccess) error = cudaLaunchKernelEx(&config, rollout_kernel, P);
+#else
     void* args[] = {&P};
     if (error == cudaSuccess)
-        error = cudaLaunchCooperativeKernel(reinterpret_cast<void*>(rollout_kernel), dim3(JOBS + (nnet ? nnet + NESTED_CTAS : LAG * JOBS)),
-                                            dim3(nnet ? THREADS : 256), args, smem, stream);
+        error = cudaLaunchCooperativeKernel(reinterpret_cast<void*>(rollout_kernel), dim3(grid), dim3(nnet ? THREADS : 256),
+                                            args, smem, stream);
+#endif
     return error == cudaSuccess ? ffi::Error::Success() : ffi::Error::Internal(cudaGetErrorString(error));
 }
 
