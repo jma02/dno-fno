@@ -14,12 +14,13 @@ Runtimes are one simulation, median of three runs.
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_a100_timing_T200_lag \
         --classical $L --model $L --xlim 1.0 4.75 --output accuracy-vs-runtime-lagged-a100
 
-H100, whose build uses the hardware tanh.approx in the network's GELU; the model's panels are rerun with it:
+H100, whose build uses the hardware tanh.approx in the network's GELU (the model's panels are rerun with it) and
+thread-block clusters for the solver's stage-local exchanges:
 
-    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_tanh \
-        --model outputs/final_paper_model_panel_T200_tanh --xlim 0.9 4.5 --output accuracy-vs-runtime-h100
-    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_lag_tanh \
-        --classical $L --model outputs/final_paper_model_panel_T200_lag_tanh --xlim 0.8 3.4 \
+    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_cluster \
+        --model outputs/final_paper_model_panel_T200_tanh --xlim 0.9 3.8 --output accuracy-vs-runtime-h100
+    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_lag_cluster \
+        --classical $L --model outputs/final_paper_model_panel_T200_lag_tanh --xlim 0.8 2.9 \
         --output accuracy-vs-runtime-lagged-h100
 """
 import argparse
@@ -28,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 from matplotlib.lines import Line2D
+from matplotlib.transforms import Bbox
 from matplotlib.ticker import LogLocator, NullLocator
 
 from style import AXIS, BLUE, INK_2, MUTED, TEXT_WIDTH, plt
@@ -65,13 +67,14 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     ax.axvline(seconds["M6"], color=AXIS, ls=":", lw=1, zorder=1)
     ax.plot(times, errors, color=MUTED, lw=1, zorder=2)
     ax.scatter(times, errors, s=22, color="white", edgecolors=MUTED, linewidths=1, zorder=3)
-    labels.append([ax.annotate(f"$M = {m}$" + ("" if sweep[str(m)]["finite"] == 32 else f" ({sweep[str(m)]['finite']}/32)"),
-                               (t, e), xytext=(5, 3), textcoords="offset points", color=INK_2, fontsize=7)
-                   for m, t, e in zip(ORDERS, times, errors, strict=True)])
+    row = [ax.annotate(f"$M = {m}$" + ("" if sweep[str(m)]["finite"] == 32 else f" ({sweep[str(m)]['finite']}/32)"),
+                       (t, e), xytext=(5, 3), textcoords="offset points", color=INK_2, fontsize=7)
+           for m, t, e in zip(ORDERS, times, errors, strict=True)]
     model_error = median_percent(model)
     ax.scatter(seconds["model"], model_error, s=90, marker="*", color=BLUE, edgecolors="white", linewidths=0.6, zorder=5)
-    ax.annotate(f"{model_error:.2g}%", (seconds["model"], model_error), xytext=(-6, -3), textcoords="offset points",
-                ha="right", va="top", color=INK_2, fontsize=7)
+    model_label = ax.annotate(f"{model_error:.2g}%", (seconds["model"], model_error), xytext=(-6, -3),
+                              textcoords="offset points", ha="right", va="top", color=INK_2, fontsize=7)
+    labels.append((ax, row, model_label, list(zip(times, errors)), (seconds["model"], model_error)))
     ax.set_title(title, loc="left", pad=3)
     ax.set_yscale("log")
     ax.yaxis.set_major_locator(LogLocator(base=10, numticks=12))
@@ -86,12 +89,37 @@ fig.legend(handles=[
     Line2D([], [], color=AXIS, ls=":", lw=1, label="reference solver ($M = 6$)"),
 ], loc="upper center", ncol=3, bbox_to_anchor=(0.5, 0.995))
 fig.canvas.draw()
-# Where two orders lie close in both runtime and error, the earlier label goes below left of its point.
-for row in labels:
+
+
+def marker_box(ax: plt.Axes, point: tuple[float, float], radius: float) -> Bbox:
+    """Square of half-width radius (points) around a data point, in display coordinates."""
+    x, y = ax.transData.transform(point)
+    r = radius * fig.dpi / 72
+    return Bbox.from_extents(x - r, y - r, x + r, y + r)
+
+
+# Where two orders lie close in both runtime and error, the earlier label goes below left of its point, as does an
+# order label over the star. The model's label then takes the first corner of the star clear of every order's label
+# and marker.
+for ax, row, model_label, points, star in labels:
     for label, following in zip(row, row[1:]):
         if label.get_window_extent().overlaps(following.get_window_extent()):
             label.xyann = (-5, -3)
             label.set(ha="right", va="top")
+    for label in row:
+        if label.get_window_extent().overlaps(marker_box(ax, star, 5)):
+            label.xyann = (-5, -3)
+            label.set(ha="right", va="top")
+    taken = [*(marker_box(ax, point, 4) for point in points), *(label.get_window_extent() for label in row)]
+    for xytext, ha, va in (((-6, -3), "right", "top"), ((6, 3), "left", "bottom"), ((6, -3), "left", "top"),
+                           ((-6, 3), "right", "bottom")):
+        model_label.xyann = xytext
+        model_label.set(ha=ha, va=va)
+        if not any(model_label.get_window_extent().overlaps(box) for box in taken):
+            break
+    else:
+        model_label.xyann = (-6, -3)
+        model_label.set(ha="right", va="top")
 out = Path(__file__).resolve().parent / args.output
 fig.savefig(out.with_suffix(".pdf"))
 fig.savefig(out.with_suffix(".png"))
