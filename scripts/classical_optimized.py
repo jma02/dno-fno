@@ -3,7 +3,8 @@ With network=hero_network(...), the same launch also evaluates the epoch-37 hero
 CTAs and adds it to the analytic M1 term (hero_optimized_rollout in the .cu file).
 
 Same equations, FP64 precision, pad-1 interleaved M1-M6 recurrence, 2N Bernoulli grid, four GL2 iterations,
-local integrating factors and spectral carry as the timed classical path
+local integrating factors and spectral carry as the timed classical path, except that each iteration after the first
+adds G_2 + ... + G_M (or the hero's correction) of the previous iteration's stages, so it runs behind the solver
 (rollout_if_trial(..., carry_spectral=True, local_if=True, predict_hat=classical_hat(..., backend="interleaved_cufftdx",
 pad_factor=1))). Batch one only. Saved-frame Gxi is evaluated afterwards exactly as rollout_if_trial does.
 
@@ -44,10 +45,10 @@ def workspace_bytes(hero: bool) -> int:
     """Counters plus 256-byte aligned buffers, as workspace_layout in the .cu file."""
     sizes = [16 * 2 * 2 * 4096, 16 * 2 * 2048, 16 * 2 * 2 * 513]
     if hero:
-        # R, nest and bs are sized for the two alternating buffers of a -DDNO_LAG_NET build.
+        # R, nest and bs alternate between two buffers.
         sizes += [2 * 16 * 2 * 2 * 513, 4 * 2 * 28 * 1024, 4 * 2 * 8 * 1024, 4 * 2 * 8 * 1024, 2 * 8 * 2 * 4 * 513,
                   4 * 2 * 28 * 1024, 2 * 8 * 2 * 14 * 513]
-    else:  # R, the helpers' transpose buffer and their G_2 + ... + G_M for a -DDNO_LAG_NET build
+    else:  # R, the helpers' transpose buffer and their G_2 + ... + G_M
         sizes += [2 * 16 * 2 * 2 * 513, 16 * 2 * 2 * 4096, 16 * 2 * 2 * 513]
     return 256 + sum(-(-size // 256) * 256 for size in sizes)
 

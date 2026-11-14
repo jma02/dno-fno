@@ -53,13 +53,9 @@ constexpr int JOBS = 32;
 constexpr int NPTS = 1024, WIDTH = 160, NCTX = 8, NNEST = 4, NORD = 28, NBR = NORD + NNEST, NFEAT = 7;
 constexpr int NSURF = 4;  // surface operators of eta among the features
 constexpr int NESTED_CTAS = 2 * (NNEST / 2);        // one per stage and nested-branch pair
-// DNO_LAG_NET: the network evaluates sweeps 0-3 of each step; sweep 0 waits for its own correction and sweep n >= 1
-// uses sweep n - 1's, so the network runs behind the solver. R, nest and bs alternate between two buffers.
-#ifdef DNO_LAG_NET
-constexpr unsigned LAG = 1;
-#else
-constexpr unsigned LAG = 0;
-#endif
+// The network (or, for M >= 2, the helper CTAs' G_2 + ... + G_M) evaluates sweeps 0-3 of each step; sweep 0 waits
+// for its own correction and sweep n >= 1 uses sweep n - 1's, so the correction runs behind the solver. R, nest and bs
+// alternate between two buffers.
 constexpr int NH = 513;       // half-spectrum modes of the 1024-point grid
 constexpr int MAXH = 32;      // owned half modes per CTA; the Nyquist mode 512 is identically zero and unowned
 constexpr int MAXORDER = 6;
@@ -89,7 +85,7 @@ struct Params {
     double2* X;              // [2 stage][513]
     unsigned* counter;       // [0] solver barrier, [1] network barrier, [2] stage spectra ready, [3] correction ready,
                              // [4] helper barrier
-    double2* Yh;             // DNO_LAG_NET helpers' transpose buffer, as Y
+    double2* Yh;             // helpers' transpose buffer, as Y
     double2* hc;             // [2 parity][2 stage][513] helpers' G_2 + ... + G_M
     int intervals, substeps;
     // Hero network (nnet = 0 for the classical solver).
@@ -636,7 +632,7 @@ __device__ void network(const Params& P, NetShared& sn) {
     __syncthreads();
     const float eta_mult = sn.consts[0], xi_mult = sn.consts[1], nested_recip = sn.consts[9];
     const int nnet = P.nnet;
-    const unsigned total = unsigned(P.intervals) * P.substeps * (LAG ? 4 : 5);
+    const unsigned total = unsigned(P.intervals) * P.substeps * 4;
     if (q >= nnet) {
         // Nested branches need only eta and their filtered xi, never the trunk, so they run on their own CTAs
         // outside the trunk barriers: inverse FFTs of (F_j, F_j+1) and eta, then forward, inner filter,
@@ -645,8 +641,8 @@ __device__ void network(const Params& P, NetShared& sn) {
         float* surface = reinterpret_cast<float*>(&sn.h2[0][0][0]);
         float2* branch = reinterpret_cast<float2*>(surface + NPTS);
         for (unsigned rhs = 0; rhs < total; ++rhs) {
-            const double2* R = P.R + (rhs & LAG) * 4 * NH + s * 2 * NH;
-            float2* nest = P.nest + (rhs & LAG) * 2 * NNEST * NH;
+            const double2* R = P.R + (rhs & 1) * 4 * NH + s * 2 * NH;
+            float2* nest = P.nest + (rhs & 1) * 2 * NNEST * NH;
             wait_count(P.counter + 2, JOBS * (rhs + 1));
             for (int k = tid; k < NPTS; k += blockDim.x) {
                 const int m = k <= NPTS / 2 ? k : NPTS - k;
@@ -738,7 +734,7 @@ __device__ void network(const Params& P, NetShared& sn) {
     float h1[2][2][4];  // [stage][mix tile][fragment]
     MARK_START();
     for (unsigned rhs = 0; rhs < total; ++rhs) {
-        const double2* R = P.R + (rhs & LAG) * 4 * NH;
+        const double2* R = P.R + (rhs & 1) * 4 * NH;
         wait_count(P.counter + 2, JOBS * (rhs + 1));
         NMARK(8);
         // N2: trunk head on 16 points of both stages: features, h1 = GELU(features Wproj), context = h1 Wcin.
@@ -960,7 +956,7 @@ __device__ void network(const Params& P, NetShared& sn) {
             for (int k = tid; k <= NPTS / 2; k += blockDim.x) {
                 float2 a, b;
                 separate(z, k, a, b);
-                __stcg(P.bs + (rhs & LAG) * NORD * NH + (s * (NORD / 2) + b0 / 2) * NH + k,
+                __stcg(P.bs + (rhs & 1) * NORD * NH + (s * (NORD / 2) + b0 / 2) * NH + k,
                        fadd2(fscale(a, __ldg(P.filters + b0 * NH + k)), fscale(b, __ldg(P.filters + (b0 + 1) * NH + k))));
             }
             __syncthreads();
@@ -1031,8 +1027,8 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
 
     unsigned phase = 0, rhs = 0;
     MARK_START();
-    // DNO_LAG_NET with M >= 2: CTAs JOBS.. are helpers with their own barrier and transpose buffer.
-    const bool lagseries = LAG && !P.nnet && order >= 2, helper = blockIdx.x >= JOBS;
+    // M >= 2: CTAs JOBS.. are helpers with their own barrier and transpose buffer.
+    const bool lagseries = !P.nnet && order >= 2, helper = blockIdx.x >= JOBS;
     if (helper && !lagseries) return;
     const unsigned producers = P.nnet ? P.nnet + NESTED_CTAS : JOBS;
 #ifdef DNO_CLUSTER
@@ -1079,9 +1075,9 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
                 if (P.nnet && m == oe && sm.modes[i] != 0) {
                     const int mode = sm.modes[i];
                     float2 correction = make_float2(0.0f, 0.0f);
-                    for (int b = 0; b < NORD / 2; ++b) correction = fadd2(correction, __ldcg(P.bs + (e & LAG) * NORD * NH + (s * (NORD / 2) + b) * NH + mode));
+                    for (int b = 0; b < NORD / 2; ++b) correction = fadd2(correction, __ldcg(P.bs + (e & 1) * NORD * NH + (s * (NORD / 2) + b) * NH + mode));
                     for (int j = 0; j < NNEST; ++j)
-                        correction = fadd2(correction, fscale(__ldcg(P.nest + (e & LAG) * 2 * NNEST * NH + (s * NNEST + j) * NH + mode),
+                        correction = fadd2(correction, fscale(__ldcg(P.nest + (e & 1) * 2 * NNEST * NH + (s * NNEST + j) * NH + mode),
                                                               __ldg(P.filters + (NORD + j) * NH + mode)));
                     correction = fscale(correction, __ldg(P.consts + 16));
                     sm.gsum[i] = cadd(sm.gsum[i], make_double2(correction.x, correction.y));
@@ -1114,7 +1110,7 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
     };
 
     if (helper) {
-        // DNO_LAG_NET helpers: G_2 + ... + G_M of each published stage state, which the solver's next sweep adds.
+        // Helpers: G_2 + ... + G_M of each published stage state, which the solver's next sweep adds.
         for (unsigned e = 0; e < unsigned(P.intervals) * P.substeps * 4; ++e) {
             wait_count(P.counter + 2, JOBS * (e + 1));
             for (int i = tid; i < nh; i += blockDim.x) {
@@ -1150,9 +1146,9 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
             __syncthreads();
             for (int iteration = 0; iteration < 5; ++iteration) {
                 // Network or helper evaluation this sweep publishes, and the one whose correction it adds.
-                const unsigned epub = LAG ? 4 * (rhs / 5) + iteration : rhs;
-                const unsigned euse = LAG && iteration ? epub - 1 : epub;
-                const bool publish = (P.nnet || lagseries) && !(LAG && iteration == 4);
+                const unsigned epub = 4 * (rhs / 5) + iteration;
+                const unsigned euse = iteration ? epub - 1 : epub;
+                const bool publish = (P.nnet || lagseries) && iteration < 4;
                 // Phase A: rotate the stage, transform eta, xi_x, G0 xi (DNO grid) and eta_x, xi_x (2N grid).
                 for (int i = tid; i < nh; i += blockDim.x) {
                     rotate(sm, i, sm.cosv[s][i], sm.sinv[s][i], sm.cand[0][i], sm.cand[1][i], sm.reta[i], sm.rxi[i]);
@@ -1160,8 +1156,8 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
                     sm.etat[i] = times_ik(sm.kv[i], sm.rxi[i]);   // temporarily i k xi
                     sm.gm[i] = times_ik(sm.kv[i], sm.reta[i]);    // temporarily i k eta
                     if (publish) {
-                        __stcg(P.R + (epub & LAG) * 4 * NH + (s * 2) * NH + sm.modes[i], sm.reta[i]);
-                        __stcg(P.R + (epub & LAG) * 4 * NH + (s * 2 + 1) * NH + sm.modes[i], sm.rxi[i]);
+                        __stcg(P.R + (epub & 1) * 4 * NH + (s * 2) * NH + sm.modes[i], sm.reta[i]);
+                        __stcg(P.R + (epub & 1) * 4 * NH + (s * 2 + 1) * NH + sm.modes[i], sm.rxi[i]);
                     }
                 }
                 if (publish) signal_count(P.counter + 2);
@@ -1293,14 +1289,14 @@ size_t workspace_layout(Params& P, unsigned char* base, bool hero) {
     P.YB = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2048));
     P.X = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH));
     if (hero) {
-        P.R = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH * (1 + LAG)));
+        P.R = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH * 2));
         P.fld = reinterpret_cast<float*>(take(sizeof(float) * 2 * NORD * NPTS));
         P.hin = reinterpret_cast<float*>(take(sizeof(float) * 2 * NCTX * NPTS));
         P.ctxout = reinterpret_cast<float*>(take(sizeof(float) * 2 * NCTX * NPTS));
-        P.nest = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * NNEST * NH * (1 + LAG)));
+        P.nest = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * NNEST * NH * 2));
         P.wf = reinterpret_cast<float*>(take(sizeof(float) * 2 * NORD * NPTS));
-        P.bs = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * (NORD / 2) * NH * (1 + LAG)));
-    } else if (LAG) {
+        P.bs = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * (NORD / 2) * NH * 2));
+    } else {
         P.R = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH * 2));
         P.Yh = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * YSTAGE));
         P.hc = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH));
@@ -1319,7 +1315,7 @@ ffi::Error launch(cudaStream_t stream, Params& P, ffi::AnyBuffer sched, ffi::Any
     int smem = sizeof(Shared) > sizeof(NetShared) ? sizeof(Shared) : sizeof(NetShared);
     cudaError_t error = cudaFuncSetAttribute(rollout_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
     if (error == cudaSuccess) error = cudaMemsetAsync(P.counter, 0, 8 * sizeof(unsigned), stream);
-    const int grid = JOBS + (nnet ? nnet + NESTED_CTAS : LAG * JOBS);
+    const int grid = JOBS + (nnet ? nnet + NESTED_CTAS : JOBS);
 #ifdef DNO_CLUSTER
     // Clusters of 16 CTAs, the grid rounded up to whole clusters (the spare network CTAs return at once).
     if (error == cudaSuccess) error = cudaFuncSetAttribute(rollout_kernel, cudaFuncAttributeNonPortableClusterSizeAllowed, 1);
