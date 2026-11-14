@@ -6,22 +6,11 @@ Runtimes are one simulation, median of three runs.
 
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py
 
--DDNO_LAG_NET builds (higher orders and the network lag one GL2 sweep), Ada and A100:
+H100, whose build uses the hardware tanh.approx in the network's GELU and thread-block clusters for the solver's
+stage-local exchanges; the series' trajectories match the RTX 6000 Ada's, and the model's panel is run on the H100:
 
-    L=outputs/final_paper_classical_kernel_T200_lag
-    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/final_paper_timing_ada_T200_lag \
-        --classical $L --model $L --xlim 0.8 3.8 --output accuracy-vs-runtime-lagged
-    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_a100_timing_T200_lag \
-        --classical $L --model $L --xlim 1.0 4.75 --output accuracy-vs-runtime-lagged-a100
-
-H100, whose build uses the hardware tanh.approx in the network's GELU (the model's panels are rerun with it) and
-thread-block clusters for the solver's stage-local exchanges:
-
-    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_cluster \
-        --model outputs/final_paper_model_panel_T200_tanh --xlim 0.9 3.8 --output accuracy-vs-runtime-h100
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_lag_cluster \
-        --classical $L --model outputs/final_paper_model_panel_T200_lag_tanh --xlim 0.8 2.9 \
-        --output accuracy-vs-runtime-lagged-h100
+        --model outputs/modal_h100_lag_model_panel/model_panel --xlim 0.8 2.9 --output accuracy-vs-runtime-h100
 """
 import argparse
 import json
@@ -45,12 +34,12 @@ def median_percent(record: dict) -> float:
 
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument("--timings", type=Path, default=ROOT / "outputs/final_paper_timing_ada_T200",
+parser.add_argument("--timings", type=Path, default=ROOT / "outputs/final_paper_timing_ada_T200_lag",
                     help="time_single_rollouts.py output, one <gpu>_<family>.json per family.")
-parser.add_argument("--classical", type=Path, default=ROOT / "outputs/final_paper_classical_kernel_T200")
-parser.add_argument("--model", type=Path, default=ROOT / "outputs/steep_stokes_figures_20261105/panel_retrained_epoch38_T200")
+parser.add_argument("--classical", type=Path, default=ROOT / "outputs/final_paper_classical_kernel_T200_lag")
+parser.add_argument("--model", type=Path, default=ROOT / "outputs/final_paper_classical_kernel_T200_lag")
 parser.add_argument("--output", default="accuracy-vs-runtime", help="Name of the PDF and PNG next to this script.")
-parser.add_argument("--xlim", type=float, nargs=2, default=(1.0, 5.2), help="Runtime axis range in seconds.")
+parser.add_argument("--xlim", type=float, nargs=2, default=(0.8, 3.8), help="Runtime axis range in seconds.")
 args = parser.parse_args()
 
 fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 4.6))
