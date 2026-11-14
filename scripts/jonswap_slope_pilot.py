@@ -33,7 +33,7 @@ from solver.gen_data.jonswap_tma import (  # noqa: E402
 )
 from solver.gen_data.jonswap_tma_sampling import (  # noqa: E402
     DEEP_DEPTH_BOUNDS, FINITE_DEPTH_BOUNDS, JONSWAP_TMA_PARAMETER_GROUPS, PEAK_WAVENUMBER_BOUNDS,
-    SHALLOW_DEPTH_WAVENUMBER_BOUNDS, SHALLOW_RELATIVE_HEIGHT_BOUNDS, JonswapTmaSample,
+    RELATIVE_HEIGHT_MAXIMUM, SHALLOW_DEPTH_WAVENUMBER_BOUNDS, JonswapTmaSample,
 )
 from solver.gen_data.pipeline.dno_target import compute_dno_target  # noqa: E402
 from solver.gen_data.pipeline.time_selection import floor_saved_time_grid  # noqa: E402
@@ -74,7 +74,7 @@ for group, (regime, gamma, right) in JONSWAP_TMA_PARAMETER_GROUPS.items():
                                     * np.sqrt(max(right, 1.0 - right)))
             frequencies = finite_depth_angular_frequency(np.asarray([peak, band.maximum_wavenumber]), depth=depth,
                                                          gravity=1.0)
-            if (height / (2.0 * depth) <= SHALLOW_RELATIVE_HEIGHT_BOUNDS[1]
+            if (height / (2.0 * depth) <= RELATIVE_HEIGHT_MAXIMUM
                     and frequencies[1] >= PAPER_RELATIVE_FREQUENCY_MAXIMUM * frequencies[0]):
                 break
         samples.append(JonswapTmaSample(JonswapTmaParameters(

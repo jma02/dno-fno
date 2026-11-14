@@ -8,12 +8,12 @@ import numpy as np
 
 from solver.gen_data.jonswap_tma import (
     PAPER_PEAK_ENHANCEMENTS,
-    PAPER_PEAK_STEEPNESS_MAXIMUM,
     PAPER_RELATIVE_FREQUENCY_MAXIMUM,
     PAPER_RIGHT_MOVING_FRACTIONS,
     PAPER_SHALLOW_PEAK_MODES,
     ResolvedBand,
     finite_depth_angular_frequency,
+    jonswap_tma_spectrum,
     positive_mode_wavenumbers,
 )
 from solver.gen_data.jonswap_tma_sampling import (
@@ -21,9 +21,9 @@ from solver.gen_data.jonswap_tma_sampling import (
     FINITE_DEPTH_BOUNDS,
     JONSWAP_TMA_PARAMETER_GROUPS,
     PEAK_WAVENUMBER_BOUNDS,
+    RELATIVE_HEIGHT_MAXIMUM,
     SHALLOW_DEPTH_WAVENUMBER_BOUNDS,
-    SHALLOW_RELATIVE_HEIGHT_BOUNDS,
-    SIGNIFICANT_HEIGHT_BOUNDS,
+    SLOPE_BOUNDS,
     JonswapTmaSample,
     sample_jonswap_tma_simulation,
 )
@@ -69,9 +69,17 @@ class JonswapTmaSamplingTest(unittest.TestCase):
                 self.assertEqual(
                     parameters.right_moving_fraction, right_moving_fraction
                 )
+                spectrum = jonswap_tma_spectrum(parameters, band=BAND)
+                slope = (
+                    parameters.significant_height
+                    / 4.0
+                    * np.sqrt(np.sum(spectrum.energy_fractions * spectrum.wavenumbers**2))
+                    * np.sqrt(max(right_moving_fraction, 1.0 - right_moving_fraction))
+                )
+                self.assertTrue(SLOPE_BOUNDS[0] <= slope <= SLOPE_BOUNDS[1])
                 self.assertLessEqual(
-                    parameters.peak_wavenumber * parameters.significant_height / 2.0,
-                    PAPER_PEAK_STEEPNESS_MAXIMUM,
+                    parameters.significant_height / (2.0 * parameters.depth),
+                    RELATIVE_HEIGHT_MAXIMUM,
                 )
                 self.assertLessEqual(
                     PEAK_WAVENUMBER_BOUNDS[0], parameters.peak_wavenumber
@@ -85,11 +93,6 @@ class JonswapTmaSamplingTest(unittest.TestCase):
                         <= parameters.peak_wavenumber * parameters.depth
                         <= SHALLOW_DEPTH_WAVENUMBER_BOUNDS[1]
                     )
-                    self.assertTrue(
-                        SHALLOW_RELATIVE_HEIGHT_BOUNDS[0]
-                        <= parameters.significant_height / (2.0 * parameters.depth)
-                        <= SHALLOW_RELATIVE_HEIGHT_BOUNDS[1]
-                    )
                 else:
                     depth_bounds = (
                         FINITE_DEPTH_BOUNDS
@@ -101,11 +104,6 @@ class JonswapTmaSamplingTest(unittest.TestCase):
                     )
                     self.assertTrue(
                         depth_bounds[0] <= parameters.depth <= depth_bounds[1]
-                    )
-                    self.assertTrue(
-                        SIGNIFICANT_HEIGHT_BOUNDS[0]
-                        <= parameters.significant_height
-                        <= SIGNIFICANT_HEIGHT_BOUNDS[1]
                     )
 
     def test_replay_is_bitwise_deterministic(self) -> None:

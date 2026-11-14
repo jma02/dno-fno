@@ -30,7 +30,7 @@ from solver.gen_data.jonswap_tma import (  # noqa: E402
 )
 from solver.gen_data.jonswap_tma_sampling import (  # noqa: E402
     DEEP_DEPTH_BOUNDS, FINITE_DEPTH_BOUNDS, JONSWAP_TMA_PARAMETER_GROUPS, PEAK_WAVENUMBER_BOUNDS,
-    SHALLOW_DEPTH_WAVENUMBER_BOUNDS, SHALLOW_RELATIVE_HEIGHT_BOUNDS, SIGNIFICANT_HEIGHT_BOUNDS, JonswapTmaSample,
+    SHALLOW_DEPTH_WAVENUMBER_BOUNDS, JonswapTmaSample,
 )
 from solver.gen_data.pipeline import trajectory_rollout  # noqa: E402
 from solver.gen_data.pipeline.time_selection import floor_saved_time_grid  # noqa: E402
@@ -38,6 +38,9 @@ from solver.gen_data.pipeline.trajectory_config import PAPER_ROLLOUT_NUMERICS  #
 from solver.gen_data.trajectory_family_adapters import construct_jonswap_tma_trajectory_batch  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
+# The 2026-11-12 survey draws the dataset's former H_s law with the k_p H_s / 2 cap raised.
+SIGNIFICANT_HEIGHT_BOUNDS = (0.005, 0.03)
+SHALLOW_RELATIVE_HEIGHT_BOUNDS = (0.03, 0.16)
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--edges", type=float, nargs="+", default=[0.06, 0.08, 0.09, 0.10, 0.11, 0.12, 0.14])
 parser.add_argument("--per-group", type=int, default=2, help="Seas per parameter group and steepness bin.")
