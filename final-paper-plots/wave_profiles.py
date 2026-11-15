@@ -10,11 +10,12 @@ from matplotlib.ticker import MaxNLocator
 from style import BLUE, GRID, INK_2, TEXT_WIDTH, plt
 
 ROOT = Path(__file__).resolve().parents[1]
-ARRAYS = ROOT / "outputs/paper_dataset_stokes_steep_20261104/arrays"
+ARRAYS = ROOT / "outputs/paper_dataset_jonswap_slope_20261114/arrays"
 # Dataset rows, chosen by browsing candidates per parameter group: the steepest deep and finite-depth Stokes waves with
 # the lowest carrier mode of their group; the steepest single Tanaka crest and a case with three well-separated crests;
 # the Benjamin-Feir simulation with the largest growth of max|eta| (n_c = 8, delta_n = 1) at its first and last frames;
-# and JONSWAP/TMA frames from the finite and deep regimes (gamma = 3.3, half right-moving).
+# and frame 100 of the JONSWAP/TMA simulations whose initial slope is closest to the median of their group (finite and
+# deep regimes, gamma = 3.3, half right-moving).
 PANELS = (
     ("Stokes", "deep water", 3597666),
     ("Stokes", "finite depth", 441223),
@@ -22,8 +23,8 @@ PANELS = (
     ("Tanaka", "three crests", 4721600),
     ("Benjamin–Feir", "initial state", 7994800),
     ("Benjamin–Feir", "modulated", 7994999),
-    ("JONSWAP/TMA", "finite depth", 12874700),
-    ("JONSWAP/TMA", "deep water", 14166700),
+    ("JONSWAP/TMA", "finite depth", 12441500),
+    ("JONSWAP/TMA", "deep water", 14608700),
 )
 
 eta = np.load(ARRAYS / "eta.npy", mmap_mode="r")

@@ -37,7 +37,7 @@ PEAK_WAVENUMBER_BOUNDS = (2.0, 12.0)
 FINITE_DEPTH_BOUNDS = (0.1, 1.5)
 DEEP_DEPTH_BOUNDS = (5.0, 25.0)
 SHALLOW_DEPTH_WAVENUMBER_BOUNDS = (0.2, 1.5)
-# Lower end: linear theory is about 10% off at T = 200 for a one-way sea. Upper end: where the dataset's adjustment and
+# Lower end: the series truncated at M = 2 has a median error of about 0.02% at T = 200 there (error ~ s^4-5). Upper end: where the dataset's adjustment and
 # production rejection starts on two-way seas (93% kept at 0.055-0.06, 81% at 0.06-0.065).
 SLOPE_BOUNDS = (0.02, 0.06)
 RELATIVE_HEIGHT_MAXIMUM = 0.16
