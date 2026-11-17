@@ -20,6 +20,7 @@ def compute_mode_balanced_loss(
     absolute_floor: float = 1e-24,
     huber_delta: float = 1.0,
     ratio_cap: float = 100.0,
+    sample_weight: jax.Array | None = None,
 ) -> jax.Array:
     """Compare complex DNO coefficients with soft balance over active modes.
 
@@ -36,7 +37,8 @@ def compute_mode_balanced_loss(
 
     The zero mode and modes above ``k_max`` are excluded.  Fourier
     transforms use forward normalization, making the floors independent of
-    grid resolution.
+    grid resolution.  ``sample_weight`` multiplies each sample's loss before
+    the batch mean.
     """
     real_dtype = eta.dtype
     eta_hat, prediction_hat, target_hat = (
@@ -76,4 +78,4 @@ def compute_mode_balanced_loss(
     per_sample_loss = jnp.sum(mode_weight * penalty, axis=-1) / jnp.maximum(
         active_weight, floor
     )
-    return jnp.mean(per_sample_loss)
+    return jnp.mean(per_sample_loss if sample_weight is None else sample_weight * per_sample_loss)

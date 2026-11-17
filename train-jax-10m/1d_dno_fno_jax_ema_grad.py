@@ -161,6 +161,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Physical-wavenumber cutoff for the target-relative data loss; full L2 metrics stay unfiltered.")
     parser.add_argument("--metric_interval", type=int, default=16,
                         help="Copy metrics to the host every N training or validation batches.")
+    parser.add_argument("--counter_propagating_weight", type=float, default=1.0,
+                        help="Training data and mode-balanced loss weight of rows with waves moving both ways "
+                        "(two-way JONSWAP/TMA seas, Tanaka crests moving both ways) relative to other rows; "
+                        "the weights are rescaled to mean 1 over training rows. Validation stays unweighted.")
     # Additional losses; a zero weight disables each one.
     parser.add_argument("--phase_mechanism_weight", type=float, default=0.0,
                         help="Weight of the momentum-production loss on every family.")
@@ -290,6 +294,7 @@ def build_loss_functions(
         batch_depth: jax.Array,
         family: jax.Array,
         *,
+        row_weight: jax.Array | None = None,
         collect_family_metrics: bool = False,
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, tuple[jax.Array, ...]]:
         eta, xi, gxi, batch_depth = map(training_dtype, (eta, xi, gxi, batch_depth))
@@ -317,7 +322,7 @@ def build_loss_functions(
             data_mask, target_hat.astype(jnp.complex128), 0.0,
         )) ** 2, axis=(1, 2)), 1e-12))
         per_row_data_loss = data_error_norm / jax.lax.stop_gradient(data_target_norm)
-        data_loss = jnp.mean(per_row_data_loss)
+        data_loss = jnp.mean(per_row_data_loss if row_weight is None else row_weight * per_row_data_loss)
         full_l2_loss = jnp.mean(error_norm / target_norm)
         family_metrics: tuple[jax.Array, ...] = ()
         if collect_family_metrics:
@@ -348,6 +353,7 @@ def build_loss_functions(
                 gxi_target=denorm_targets_jax(batch_targets)[..., 0],
                 depth=h_phys,
                 k_rfft=k_rfft_jax,
+                sample_weight=row_weight,
             )
         tangent_loss = jnp.float32(0.0)
         local_selected = jnp.float32(0.0)
@@ -447,6 +453,19 @@ def main() -> None:
     if not train_indices.size or not val_indices.size:
         parser.error("The selected fractions leave an empty training or validation split")
     stats = load_or_compute_stats(dataset_path, dataset, indices=train_indices)
+    row_weights = np.ones(family_ids.shape[0], dtype=np.float32)
+    if args.counter_propagating_weight != 1.0:
+        # Both directions present: two-way JONSWAP/TMA groups and the Tanaka groups whose crests move both ways.
+        group_ids = np.load(dataset_path / "parameter_group_id.npy", mmap_mode="r")
+        counter = np.concatenate([
+            np.char.endswith(chunk, "__right_0p5") | np.isin(chunk, ["main_m2_q1", "main_m3_q1", "main_m3_q2"])
+            for chunk in (np.asarray(group_ids[start:start + (1 << 20)]) for start in range(0, group_ids.shape[0], 1 << 20))
+        ])
+        share = float(np.mean(counter[train_indices]))
+        row_weights = (np.where(counter, args.counter_propagating_weight, 1.0)
+                       / (1.0 + share * (args.counter_propagating_weight - 1.0))).astype(np.float32)
+        print(f"Counter-propagating rows: {share:.1%} of training rows, weight {args.counter_propagating_weight:g}x "
+              f"the others ({row_weights[counter].max():.4f} vs {row_weights[~counter].max():.4f})")
     full_batches, remainder = divmod(train_indices.size, args.batch_size)
     train_steps_per_epoch = (
         full_batches + bool(remainder // n_devices) + bool(remainder % n_devices)
@@ -594,6 +613,7 @@ def main() -> None:
         gxi: jax.Array,
         batch_depth: jax.Array,
         family: jax.Array,
+        row_weight: jax.Array,
     ) -> tuple[WeightEMATrainState, jax.Array, dict[str, jax.Array]]:
         rollout_batch = None
         if args.rollout_training_weight > 0:
@@ -653,14 +673,14 @@ def main() -> None:
                 lambda _: (*map(jax.lax.stop_gradient, source_fields), jnp.float32(0.0)), None,
             )
             rollout_batch = (
-                rollout_scheduled, rollout_depth, family[:n_rollout], *rollout_fields,
+                rollout_scheduled, rollout_depth, family[:n_rollout], row_weight[:n_rollout], *rollout_fields,
             )
 
         def compute_training_loss(
             current_params: FlatParams,
         ) -> tuple[jax.Array, dict[str, jax.Array]]:
             data_loss, mode_loss, tangent_loss, mechanism_loss, tangent_fraction, full_l2_loss, _ = compute_loss_components(
-                current_params, eta, xi, gxi, batch_depth, family,
+                current_params, eta, xi, gxi, batch_depth, family, row_weight=row_weight,
             )
             physics_loss = jnp.asarray(0.0, dtype=training_dtype)
             mode_weight = args.mode_balanced_weight * jnp.minimum(
@@ -672,11 +692,11 @@ def main() -> None:
                 "train_l2_loss": full_l2_loss, "train_data_loss": data_loss,
             }
             if rollout_batch is not None:
-                scheduled, depth_sub, family_sub, eta_sub, xi_sub, target_sub, valid_fraction = rollout_batch
+                scheduled, depth_sub, family_sub, weight_sub, eta_sub, xi_sub, target_sub, valid_fraction = rollout_batch
                 rollout_loss, rollout_mode_loss, rollout_tangent_loss, rollout_mechanism_loss = jax.lax.cond(
                     scheduled,
                     lambda p: tuple(map(jnp.float64, compute_loss_components(
-                        p, eta_sub, xi_sub, target_sub, depth_sub, family_sub,
+                        p, eta_sub, xi_sub, target_sub, depth_sub, family_sub, row_weight=weight_sub,
                     )[:4])),
                     lambda _: (jnp.float64(0.0),) * 4, current_params,
                 )
@@ -752,7 +772,7 @@ def main() -> None:
             shard_map(
                 train_step,
                 mesh=mesh,
-                in_specs=(P(), P(), partition, partition, partition, partition, partition),
+                in_specs=(P(), P(), partition, partition, partition, partition, partition, partition),
                 out_specs=(P(), P(), P()),
                 check_rep=False,
             )
@@ -863,7 +883,7 @@ def main() -> None:
             device_count=n_devices,
         )
         return device_prefetch(
-            ((*batch[:4], family_ids[batch[4]]) for batch in batches),
+            ((*batch[:4], family_ids[batch[4]], row_weights[batch[4]]) for batch in batches),
             sharding=data_sharding,
         )
 
@@ -878,7 +898,7 @@ def main() -> None:
         val_batch_losses: list[tuple[float, ...]] = []
         val_batch_sizes: list[int] = []
         pending_val_losses: list[tuple[jax.Array, ...]] = []
-        for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b) in enumerate(
+        for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b, _) in enumerate(
             prefetch_batches(val_indices, None)
         ):
             val_batch_sizes.append(int(eta_b.shape[0]))
@@ -984,12 +1004,12 @@ def main() -> None:
             desc=f"Train {epoch:03d}",
             leave=False,
         )
-        for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b) in enumerate(train_bar, 1):
+        for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b, weight_b) in enumerate(train_bar, 1):
             batch_size = int(eta_b.shape[0])
             compiled_train_step = train_steps[P("batch") if batch_size % n_devices == 0 else P()]
             # Apply one optimizer update; the returned metrics are only for logging.
             training_state, batch_loss, batch_metrics = compiled_train_step(
-                training_state, train_rng, eta_b, xi_b, gxi_b, depth_b, family_b,
+                training_state, train_rng, eta_b, xi_b, gxi_b, depth_b, family_b, weight_b,
             )
             pending_train_metrics.append((batch_loss, batch_metrics, batch_size))
             if len(pending_train_metrics) < args.metric_interval and batch_index < train_steps_per_epoch:
