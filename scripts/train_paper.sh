@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Paper CS-DNO recipe. Existing checkpoints resume; use a new RUN_NAME to start from scratch.
+# Extra trainer flags are appended after the recipe and override it (e.g. --early_stopping_patience 0).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -34,5 +35,5 @@ uv run --no-sync python train-jax-10m/1d_dno_fno_jax_ema_grad.py \
   --rollout_training_weight 1 \
   --rollout_training_start_epoch 1 --rollout_training_ramp_epochs 1 \
   --rollout_training_interval 16 --rollout_training_microbatch 8 --rollout_training_steps 10 \
-  --output_root "$output_root" --run_name "$run_name"
+  --output_root "$output_root" --run_name "$run_name" "$@"
 printf '%s stopped after epoch %s\n' "$(date +%H:%M)" "$stop_after_epoch"
