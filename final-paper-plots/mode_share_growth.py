@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from style import AXIS, BLUE, INK_2, ORANGE, TEXT_WIDTH, plt
+from style import AXIS, BLUE, INK_2, TEXT_WIDTH, plt
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "outputs/jonswap_slope_panel_20261114/reference_four_T200"
@@ -40,11 +40,9 @@ for ax, (family, case, title, last) in zip(axes, PANELS, strict=True):
     share = shares(family)[[0, -1], case, :last]
     k = K[:last]
     grown = (share[0] < 1) & (share[1] >= 5)
-    for mask, color, size, alpha in ((~grown, AXIS, 8, 1.0), (grown, ORANGE, 16, 1.0)):
-        ax.vlines(k[mask], share.min(0)[mask], share.max(0)[mask], color=color, lw=0.7 if color == AXIS else 1.2, zorder=1)
-        ax.scatter(k[mask], share[0, mask], s=size, facecolors="white", edgecolors=INK_2 if color == AXIS else color,
-                   linewidths=0.8, zorder=2, alpha=alpha)
-        ax.scatter(k[mask], share[1, mask], s=size, color=BLUE if color == AXIS else color, zorder=3, alpha=alpha)
+    ax.vlines(k, share.min(0), share.max(0), color=AXIS, lw=0.7, zorder=1)
+    ax.scatter(k, share[0], s=8, facecolors="white", edgecolors=INK_2, linewidths=0.8, zorder=2)
+    ax.scatter(k, share[1], s=8, color=BLUE, zorder=3)
     ax.text(0.98, 0.97, "\n".join(f"$k = {k[m]}$: {share[0, m]:.2g}% → {share[1, m]:.2g}%" for m in np.flatnonzero(grown)),
             transform=ax.transAxes, ha="right", va="top", color=INK_2, fontsize=7, linespacing=1.4)
     ax.set(yscale="log", ylim=(1e-3, 3000), xlim=(0, last + 1), xlabel="Fourier mode $k$")
@@ -52,9 +50,7 @@ for ax, (family, case, title, last) in zip(axes, PANELS, strict=True):
     ax.set_title(title, loc="left", pad=3)
 axes[0].set_ylabel(r"share of $H_2$ (%)")
 fig.legend(handles=[plt.Line2D([], [], ls="none", marker="o", mfc="white", mec=INK_2, ms=3.5, label="$t = 0$"),
-                    plt.Line2D([], [], ls="none", marker="o", color=BLUE, ms=3.5, label="$t = 200$"),
-                    plt.Line2D([], [], ls="none", marker="o", color=ORANGE, ms=4.5,
-                               label=r"modes from under $1\%$ to $5\%$ or more")],
-           loc="upper center", ncol=3, bbox_to_anchor=(0.5, 0.995))
+                    plt.Line2D([], [], ls="none", marker="o", color=BLUE, ms=3.5, label="$t = 200$")],
+           loc="upper center", ncol=2, bbox_to_anchor=(0.5, 0.995))
 for extension in ("pdf", "png"):
     fig.savefig(Path(__file__).resolve().parent / f"mode_share_growth.{extension}")
