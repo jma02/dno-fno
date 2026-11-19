@@ -131,11 +131,11 @@ if __name__ == "__main__":
         summary["terminal_raw_percent"] = (100 * raw[-1]).tolist()
         summary["terminal_aligned_percent"] = (100 * aligned[-1]).tolist()
         summary["terminal_squared_error_removed_percent"] = (100 * fraction[-1]).tolist()
-        fig, (profile, error) = plt.subplots(2, 1, sharex=True, figsize=(TEXT_WIDTH, 3.25),
-                                            gridspec_kw={"height_ratios": (1.4, 1)})
-        fig.subplots_adjust(left=0.12, right=0.985, bottom=0.15, top=0.92, hspace=0.40)
+        fig, (profile, error) = plt.subplots(1, 2, sharex=True, figsize=(TEXT_WIDTH, 2.0))
+        fig.subplots_adjust(left=0.075, right=0.985, bottom=0.22, top=0.85, wspace=0.35)
         for ax in (profile, error):
             ax.axhline(0, color=GRID, lw=0.6, zorder=0)
+            ax.set_xlabel(r"$x$", labelpad=2)
         if np.any(completed):
             indices = np.flatnonzero(completed)
             representative = int(indices[np.argmin(np.abs(raw[-1, completed] - np.median(raw[-1, completed])))])
@@ -159,7 +159,6 @@ if __name__ == "__main__":
         profile.set_ylabel(r"$\eta$", labelpad=2)
         error.set_title("B.  Surface error after translation", loc="left", pad=3)
         error.set_ylabel(r"$\eta_{\rm aligned}-\eta_{\rm M6}$", labelpad=2)
-        error.set_xlabel(r"$x$", labelpad=2)
         error.set_xticks(np.linspace(0, length, 5), [r"$0$", r"$\pi/2$", r"$\pi$", r"$3\pi/2$", r"$2\pi$"])
         error.set_xlim(0, length)
     args.figure.parent.mkdir(parents=True, exist_ok=True)
