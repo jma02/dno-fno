@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from scripts.analyze_rollout_translation_decomposition import (
-    aligned_fields, compute_eta_alignment, compute_field_metrics,
+    compute_eta_alignment, compute_field_metrics,
 )
 
 
@@ -132,49 +132,30 @@ if __name__ == "__main__":
         summary["terminal_aligned_percent"] = (100 * aligned[-1]).tolist()
         summary["terminal_squared_error_removed_percent"] = (100 * fraction[-1]).tolist()
         plt.rcParams.update({"font.size": 9, "axes.titlesize": 10})
-        fig = plt.figure(figsize=(7.0, 5.2), layout="constrained")
-        grid = fig.add_gridspec(2, 2)
-        axes = [fig.add_subplot(grid[0, 0]), fig.add_subplot(grid[0, 1]), fig.add_subplot(grid[1, :])]
-        for ax in axes:
-            ax.spines[["top", "right"]].set_visible(False)
-            ax.grid(axis="y", alpha=0.18)
+        fig, ax = plt.subplots(figsize=(7.0, 3.2), layout="constrained")
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.grid(axis="y", alpha=0.18)
         if np.any(completed):
-            for values, label, color in ((raw, "MLP rollout", "#d95f02"),
-                                         (aligned, "After translation alignment", "#147d92")):
-                q = 100 * np.quantile(values[:, completed], [0.25, 0.5, 0.75], axis=1)
-                axes[0].plot(times[1:], q[1, 1:], label=label, color=color)
-                axes[0].fill_between(times[1:], q[0, 1:], q[2, 1:], color=color, alpha=0.18)
-            q = 100 * np.nanquantile(fraction[1:, completed], [0.25, 0.5, 0.75], axis=1)
-            axes[1].plot(times[1:], q[1], color="#147d92")
-            axes[1].fill_between(times[1:], q[0], q[2], color="#147d92", alpha=0.18)
             indices = np.flatnonzero(completed)
             representative = int(indices[np.argmin(np.abs(raw[-1, completed] - np.median(raw[-1, completed])))])
             ref, predicted = archive["truth_eta"][-1, representative], archive["pred_eta"][-1, representative]
-            shifted = aligned_fields(predicted[None], archive["shift"][-1, representative:representative + 1], length)[0]
             centered_x = (x - x[np.argmax(ref)] + length / 2) % length - length / 2
             order = np.argsort(centered_x)
-            for values, label, color, style in ((ref, "M6 reference", "#4c5359", "-"),
-                                               (predicted, "MLP rollout", "#d95f02", "-"),
-                                               (shifted, "Aligned MLP", "#147d92", "--")):
-                axes[2].plot(centered_x[order], values[order], label=label, color=color, linestyle=style)
+            for values, label, color in ((ref, "A. M6 reference", "#4c5359"),
+                                         (predicted, "B. MLP rollout", "#d95f02")):
+                ax.plot(centered_x[order], values[order], label=label, color=color)
             half_width = min(length / 2, max(8 * archive["depths"][representative],
                                            1.3 * abs(float(archive["shift"][-1, representative]))))
-            axes[2].set_xlim(-half_width, half_width)
-            axes[2].legend(frameon=False, fontsize=8)
+            ax.set_xlim(-half_width, half_width)
+            ax.legend(frameon=False, fontsize=9)
             summary["representative_simulation_id"] = int(archive["simulation_ids"][representative])
             for key, values in (("raw", raw), ("aligned", aligned), ("squared_error_removed", fraction)):
                 summary[f"terminal_{key}_median_percent"] = float(100 * np.nanmedian(values[-1, completed]))
                 summary[f"terminal_{key}_iqr_percent"] = (100 * np.nanquantile(values[-1, completed], [.25, .75])).tolist()
-            axes[0].legend(frameon=False, fontsize=8)
         else:
-            for ax in axes:
-                ax.text(.5, .5, "No complete valid rollout", ha="center", transform=ax.transAxes)
-        axes[0].set(xlabel="Time", ylabel="Relative surface error (%)", xlim=(0, times[-1]),
-                    yscale="log", title="Before and after alignment")
-        axes[1].set(xlabel="Time", ylabel="Squared error removed (%)", xlim=(0, times[-1]),
-                    ylim=(0, 100), title="Error removed by translation")
-        axes[2].set(xlabel="Distance from reference crest", ylabel="Surface elevation", title=f"Representative profile at T = {times[-1]:g}")
-        fig.suptitle("Isolated Tanaka waves", fontsize=11)
+            ax.text(.5, .5, "No complete valid rollout", ha="center", transform=ax.transAxes)
+        ax.set(xlabel="Distance from reference crest", ylabel="Surface elevation",
+               title=f"Tanaka wave at T = {times[-1]:g}")
     args.figure.parent.mkdir(parents=True, exist_ok=True)
     for extension in ("pdf", "png"):
         fig.savefig(args.figure.with_suffix(f".{extension}"), dpi=200)
