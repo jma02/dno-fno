@@ -55,7 +55,7 @@ from translation_tangent_regularizer import compute_phase_mechanism_loss, comput
 from mode_balanced_regularizer import compute_mode_balanced_loss  # noqa: E402
 
 from dno_net_v2 import CraigSulemBlock, CraigSulemDNO, DepthAwareMultiplier  # noqa: E402
-from fno1d import FNO1d  # noqa: E402
+from fno1d import FNO1d, MLP1d  # noqa: E402
 from checkpoint_util import CheckpointMetadata, WeightEMATrainState, save_checkpoint, training_counter_values  # noqa: E402
 
 
@@ -75,7 +75,7 @@ def subsample_family_indices(
 def build_parser() -> argparse.ArgumentParser:
     # Model, dataset, and optimizer options.
     parser = argparse.ArgumentParser(description="Train a 1D JAX neural DNO surrogate with gradient EMA.")
-    parser.add_argument("--model", choices=("fno", "cs_dno"), default="fno")
+    parser.add_argument("--model", choices=("fno", "cs_dno", "mlp"), default="fno")
     parser.add_argument(
         "--cs_n_polys",
         type=int,
@@ -100,6 +100,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Dataset directory containing the saved .npy arrays.",
     )
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--families", nargs="+", choices=tuple(f.name.lower() for f in PhysicalFamilyId),
+                        help="Use every saved training/validation row from only these wave families.")
     parser.add_argument("--train_fraction", type=float, default=1.0,
                         help="Fixed seeded fraction of training rows retained per family.")
     parser.add_argument("--validation_fraction", type=float, default=1.0,
@@ -223,6 +225,8 @@ def build_apply_model(
 ) -> Callable[..., Any]:
     def apply_model(variables: dict[str, Any], inputs: jax.Array, depth: jax.Array,
                     *, return_baseline: bool = False) -> Any:
+        if args.model == "mlp":
+            return model.apply(variables, inputs, depth, return_baseline=return_baseline)
         if args.model != "cs_dno":
             prediction = cast(jax.Array, model.apply(variables, inputs, depth))
             return (prediction, jnp.zeros_like(prediction)) if return_baseline else prediction
@@ -410,7 +414,7 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     schedule_epochs = args.schedule_epochs or args.epochs
-    if args.model == "cs_dno" and args.norm != "scale":
+    if args.model in ("cs_dno", "mlp") and args.norm != "scale":
         parser.error("CS residual normalization requires --norm scale")
     start_time = perf_counter()
 
@@ -448,11 +452,15 @@ def main() -> None:
     family_ids = np.load(dataset_path / "family_id.npy", mmap_mode="r")
     nx = int(dataset["x"].shape[0])
     train_indices, val_indices, _ = build_dataset_split_indices(dataset)
+    if args.families:
+        selected_families = [PhysicalFamilyId[name.upper()] for name in args.families]
+        train_indices = train_indices[np.isin(family_ids[train_indices], selected_families)]
+        val_indices = val_indices[np.isin(family_ids[val_indices], selected_families)]
     train_indices = subsample_family_indices(train_indices, family_ids, args.train_fraction, args.seed)
     val_indices = subsample_family_indices(val_indices, family_ids, args.validation_fraction, args.seed + 1)
     if not train_indices.size or not val_indices.size:
         parser.error("The selected fractions leave an empty training or validation split")
-    stats = load_or_compute_stats(dataset_path, dataset, indices=train_indices)
+    stats = load_or_compute_stats(run_dir if args.families else dataset_path, dataset, indices=train_indices)
     row_weights = np.ones(family_ids.shape[0], dtype=np.float32)
     if args.counter_propagating_weight != 1.0:
         # Both directions present: two-way JONSWAP/TMA groups and the Tanaka groups whose crests move both ways.
@@ -519,6 +527,9 @@ def main() -> None:
             eta_scale=eta_scale,
             target_scale=target_scale,
         )
+    elif args.model == "mlp":
+        model = MLP1d(width=args.width, n_blocks=args.n_blocks, domain_length=domain_length,
+                      eta_scale=eta_scale, xi_scale=xi_scale, target_scale=target_scale)
     else:
         model = FNO1d(
             modes=args.modes,
@@ -939,6 +950,8 @@ def main() -> None:
         }
         family_totals = np.sum(losses[:, 7:] * np.asarray(val_batch_sizes)[:, None], axis=0).reshape(-1, 5)
         for family_id, (count, relative, residual, wins, data_sum) in zip(PhysicalFamilyId, family_totals):
+            if count == 0:
+                continue
             prefix = f"val_{family_id.name.lower()}"
             metrics[f"{prefix}_l2_loss"] = float(relative / count)
             metrics[f"{prefix}_baseline_ratio_floored"] = float(residual / count)

@@ -4,6 +4,37 @@ import jax.numpy as jnp
 from flax import linen as nn
 
 
+class MLP1d(nn.Module):
+    """Global feed-forward correction to the analytic G0+G1 DNO."""
+    width: int
+    n_blocks: int = 2
+    domain_length: float = 2.0 * jnp.pi
+    xi_scale: float = 1.0
+    eta_scale: float = 1.0
+    target_scale: float = 1.0
+
+    @nn.compact
+    def __call__(
+        self, inputs: jnp.ndarray, depth: jnp.ndarray, *, return_baseline: bool = False,
+    ) -> jnp.ndarray | tuple[jnp.ndarray, jnp.ndarray]:
+        from dno_net_v2 import CraigSulemDNO
+
+        batch_size, grid_size, _ = inputs.shape
+        # Only its parameter-free analytic methods are used; no CS feature network is built.
+        analytic = CraigSulemDNO(
+            width=0, surface_feature_scales=(), domain_length=self.domain_length,
+            eta_scale=self.eta_scale, xi_scale=self.xi_scale, target_scale=self.target_scale,
+        )
+        baseline = (analytic._linear_baseline(inputs[..., 1], depth)
+                    + analytic._g1_baseline(inputs[..., 0], inputs[..., 1], depth))[..., None]
+        hidden = jnp.concatenate((inputs.reshape(batch_size, -1), depth), axis=-1)
+        for block in range(self.n_blocks):
+            hidden = nn.tanh(nn.Dense(self.width, name=f"hidden_{block}")(hidden))
+        correction = nn.Dense(grid_size, kernel_init=nn.initializers.zeros, name="output")(hidden)
+        prediction = baseline + correction[..., None]
+        return (prediction, baseline) if return_baseline else prediction
+
+
 class SpectralConv1d(nn.Module):
     """1D Fourier layer that keeps a fixed number of low modes."""
     in_channels: int

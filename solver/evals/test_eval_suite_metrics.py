@@ -34,7 +34,7 @@ from solver.evals.eval_suite import (  # noqa: E402
 from solver.evals.model_rollout import LoadedRun, build_predict_gxi_batched, load_run  # noqa: E402
 from solver.solvers.dno_series_jax import _dno_series_hat, dno_series_eval  # noqa: E402
 from dno_net_v2 import CraigSulemDNO  # noqa: E402
-from fno1d import SpectralConv1d  # noqa: E402
+from fno1d import MLP1d, SpectralConv1d  # noqa: E402
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
 from solver.gen_data.pipeline.batch_storage import save_completed_batch  # noqa: E402
@@ -46,6 +46,44 @@ from solver.gen_data.pipeline.types import (  # noqa: E402
 
 
 class ComputeMetricsTest(unittest.TestCase):
+    def test_mlp_baseline_gradients_and_restored_predictor(self) -> None:
+        nx, length = 32, 2 * np.pi
+        grid = jnp.arange(nx, dtype=jnp.float32) * (2 * jnp.pi / nx)
+        inputs = jnp.stack((0.03 * jnp.cos(grid), 0.1 * jnp.sin(2 * grid)), axis=-1)[None]
+        depth = jnp.log(jnp.asarray([[0.4]], dtype=jnp.float32))
+        model = MLP1d(width=8, n_blocks=2, domain_length=length,
+                      eta_scale=0.4, xi_scale=0.7, target_scale=1.5)
+        params: dict[str, Any] = dict(model.init(jax.random.PRNGKey(4), inputs, depth)["params"])
+        self.assertEqual(set(params), {"hidden_0", "hidden_1", "output"})
+        prediction, baseline = model.apply({"params": params}, inputs, depth, return_baseline=True)
+        np.testing.assert_array_equal(prediction, baseline)
+        k = jnp.arange(nx // 2 + 1, dtype=jnp.float64)
+        reference = dno_series_eval(inputs[..., 0] * 0.4, inputs[..., 1] * 0.7,
+                                    k, jnp.exp(depth), order=1, pad_factor=2)
+        np.testing.assert_allclose(prediction[..., 0] * 1.5, reference, rtol=2e-5, atol=1e-7)
+        gradient = jax.grad(lambda tree: jnp.mean(jnp.square(
+            cast(jax.Array, model.apply({"params": tree}, inputs, depth)),
+        )))(params)
+        self.assertTrue(all(np.isfinite(leaf).all() for leaf in jax.tree.leaves(gradient)))
+        self.assertGreater(float(jnp.linalg.norm(gradient["output"]["kernel"])), 0.0)
+        params["output"]["kernel"] = 0.02 * jax.random.normal(
+            jax.random.PRNGKey(9), params["output"]["kernel"].shape, dtype=jnp.float32,
+        )
+        expected = cast(jax.Array, model.apply({"params": params}, inputs, depth))[..., 0] * 1.5
+        expected -= expected.mean(axis=-1, keepdims=True)
+        config = {"model": "mlp", "norm": "scale", "width": 8, "n_blocks": 2,
+                  "domain_length": length, "eta_scale": 0.4, "xi_scale": 0.7, "target_scale": 1.5}
+        stats = {"feature_absmax": [0.4, 0.7], "target_absmax": 1.5}
+        with patch("solver.evals.model_rollout.Path.read_text", side_effect=[
+            json.dumps(config), json.dumps({"epoch": 1, "stats": stats}),
+        ]), patch("solver.evals.model_rollout.checkpoints.restore_checkpoint", return_value={
+            "params": params,
+        }), patch("solver.evals.model_rollout.ocp.PyTreeCheckpointer"):
+            restored = load_run("/tmp/dno-mlp-loader-test", checkpoint="weight_ema")
+        actual = build_predict_gxi_batched(restored)(inputs[..., 0] * 0.4, inputs[..., 1] * 0.7, depth)
+        self.assertEqual(actual.shape, (1, nx))
+        np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=1e-7)
+
     def test_classical_terms_match_native_fields_and_preserve_sum(self) -> None:
         from scripts.benchmark_classical import classical_hat
 

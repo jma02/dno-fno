@@ -25,7 +25,7 @@ for _directory in (
         sys.path.insert(0, str(_directory))
 
 from dno_net_v2 import CraigSulemDNO  # noqa: E402
-from fno1d import FNO1d  # noqa: E402
+from fno1d import FNO1d, MLP1d  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
 from solver.solvers.dno_series_jax import myfft, myifft  # noqa: E402
 
@@ -54,7 +54,7 @@ def load_run(
     checkpoint_dir: str | Path | None = None,
     domain_length_override: float | None = None,
 ) -> LoadedRun:
-    """Restore a JAX FNO or fixed CS-DNO training checkpoint."""
+    """Restore a JAX FNO, CS-DNO, or feed-forward correction checkpoint."""
     run_dir = Path(run_dir).resolve()
     config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
     if domain_length_override is not None:
@@ -102,6 +102,13 @@ def load_run(
             domain_length=float(config["domain_length"]),
             xi_scale=float(config["xi_scale"]),
             eta_scale=float(config["eta_scale"]),
+            target_scale=float(config["target_scale"]),
+        )
+    elif model_name == "mlp":
+        model = MLP1d(
+            width=int(config["width"]), n_blocks=int(config["n_blocks"]),
+            domain_length=float(config["domain_length"]),
+            eta_scale=float(config["eta_scale"]), xi_scale=float(config["xi_scale"]),
             target_scale=float(config["target_scale"]),
         )
     elif model_name == "fno":

@@ -58,6 +58,7 @@ def trainer_loss(data_k_max: float = np.inf, domain_length: float = 2 * np.pi) -
     namespace: dict[str, Any] = {
         "jax": jax, "jnp": jnp, "args": SimpleNamespace(data_k_max=data_k_max),
         "PhysicalFamilyId": PhysicalFamilyId, "collect_family_metrics": True, "domain_length": domain_length,
+        "row_weight": None,
     }
     exec(compile(ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])),
                  "trainer_data_loss", "exec"), namespace)
@@ -219,6 +220,16 @@ def test_family_metrics_recombine_uneven_counts_and_isolate_nan() -> None:
             np.testing.assert_allclose(list(sharded.values()), list(full_record.values()), rtol=1e-12)
     np.testing.assert_allclose(sum(value for key, value in full_record.items()
                                   if key.endswith("data_loss_share")), 1.0)
+    for family_id in PhysicalFamilyId:
+        selected = family == family_id
+        _, (_, values) = losses(prediction[selected], target[selected], baseline[selected], family[selected])
+        with np.errstate(divide="raise", invalid="raise"):
+            record = aggregate(np.concatenate((np.zeros(7), np.asarray(values)))[None], [int(selected.sum())])
+        prefix = f"val_{family_id.name.lower()}"
+        assert len(record) == 4 and all(key.startswith(prefix) for key in record)
+        assert all(np.isfinite(value) for value in record.values())
+        np.testing.assert_allclose(record[f"{prefix}_l2_loss"], full_record[f"{prefix}_l2_loss"])
+        np.testing.assert_allclose(record[f"{prefix}_data_loss_share"], 1.0)
     failed_loss, (_, failed) = losses(prediction.at[0, 0, 0].set(jnp.nan), target, baseline, family)
     failed_metrics = np.asarray(failed).reshape(-1, 5)
     assert jnp.isnan(failed_loss)
