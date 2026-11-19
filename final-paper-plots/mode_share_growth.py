@@ -1,5 +1,5 @@
-"""Share of the quadratic energy H_2 in each Fourier mode at t = 0 and t = 200 in two reference simulations, where modes
-that start with under 1% end with several percent.
+"""Change from t = 0 to t = 200 of each Fourier mode's share of the quadratic energy H_2 in two reference simulations,
+where modes that start with under 1% end with several percent.
 
 Benjamin-Feir case 8 and the shallow JONSWAP/TMA case 23 of the panel. Also prints, for every family, the share of
 energy that moves between modes by t = 200 and how many simulations have a mode going from under 1% to 5% or more.
@@ -10,11 +10,11 @@ from pathlib import Path
 
 import numpy as np
 
-from style import AXIS, BLUE, INK_2, TEXT_WIDTH, plt
+from style import BLUE, GRID, INK_2, MUTED, TEXT_WIDTH, plt
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "outputs/jonswap_slope_panel_20261114/reference_four_T200"
-PANELS = (("benjamin_feir", 8, "Benjamin–Feir", 40), ("jonswap_tma", 23, "JONSWAP/TMA, shallow", 72))
+PANELS = (("benjamin_feir", 8, "Benjamin–Feir", 25), ("jonswap_tma", 23, "JONSWAP/TMA, shallow", 72))
 K = np.arange(1, 129)
 
 
@@ -34,23 +34,20 @@ for family in ("stokes", "tanaka", "benjamin_feir", "jonswap_tma"):
     grown = ((share[0] < 1) & (share[-1] >= 5)).any(-1)
     print(f"{family}: energy moved by t=200 median {np.median(moved):.1f}%, a mode from <1% to >=5%: {grown.sum()}/32")
 
-fig, axes = plt.subplots(1, 2, figsize=(TEXT_WIDTH, 2.3), sharey=True)
-fig.subplots_adjust(left=0.08, right=0.985, top=0.8, bottom=0.19, wspace=0.08)
+fig, axes = plt.subplots(1, 2, figsize=(TEXT_WIDTH, 2.3), sharey=False)
+fig.subplots_adjust(left=0.085, right=0.985, top=0.9, bottom=0.19, wspace=0.16)
 for ax, (family, case, title, last) in zip(axes, PANELS, strict=True):
     share = shares(family)[[0, -1], case, :last]
     k = K[:last]
     grown = (share[0] < 1) & (share[1] >= 5)
-    ax.vlines(k, share.min(0), share.max(0), color=AXIS, lw=0.7, zorder=1)
-    ax.scatter(k, share[0], s=8, facecolors="white", edgecolors=INK_2, linewidths=0.8, zorder=2)
-    ax.scatter(k, share[1], s=8, color=BLUE, zorder=3)
+    change = share[1] - share[0]
+    ax.axhline(0, color=GRID, lw=0.6, zorder=0)
+    ax.bar(k, change, width=0.8, color=np.where(change > 0, BLUE, MUTED))
     ax.text(0.98, 0.97, "\n".join(f"$k = {k[m]}$: {share[0, m]:.2g}% → {share[1, m]:.2g}%" for m in np.flatnonzero(grown)),
             transform=ax.transAxes, ha="right", va="top", color=INK_2, fontsize=7, linespacing=1.4)
-    ax.set(yscale="log", ylim=(1e-3, 3000), xlim=(0, last + 1), xlabel="Fourier mode $k$")
-    ax.set_yticks([1e-2, 1, 100], ["0.01", "1", "100"])
+    ax.set(xlim=(0, last + 1), xlabel="Fourier mode $k$")
     ax.set_title(title, loc="left", pad=3)
-axes[0].set_ylabel(r"share of $H_2$ (%)")
-fig.legend(handles=[plt.Line2D([], [], ls="none", marker="o", mfc="white", mec=INK_2, ms=3.5, label="$t = 0$"),
-                    plt.Line2D([], [], ls="none", marker="o", color=BLUE, ms=3.5, label="$t = 200$")],
-           loc="upper center", ncol=2, bbox_to_anchor=(0.5, 0.995))
+axes[0].set_ylabel(r"$\Delta$ share of $H_2$, $t = 0 \to 200$ (pp)")
+
 for extension in ("pdf", "png"):
     fig.savefig(Path(__file__).resolve().parent / f"mode_share_growth.{extension}")
