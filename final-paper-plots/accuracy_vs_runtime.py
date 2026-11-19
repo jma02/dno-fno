@@ -10,7 +10,8 @@ H100, whose build uses the hardware tanh.approx in the network's GELU and thread
 stage-local exchanges; the series' trajectories match the RTX 6000 Ada's, and the model's panel is run on the H100:
 
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_lag_cluster \
-        --model outputs/modal_h100_lag_model_panel/model_panel --xlim 0.8 2.9 --output accuracy-vs-runtime-h100
+        --model outputs/modal_h100_lag_model_panel/model_panel --jonswap-classical outputs/final_paper_classical_kernel_T200_lag \
+        --xlim 0.8 2.9 --output accuracy-vs-runtime-h100
 """
 import argparse
 import json
@@ -36,8 +37,13 @@ def median_percent(record: dict) -> float:
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--timings", type=Path, default=ROOT / "outputs/final_paper_timing_ada_T200_lag",
                     help="time_single_rollouts.py output, one <gpu>_<family>.json per family.")
-parser.add_argument("--classical", type=Path, default=ROOT / "outputs/final_paper_classical_kernel_T200_lag")
-parser.add_argument("--model", type=Path, default=ROOT / "outputs/final_paper_classical_kernel_T200_lag")
+parser.add_argument("--classical", type=Path, default=ROOT / "outputs/final_paper_classical_kernel_T200_lag",
+                    help="Classical panel of the Stokes, Tanaka and Benjamin-Feir test cases.")
+parser.add_argument("--jonswap-classical", type=Path,
+                    default=ROOT / "outputs/jonswap_slope_panel_20261114/classical_T200_lag",
+                    help="Classical panel of the JONSWAP/TMA test cases.")
+parser.add_argument("--model", type=Path, default=ROOT / "outputs/jonswap_slope_panel_20261114/retrain_epoch40",
+                    help="Panel of the model ('hero' order), one <family>.json per family.")
 parser.add_argument("--output", default="accuracy-vs-runtime", help="Name of the PDF and PNG next to this script.")
 parser.add_argument("--xlim", type=float, nargs=2, default=(0.8, 3.8), help="Runtime axis range in seconds.")
 args = parser.parse_args()
@@ -49,7 +55,8 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     methods = json.loads(next(args.timings.glob(f"*_{family}.json")).read_text())["families"][family]["methods"]
     seconds = {name.split("_")[0] if name.startswith("M") else "model": float(np.median(record["seconds"]))
                for name, record in methods.items()}
-    sweep = json.loads((args.classical / f"{family}.json").read_text())["orders"]
+    sweep = json.loads(((args.jonswap_classical if family == "jonswap_tma" else args.classical)
+                        / f"{family}.json").read_text())["orders"]
     model = json.loads((args.model / f"{family}.json").read_text())["orders"]["hero"]
     times = [seconds[f"M{m}"] for m in ORDERS]
     errors = [median_percent(sweep[str(m)]) for m in ORDERS]
