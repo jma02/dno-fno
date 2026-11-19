@@ -119,7 +119,8 @@ if __name__ == "__main__":
         from solver.evals.eval_suite import _write_json
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "final-paper-plots"))
-    from style import BLUE, GRID, INK_2, TEXT_WIDTH, plt
+    from matplotlib.ticker import MaxNLocator
+    from style import BLUE, GRID, INK_2, ORANGE, TEXT_WIDTH, plt
 
     summary = json.loads(summary_path.read_text())
     with np.load(archive_path) as archive:
@@ -131,30 +132,41 @@ if __name__ == "__main__":
         summary["terminal_raw_percent"] = (100 * raw[-1]).tolist()
         summary["terminal_aligned_percent"] = (100 * aligned[-1]).tolist()
         summary["terminal_squared_error_removed_percent"] = (100 * fraction[-1]).tolist()
-        fig, profile = plt.subplots(figsize=(TEXT_WIDTH, 2.25))
-        fig.subplots_adjust(left=0.075, right=0.985, bottom=0.20, top=0.88)
-        profile.axhline(0, color=GRID, lw=0.6, zorder=0)
-        profile.set_xlabel(r"$x$", labelpad=2)
-        if np.any(completed):
-            indices = np.flatnonzero(completed)
-            representative = int(indices[np.argmin(np.abs(raw[-1, completed] - np.median(raw[-1, completed])))])
-            ref, predicted = archive["truth_eta"][-1, representative], archive["pred_eta"][-1, representative]
-            profile.fill_between(x, 0, predicted, color=BLUE, alpha=0.10, lw=0)
-            profile.plot(x, ref, color=INK_2, label="M6 reference")
-            profile.plot(x, predicted, color=BLUE, ls="--", label="MLP rollout")
-            profile.legend(loc="upper right")
-            profile.text(1, 1, rf"$h={archive['depths'][representative]:.3g},\quad t={times[-1]:g}$",
-                         transform=profile.transAxes, ha="right", va="bottom", color=INK_2, fontsize=7.5)
-            summary["representative_simulation_id"] = int(archive["simulation_ids"][representative])
-            for key, values in (("raw", raw), ("aligned", aligned), ("squared_error_removed", fraction)):
-                summary[f"terminal_{key}_median_percent"] = float(100 * np.nanmedian(values[-1, completed]))
-                summary[f"terminal_{key}_iqr_percent"] = (100 * np.nanquantile(values[-1, completed], [.25, .75])).tolist()
-        else:
-            profile.text(.5, .5, "No complete valid rollout", ha="center", transform=profile.transAxes)
-        profile.set_title("Tanaka wave profiles", loc="left", pad=3)
-        profile.set_ylabel(r"$\eta$", labelpad=2)
-        profile.set_xticks(np.linspace(0, length, 5), [r"$0$", r"$\pi/2$", r"$\pi$", r"$3\pi/2$", r"$2\pi$"])
-        profile.set_xlim(0, length)
+        # The median-error case on the whole domain, and its crest enlarged with the alignment shift s marked and the
+        # MLP profile moved back by s.
+        indices = np.flatnonzero(completed)
+        representative = int(indices[np.argmin(np.abs(raw[-1, completed] - np.median(raw[-1, completed])))])
+        ref, predicted = archive["truth_eta"][-1, representative], archive["pred_eta"][-1, representative]
+        shift = float(archive["shift"][-1, representative])
+        moved = np.interp(x, x - shift, predicted, period=length)
+        summary["representative_simulation_id"] = int(archive["simulation_ids"][representative])
+        for key, values in (("raw", raw), ("aligned", aligned), ("squared_error_removed", fraction)):
+            summary[f"terminal_{key}_median_percent"] = float(100 * np.nanmedian(values[-1, completed]))
+            summary[f"terminal_{key}_iqr_percent"] = (100 * np.nanquantile(values[-1, completed], [.25, .75])).tolist()
+        fig, (whole, crest) = plt.subplots(1, 2, figsize=(TEXT_WIDTH, 2.1), width_ratios=(1.75, 1))
+        fig.subplots_adjust(left=0.075, right=0.985, bottom=0.19, top=0.86, wspace=0.18)
+        peak = float(x[np.argmax(ref)])
+        window = (peak - 0.42, peak + 0.42)
+        for ax in (whole, crest):
+            ax.axhline(0, color=GRID, lw=0.6, zorder=0)
+            ax.plot(x, ref, color=INK_2, label="M6 reference")
+            ax.plot(x, predicted, color=BLUE, label="MLP rollout")
+            ax.set_xlabel(r"$x$", labelpad=1)
+        crest.plot(x, moved, color=ORANGE, ls=(0, (1.2, 1.6)), lw=1.3, label=r"MLP moved back by $s$")
+        top = 1.06 * float(max(ref.max(), predicted.max()))
+        whole.axvspan(*window, color=GRID, alpha=0.45, lw=0, zorder=0)
+        whole.set_xticks(np.linspace(0, length, 5), [r"$0$", r"$\pi/2$", r"$\pi$", r"$3\pi/2$", r"$2\pi$"])
+        whole.set(xlim=(0, length), ylim=(-0.06 * top, 1.12 * top))
+        whole.set_ylabel(r"$\eta$", labelpad=2)
+        whole.set_title(rf"Isolated Tanaka wave at $t = {times[-1]:g}$", loc="left", pad=3)
+        whole.text(1, 1, rf"$h = {archive['depths'][representative]:.3g}$", transform=whole.transAxes,
+                   ha="right", va="bottom", color=INK_2, fontsize=7.5)
+        for profile, color in ((ref, INK_2), (predicted, BLUE)):
+            crest.vlines(x[np.argmax(profile)], 0, profile.max(), color=color, lw=0.6, ls=(0, (2, 2)))
+        crest.set(xlim=window, ylim=(0.25 * top, 1.04 * top))
+        crest.set_title(rf"Crest, shift $s = {abs(shift):.3f}$", loc="left", pad=3)
+        crest.yaxis.set_major_locator(MaxNLocator(3))
+        whole.legend(*crest.get_legend_handles_labels(), loc="upper right", handlelength=1.8)
     args.figure.parent.mkdir(parents=True, exist_ok=True)
     for extension in ("pdf", "png"):
         fig.savefig(args.figure.with_suffix(f".{extension}"))
