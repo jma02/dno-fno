@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from scripts.analyze_rollout_translation_decomposition import (
-    compute_eta_alignment, compute_field_metrics,
+    aligned_fields, compute_eta_alignment, compute_field_metrics,
 )
 
 
@@ -131,33 +131,37 @@ if __name__ == "__main__":
         summary["terminal_raw_percent"] = (100 * raw[-1]).tolist()
         summary["terminal_aligned_percent"] = (100 * aligned[-1]).tolist()
         summary["terminal_squared_error_removed_percent"] = (100 * fraction[-1]).tolist()
-        fig, ax = plt.subplots(figsize=(TEXT_WIDTH, 2.25))
-        fig.subplots_adjust(left=0.08, right=0.985, bottom=0.20, top=0.88)
-        ax.axhline(0, color=GRID, lw=0.6, zorder=0)
+        fig, (profile, error) = plt.subplots(2, 1, sharex=True, figsize=(TEXT_WIDTH, 3.25),
+                                            gridspec_kw={"height_ratios": (1.4, 1)})
+        fig.subplots_adjust(left=0.12, right=0.985, bottom=0.15, top=0.92, hspace=0.40)
+        for ax in (profile, error):
+            ax.axhline(0, color=GRID, lw=0.6, zorder=0)
         if np.any(completed):
             indices = np.flatnonzero(completed)
             representative = int(indices[np.argmin(np.abs(raw[-1, completed] - np.median(raw[-1, completed])))])
             ref, predicted = archive["truth_eta"][-1, representative], archive["pred_eta"][-1, representative]
-            centered_x = (x - x[np.argmax(ref)] + length / 2) % length - length / 2
-            order = np.argsort(centered_x)
-            ax.fill_between(centered_x[order], 0, predicted[order], color=BLUE, alpha=0.10, lw=0)
-            ax.plot(centered_x[order], ref[order], color=INK_2, label="A. M6 reference")
-            ax.plot(centered_x[order], predicted[order], color=BLUE, ls="--", label="B. MLP rollout")
-            half_width = min(length / 2, max(8 * archive["depths"][representative],
-                                           1.3 * abs(float(archive["shift"][-1, representative]))))
-            ax.set_xlim(-half_width, half_width)
-            ax.legend(loc="upper right")
-            ax.text(1, 1, rf"$h={archive['depths'][representative]:.3g},\quad t={times[-1]:g}$",
-                    transform=ax.transAxes, ha="right", va="bottom", color=INK_2, fontsize=7.5)
+            shift = archive["shift"][-1, representative:representative + 1]
+            aligned_eta = aligned_fields(predicted[None], shift, length)[0]
+            profile.fill_between(x, 0, predicted, color=BLUE, alpha=0.10, lw=0)
+            profile.plot(x, ref, color=INK_2, label="M6 reference")
+            profile.plot(x, predicted, color=BLUE, ls="--", label="MLP rollout")
+            profile.legend(loc="upper right")
+            profile.text(1, 1, rf"$h={archive['depths'][representative]:.3g},\quad t={times[-1]:g}$",
+                         transform=profile.transAxes, ha="right", va="bottom", color=INK_2, fontsize=7.5)
+            error.plot(x, aligned_eta - ref, color=BLUE)
             summary["representative_simulation_id"] = int(archive["simulation_ids"][representative])
             for key, values in (("raw", raw), ("aligned", aligned), ("squared_error_removed", fraction)):
                 summary[f"terminal_{key}_median_percent"] = float(100 * np.nanmedian(values[-1, completed]))
                 summary[f"terminal_{key}_iqr_percent"] = (100 * np.nanquantile(values[-1, completed], [.25, .75])).tolist()
         else:
-            ax.text(.5, .5, "No complete valid rollout", ha="center", transform=ax.transAxes)
-        ax.set_title("Tanaka, isolated wave", loc="left", pad=3)
-        ax.set_xlabel("Distance from the M6 crest", labelpad=2)
-        ax.set_ylabel(r"$\eta$", labelpad=2)
+            profile.text(.5, .5, "No complete valid rollout", ha="center", transform=profile.transAxes)
+        profile.set_title("A.  Tanaka wave profiles", loc="left", pad=3)
+        profile.set_ylabel(r"$\eta$", labelpad=2)
+        error.set_title("B.  Surface error after translation", loc="left", pad=3)
+        error.set_ylabel(r"$\eta_{\rm aligned}-\eta_{\rm M6}$", labelpad=2)
+        error.set_xlabel(r"$x$", labelpad=2)
+        error.set_xticks(np.linspace(0, length, 5), [r"$0$", r"$\pi/2$", r"$\pi$", r"$3\pi/2$", r"$2\pi$"])
+        error.set_xlim(0, length)
     args.figure.parent.mkdir(parents=True, exist_ok=True)
     for extension in ("pdf", "png"):
         fig.savefig(args.figure.with_suffix(f".{extension}"))
