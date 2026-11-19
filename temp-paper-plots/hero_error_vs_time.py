@@ -1,4 +1,4 @@
-"""Mean relative error of eta against time over the 32 panel cases of each family: learned surrogate and orders M1-M6.
+"""Mean relative error of eta against time over the 32 panel cases of each family: learned surrogate and orders M1-M5.
 
 Same rollouts as the panel scorer (scripts/eval_classical_panel.py --optimized, one case at a time) against the pad-8
 M6 reference archives, keeping every saved frame. The per-frame errors are cached next to the panel, and methods
@@ -17,7 +17,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 PANEL = ROOT / "outputs/jonswap_slope_panel_20261114"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
-METHODS = ("hero", 1, 2, 3, 4, 5, 6)
+METHODS = ("hero", 1, 2, 3, 4, 5)
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--epoch", type=int, default=45)
@@ -80,11 +80,11 @@ from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 
 # The first frame is the initial condition, where every error is zero.
 times = data["times"][1:]
-grays = LinearSegmentedColormap.from_list("orders", (AXIS, INK))(np.linspace(0, 1, 6))
+grays = LinearSegmentedColormap.from_list("orders", (AXIS, INK))(np.linspace(0, 1, 5))
 fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 4.2), sharex=True)
 fig.subplots_adjust(left=0.08, right=0.985, top=0.89, bottom=0.1, hspace=0.3, wspace=0.2)
 for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
-    for order, color in zip(range(1, 7), grays, strict=True):
+    for order, color in zip(range(1, 6), grays, strict=True):
         ax.plot(times, 100 * data[f"{family}_{order}"][1:].mean(axis=1), color=color, lw=1)
     ax.plot(times, 100 * data[f"{family}_hero"][1:].mean(axis=1), color=BLUE, lw=1.6)
     ax.set_title(title, loc="left", pad=3)
@@ -93,8 +93,8 @@ fig.supxlabel("$t$", fontsize=8.5, y=0.015)
 fig.supylabel(r"mean relative error of $\eta$ over 32 cases (%)", fontsize=8.5, x=0.012)
 fig.legend(handles=[plt.Line2D([], [], color=BLUE, lw=1.6, label=r"learned surrogate $G_\theta$"),
                     *(plt.Line2D([], [], color=color, lw=1, label=f"$M = {order}$")
-                      for order, color in zip(range(1, 7), grays, strict=True))],
-           loc="upper center", ncol=7, handlelength=1.5, columnspacing=1.2, bbox_to_anchor=(0.5, 0.995))
+                      for order, color in zip(range(1, 6), grays, strict=True))],
+           loc="upper center", ncol=6, handlelength=1.5, columnspacing=1.2, bbox_to_anchor=(0.5, 0.995))
 out = Path(__file__).resolve().parent / "hero-error-vs-time"
 for extension in ("pdf", "png"):
     fig.savefig(out.with_suffix(f".{extension}"))
