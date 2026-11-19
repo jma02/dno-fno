@@ -131,7 +131,10 @@ if __name__ == "__main__":
         summary["terminal_raw_percent"] = (100 * raw[-1]).tolist()
         summary["terminal_aligned_percent"] = (100 * aligned[-1]).tolist()
         summary["terminal_squared_error_removed_percent"] = (100 * fraction[-1]).tolist()
-        fig, axes = plt.subplots(1, 3, figsize=(12.0, 3.3), layout="constrained")
+        plt.rcParams.update({"font.size": 9, "axes.titlesize": 10})
+        fig = plt.figure(figsize=(7.0, 5.2), layout="constrained")
+        grid = fig.add_gridspec(2, 2)
+        axes = [fig.add_subplot(grid[0, 0]), fig.add_subplot(grid[0, 1]), fig.add_subplot(grid[1, :])]
         for ax in axes:
             ax.spines[["top", "right"]].set_visible(False)
             ax.grid(axis="y", alpha=0.18)
@@ -166,10 +169,12 @@ if __name__ == "__main__":
         else:
             for ax in axes:
                 ax.text(.5, .5, "No complete valid rollout", ha="center", transform=ax.transAxes)
-        axes[0].set(xlabel="Time", ylabel="Relative surface error (%)", yscale="log", title="Before and after alignment")
-        axes[1].set(xlabel="Time", ylabel="Squared error removed (%)", ylim=(0, 100), title="Error removed by translation")
+        axes[0].set(xlabel="Time", ylabel="Relative surface error (%)", xlim=(0, times[-1]),
+                    yscale="log", title="Before and after alignment")
+        axes[1].set(xlabel="Time", ylabel="Squared error removed (%)", xlim=(0, times[-1]),
+                    ylim=(0, 100), title="Error removed by translation")
         axes[2].set(xlabel="Distance from reference crest", ylabel="Surface elevation", title=f"Representative profile at T = {times[-1]:g}")
-        fig.suptitle(f"Isolated Tanaka waves · {int(completed.sum())}/{completed.size} complete valid rollouts", fontsize=11)
+        fig.suptitle("Isolated Tanaka waves", fontsize=11)
     args.figure.parent.mkdir(parents=True, exist_ok=True)
     for extension in ("pdf", "png"):
         fig.savefig(args.figure.with_suffix(f".{extension}"), dpi=200)
