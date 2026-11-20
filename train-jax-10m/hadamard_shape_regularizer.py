@@ -73,6 +73,7 @@ def compute_hadamard_loss(
     fd_step_max: float = 3e-3,
     min_surface_rms: float = 1e-3,
     denominator_eps: float = 1e-12,
+    flow_fraction: float = 0.0,
 ) -> Array:
     """Return the normalized finite-secant Hadamard loss.
 
@@ -90,6 +91,10 @@ def compute_hadamard_loss(
     ``fd_step_*`` are dimensionless: the direction is scaled to each surface's
     RMS amplitude, with ``min_surface_rms`` as the physical fallback near flatness.
     Each row draws its step log-uniformly from ``[fd_step_min, fd_step_max]``.
+
+    The first ``round(flow_fraction * batch)`` rows replace the random direction by the surface's own motion
+    ``eta_t = G(eta) xi`` (gradient stopped), along which the residual sets the rate of change of the model's
+    energy ``(xi G(eta) xi + eta^2) / 2``.
     """
     eta = eta_phys.astype(dtype)
     xi = xi_phys.astype(dtype)
@@ -106,6 +111,18 @@ def compute_hadamard_loss(
     projector = (k_abs > 0.0) & (k_abs <= jnp.asarray(k_max, dtype=dtype))
     weight_sq = 1 + k_typed**2
     probe_hat = raw_hat * projector[None, :] / jnp.sqrt(weight_sq)[None, :]
+
+    def operator(eta: Array, xi: Array) -> Array:
+        """Evaluate in physical units and subtract the output's spatial mean."""
+        inputs = norm_inputs_fn(eta, xi)
+        predictions = apply_fn({"params": model_params}, inputs, depth)
+        gxi = denorm_targets_fn(predictions)[..., 0].astype(dtype)
+        return gxi - jnp.mean(gxi, axis=-1, keepdims=True)
+
+    gxi = operator(eta, xi)
+    flow_rows = jnp.arange(batch_size) < round(flow_fraction * batch_size)
+    flow_hat = jnp.fft.fft(jax.lax.stop_gradient(gxi), axis=-1) * projector[None, :]
+    probe_hat = jnp.where(flow_rows[:, None], flow_hat, probe_hat)
     probe = jnp.real(jnp.fft.ifft(probe_hat, axis=-1))
     probe_rms = jnp.sqrt(jnp.mean(probe * probe, axis=-1))
     unit_probe = probe / jnp.maximum(
@@ -129,14 +146,6 @@ def compute_hadamard_loss(
     )
     fd_step = jnp.clip(jnp.exp(log_step), step_min, step_max)
 
-    def operator(eta: Array, xi: Array) -> Array:
-        """Evaluate in physical units and subtract the output's spatial mean."""
-        inputs = norm_inputs_fn(eta, xi)
-        predictions = apply_fn({"params": model_params}, inputs, depth)
-        gxi = denorm_targets_fn(predictions)[..., 0].astype(dtype)
-        return gxi - jnp.mean(gxi, axis=-1, keepdims=True)
-
-    gxi = operator(eta, xi)
     eta_x = spectral_dx(eta, k_typed)
     xi_x = spectral_dx(xi, k_typed)
     b_velocity = (gxi + eta_x * xi_x) / (1.0 + eta_x * eta_x)

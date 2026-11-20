@@ -217,6 +217,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=500,
         help="Linear ramp of hadamard_weight from zero to its configured value.",
     )
+    parser.add_argument(
+        "--hadamard_flow_fraction",
+        type=float,
+        default=0.0,
+        help="Fraction of the Hadamard microbatch probed along the model's own eta_t = G(eta)xi.",
+    )
     return parser
 
 
@@ -405,6 +411,7 @@ def build_loss_functions(
             denorm_targets_fn=denorm_targets_jax,
             k=k_grid_jax,
             dtype=jnp.float64,
+            flow_fraction=args.hadamard_flow_fraction,
         )
 
     return compute_loss_components, hadamard_loss_on_subset
