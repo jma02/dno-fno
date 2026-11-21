@@ -56,21 +56,17 @@ _BASE_ROLLOUT_NUMERICS = RolloutNumerics(
     batched_kernel=False,
 )
 
+# Every family integrates like the evaluation truth: M6 on 1024 points, |k| <= 128, batched kernel.
+_KERNEL_ROLLOUT_NUMERICS = _BASE_ROLLOUT_NUMERICS._replace(
+    integration_dno_order=6,
+    maximum_wavenumber=128.0,
+    # Labels at 2x padding reproduce 8x to float32 storage precision (3e-7 on 128 same-seed simulations, 2026-11-21).
+    pad_factor=2,
+    batched_kernel=True,
+)
+
 PAPER_ROLLOUT_NUMERICS: dict[TrajectoryFamily, RolloutNumerics] = {
-    "tanaka": _BASE_ROLLOUT_NUMERICS._replace(
-        integration_dno_order=6,
-        maximum_wavenumber=128.0,
-        internal_hamiltonian_drift_threshold=None,
-        # Reproduces 8x padding to float32 storage precision (3e-7 on 128 same-seed simulations, 2026-11-21).
-        pad_factor=2,
-        batched_kernel=True,
-    ),
-    "benjamin_feir": _BASE_ROLLOUT_NUMERICS,
-    "jonswap_tma": _BASE_ROLLOUT_NUMERICS._replace(
-        nx=2048,
-        # Every binary product is truncated before reuse, so 2x padding is alias-free.
-        pad_factor=2,
-        maximum_wavenumber=704.0,
-        gl2_iteration_cap=5,
-    ),
+    "tanaka": _KERNEL_ROLLOUT_NUMERICS._replace(internal_hamiltonian_drift_threshold=None),
+    "benjamin_feir": _KERNEL_ROLLOUT_NUMERICS,
+    "jonswap_tma": _KERNEL_ROLLOUT_NUMERICS,
 }
