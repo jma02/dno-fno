@@ -81,6 +81,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         type=int,
         help="Maximum JONSWAP simulations solved together within each saved batch.",
     )
+    parser.add_argument(
+        "--groups",
+        nargs="+",
+        help="Generate only these parameter groups, splitting --num-simulations evenly among them.",
+    )
     args = parser.parse_args(argv)
     jax.config.update("jax_enable_x64", True)
     jax.config.update("jax_platforms", "cuda" if args.gpu else "cpu")
@@ -88,7 +93,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
     output_root = args.output_root.expanduser().resolve()
-    family_parameter_groups = FAMILIES[args.family]
+    family_parameter_groups = args.groups or list(FAMILIES[args.family])
+    assert set(family_parameter_groups) <= set(FAMILIES[args.family]), "unknown parameter group"
     per_group, remainder = divmod(args.num_simulations, len(family_parameter_groups))
     requested_simulations_per_group: RequestedSimulationsPerGroup = {
         group: per_group + (index < remainder)
