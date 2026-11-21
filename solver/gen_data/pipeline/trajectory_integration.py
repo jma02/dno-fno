@@ -121,42 +121,6 @@ def _integrate_gl2(
     return payload, depth_device
 
 
-def _integrate_optimized(
-    eta: FloatArray,
-    xi: FloatArray,
-    depths: FloatArray,
-    saved_times: FloatArray,
-    config: RolloutNumerics,
-) -> tuple[dict[str, jax.Array], jax.Array]:
-    """One kernel launch per simulation; depth is traced, so one compilation serves the batch."""
-    from functools import partial
-
-    from scripts.benchmark_classical import classical_hat
-    from scripts.classical_optimized import optimized_rollout
-    from solver.solvers.time_integrator import make_solver_params
-
-    times = jnp.asarray(saved_times, dtype=jnp.float64)
-    half = config.nx // 2 + 1
-
-    @jax.jit
-    def simulate(eta0: jax.Array, xi0: jax.Array, depth: jax.Array) -> tuple[jax.Array, jax.Array]:
-        params = make_solver_params(config.nx, config.length, depth, dno_order=config.integration_dno_order,
-                                    pad_factor=1, filter_fraction=config.maximum_wavenumber / (math.pi * config.nx / config.length))
-        predict_hat = partial(classical_hat, k=params.k[:half], g0=params.g0[..., :half], nx=config.nx,
-                              order=config.integration_dno_order, pad_factor=1, backend="interleaved_cufftdx",
-                              precision="fp64")
-        result = optimized_rollout(State(eta0, xi0), times, params=params, substeps=config.substeps_per_saved_frame,
-                                   predict_hat=predict_hat)
-        return result["eta"][:, 0], result["xi"][:, 0]
-
-    depth_device = jnp.asarray(depths, dtype=jnp.float64)
-    runs = [simulate(jnp.asarray(eta[i:i + 1], dtype=jnp.float64), jnp.asarray(xi[i:i + 1], dtype=jnp.float64),
-                     depth_device[i:i + 1, None]) for i in range(len(depths))]
-    steps = (times.size - 1) * config.substeps_per_saved_frame
-    return {"eta": jnp.stack([run[0] for run in runs], axis=1), "xi": jnp.stack([run[1] for run in runs], axis=1),
-            "gl2_converged": jnp.ones((steps, len(depths)), dtype=bool)}, depth_device
-
-
 def integrate_batch(
     *,
     eta0: FloatArray,
@@ -167,7 +131,7 @@ def integrate_batch(
 ) -> IntegratedTrajectoryBatch:
     """Integrate trajectories and compute stored targets in time chunks."""
 
-    payload, depth_device = (_integrate_optimized if config.optimized_kernel else _integrate_gl2)(
+    payload, depth_device = _integrate_gl2(
         eta0,
         xi0,
         depths,
