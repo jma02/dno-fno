@@ -40,9 +40,12 @@ TANAKA = ROOT / "outputs/twoway_dataset_20261120/timing_tanaka/batches/tanaka/ba
 
 def build() -> None:
     LIBRARY.parent.mkdir(parents=True, exist_ok=True)
+    # Build beside the library and rename over it, so running processes keep the version they loaded.
+    staged = LIBRARY.with_suffix(".so.new")
     subprocess.run([shutil.which("nvcc") or "/usr/local/cuda-12.9/bin/nvcc", "-std=c++17", "-O3", "-arch=sm_89",
-                    "--shared", "-Xcompiler", "-fPIC", f"-I{jax.ffi.include_dir()}", str(SOURCE), "-o", str(LIBRARY)],
+                    "--shared", "-Xcompiler", "-fPIC", f"-I{jax.ffi.include_dir()}", str(SOURCE), "-o", str(staged)],
                    check=True)
+    staged.replace(LIBRARY)
 
 
 @cache
@@ -53,8 +56,12 @@ def register() -> None:
 
 
 def batched_rollout(eta0: jax.Array, xi0: jax.Array, depth: jax.Array, times: jax.Array, *, substeps: int,
-                    order: int, filter_fraction: float) -> tuple[jax.Array, jax.Array]:
-    """eta, xi [len(times), B, 1024] from eta0, xi0 [B, 1024] and depth [B]; requires jax_enable_x64."""
+                    order: int, filter_fraction: float, ramp_time: jax.Array | None = None,
+                    ramp_order: int = 4) -> tuple[jax.Array, jax.Array]:
+    """eta, xi [len(times), B, 1024] from eta0, xi0 [B, 1024] and depth [B]; requires jax_enable_x64.
+
+    ramp_time [B] multiplies the nonlinear RHS by 1 - exp(-(t / ramp_time)^ramp_order) (Dommermuth start-up).
+    """
     register()
     params = ti.make_solver_params(NX, 2 * np.pi, depth[:, None], dno_order=order, pad_factor=1,
                                    filter_fraction=filter_fraction)
@@ -78,8 +85,10 @@ def batched_rollout(eta0: jax.Array, xi0: jax.Array, depth: jax.Array, times: ja
     frames = jax.ShapeDtypeStruct((times.shape[0], eta0.shape[0], NX), jnp.float64)
     eta, xi, _ = jax.ffi.ffi_call("classical_batched_rollout", (
         frames, frames, jax.ShapeDtypeStruct((eta0.shape[0] * WORK * 8,), jnp.uint8)))(
-        initial.eta, initial.xi, spectra, g0[:, :HALF], sigma, (times[1:] - times[:-1]) / substeps, jnp.asarray(tw),
-        jnp.asarray(shift), params.k[:HALF], mask, consts, jnp.asarray(table), substeps=np.int64(substeps))
+        initial.eta, initial.xi, spectra, g0[:, :HALF], sigma, (times[1:] - times[:-1]) / substeps, times[:-1],
+        jnp.zeros(eta0.shape[0]) if ramp_time is None else jnp.asarray(ramp_time, jnp.float64), jnp.asarray(tw),
+        jnp.asarray(shift), params.k[:HALF], mask, consts, jnp.asarray(table), substeps=np.int64(substeps),
+        ramp_order=np.int64(ramp_order))
     return eta, xi
 
 
@@ -114,11 +123,15 @@ if __name__ == "__main__":
             "eval_best_current_test_stratified_n32*/benjamin_feir_trajs.npz"))
         with np.load(source) as saved:
             bf = (jnp.asarray(saved["truth_eta"][0]), jnp.asarray(saved["truth_xi"][0]), jnp.asarray(saved["depths"]))
-        for name, (eta0, xi0, depth), order, fraction in (("tanaka", tanaka, 6, 0.25), ("benjamin_feir", bf, 4, 0.5)):
+        for name, (eta0, xi0, depth), order, fraction, ramp in (
+                ("tanaka", tanaka, 6, 0.25, None), ("benjamin_feir", bf, 4, 0.5, None),
+                ("tanaka ramped", tanaka, 6, 0.25, 20.0 + 10.0 * np.arange(args.cases))):
             eta0, xi0, depth = (array[:args.cases] for array in (eta0, xi0, depth))
             times = jnp.arange(2501) * 0.08
             params = ti.make_solver_params(NX, 2 * np.pi, depth[:, None], dno_order=order, pad_factor=1,
                                            filter_fraction=fraction)
+            if ramp is not None:
+                params = params._replace(nonlinear_ramp_time=jnp.asarray(ramp))
             predict = partial(classical_hat, k=params.k[:HALF + 1], g0=params.g0[:, :HALF + 1], nx=NX, order=order,
                               pad_factor=1, backend="interleaved", precision="fp64")
             started = time.perf_counter()
@@ -128,7 +141,7 @@ if __name__ == "__main__":
             reference_s = time.perf_counter() - started
             started = time.perf_counter()
             eta, xi = jax.jit(partial(batched_rollout, substeps=8, order=order, filter_fraction=fraction))(
-                eta0, xi0, depth, times)
+                eta0, xi0, depth, times, ramp_time=None if ramp is None else jnp.asarray(ramp))
             eta, xi = np.asarray(eta), np.asarray(xi)
             batched_s = time.perf_counter() - started
             for key, value in (("eta", eta), ("xi", xi)):

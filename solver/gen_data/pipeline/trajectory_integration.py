@@ -95,6 +95,8 @@ def _integrate_gl2(
             substeps=config.substeps_per_saved_frame,
             order=config.integration_dno_order,
             filter_fraction=filter_fraction,
+            ramp_time=nonlinear_ramp_times,
+            ramp_order=nonlinear_ramp_order,
         )
         steps = (times.shape[0] - 1) * config.substeps_per_saved_frame
         return {

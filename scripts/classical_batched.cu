@@ -35,6 +35,8 @@ struct Params {
     const double* g0;      // [B][H]
     const double* sigma;   // [B][S][H] real symbol factors times -1 / (2 N^2) (the i k factor of each order's first)
     const double* dts;     // [I]
+    const double* starts;  // [I] interval start times
+    const double* ramp;    // [B] nonlinear ramp time; 0 turns the ramp off
     const double2* tw;     // [N] exp(-2 pi i m / N)
     const double2* shift;  // [H] exp(i pi k / N)
     const double* kk;      // [H]
@@ -44,7 +46,7 @@ struct Params {
     double* eta;           // [I + 1][B][N]
     double* xi;
     double* work;          // [B][WORK]
-    int batch, intervals, substeps, nsym;
+    int batch, intervals, substeps, nsym, ramp_order;
 };
 
 struct Shared {
@@ -185,8 +187,19 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
         return [=, &P](int m) { return cmul(times_ik(P.kk[m], rs[(2 * s + fld) * H + m]), P.shift[m]); };
     };
 
-    // f = the rotated-back, low-passed nonlinear RHS at both stages cand.
+    // Step start time and size, read by rhs for the ramp.
+    double t_step = 0.0, dt_step = 0.0;
+    // f = the rotated-back, low-passed (and ramped) nonlinear RHS at both stages cand.
     auto rhs = [&] {
+        // Dommermuth factor 1 - exp(-(t / T)^p) at each stage time, as time_integrator.nonlinear_ramp_factor.
+        double ramp[2] = {1.0, 1.0};
+        if (P.ramp[sim] > 0.0)
+            for (int s = 0; s < 2; ++s) {
+                const double x = fmax(t_step + dt_step * c[s], 0.0) / P.ramp[sim];
+                double power = 1.0;
+                for (int p = 0; p < P.ramp_order; ++p) power *= x;
+                ramp[s] = 1.0 - exp(-power);
+            }
         double2 gsum[2][2];
 #pragma unroll
         for (int q = 0; q < 2; ++q) {
@@ -304,7 +317,7 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
 #pragma unroll
             for (int s = 0; s < 2; ++s) {
                 const double2 xi_t = rmul(1.0 / (8.0 * N * N), cadd(even[s][q], cmul(sh, odd[s])));
-                const double2 et = rmul(mk, gsum[s][q]), xt = rmul(mk, xi_t);
+                const double2 et = rmul(mk * ramp[s], gsum[s][q]), xt = rmul(mk * ramp[s], xi_t);
                 const double cs = rot[2 * s * H + k], sn = -rot[(2 * s + 1) * H + k];
                 f[2 * s * H + k] = cadd(rmul(cs, et), rmul(sn * g0[k], xt));
                 f[(2 * s + 1) * H + k] = csub(rmul(cs, xt), rmul(sn, et));
@@ -314,6 +327,7 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
 
     for (int interval = 0; interval < P.intervals; ++interval) {
         const double dt = P.dts[interval];
+        dt_step = dt;
 #pragma unroll
         for (int q = 0; q < 2; ++q) {
             const int k = tid + THREADS * q;
@@ -325,6 +339,7 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
             }
         }
         for (int sub = 0; sub < P.substeps; ++sub) {
+            t_step = P.starts[interval] + dt * sub;
 #pragma unroll
             for (int q = 0; q < 2; ++q) {
                 const int k = tid + THREADS * q;
@@ -377,10 +392,11 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
 }
 
 ffi::Error execute(cudaStream_t stream, ffi::AnyBuffer eta0, ffi::AnyBuffer xi0, ffi::AnyBuffer init,
-                   ffi::AnyBuffer g0, ffi::AnyBuffer sigma, ffi::AnyBuffer dts, ffi::AnyBuffer tw,
+                   ffi::AnyBuffer g0, ffi::AnyBuffer sigma, ffi::AnyBuffer dts, ffi::AnyBuffer starts,
+                   ffi::AnyBuffer ramp, ffi::AnyBuffer tw,
                    ffi::AnyBuffer shift, ffi::AnyBuffer kk, ffi::AnyBuffer mask, ffi::AnyBuffer consts,
                    ffi::AnyBuffer sched, ffi::Result<ffi::AnyBuffer> eta, ffi::Result<ffi::AnyBuffer> xi,
-                   ffi::Result<ffi::AnyBuffer> work, int64_t substeps) {
+                   ffi::Result<ffi::AnyBuffer> work, int64_t substeps, int64_t ramp_order) {
     Params P;
     P.eta0 = static_cast<const double*>(eta0.untyped_data());
     P.xi0 = static_cast<const double*>(xi0.untyped_data());
@@ -388,6 +404,9 @@ ffi::Error execute(cudaStream_t stream, ffi::AnyBuffer eta0, ffi::AnyBuffer xi0,
     P.g0 = static_cast<const double*>(g0.untyped_data());
     P.sigma = static_cast<const double*>(sigma.untyped_data());
     P.dts = static_cast<const double*>(dts.untyped_data());
+    P.starts = static_cast<const double*>(starts.untyped_data());
+    P.ramp = static_cast<const double*>(ramp.untyped_data());
+    P.ramp_order = static_cast<int>(ramp_order);
     P.tw = static_cast<const double2*>(tw.untyped_data());
     P.shift = static_cast<const double2*>(shift.untyped_data());
     P.kk = static_cast<const double*>(kk.untyped_data());
@@ -417,4 +436,6 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(classical_batched_rollout, execute,
         .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
         .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
         .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
-        .Ret<ffi::AnyBuffer>().Ret<ffi::AnyBuffer>().Ret<ffi::AnyBuffer>().Attr<int64_t>("substeps"));
+        .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
+        .Ret<ffi::AnyBuffer>().Ret<ffi::AnyBuffer>().Ret<ffi::AnyBuffer>().Attr<int64_t>("substeps")
+        .Attr<int64_t>("ramp_order"));
