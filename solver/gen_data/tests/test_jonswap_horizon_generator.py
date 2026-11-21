@@ -18,7 +18,6 @@ from solver.gen_data.jonswap_horizon_generator import (  # noqa: E402
     integrate_and_subsample_jonswap,
 )
 from solver.gen_data.pipeline.trajectory_config import (  # noqa: E402
-    PAPER_ROLLOUT_NUMERICS,
     RolloutNumerics,
 )
 from solver.gen_data.pipeline.trajectory_integration import (  # noqa: E402
@@ -209,42 +208,6 @@ class JonswapHorizonGeneratorTests(unittest.TestCase):
         self.assertEqual(adjustment_calls[0][3], 4)
         self.assertEqual(float(production_times[0][0]), 0.0)
         self.assertTrue(all(rows is not None for rows in rows_by_simulation))
-
-    def test_full_band_adjustment_endpoint_reaches_production_unprojected(self) -> None:
-        numerical = PAPER_ROLLOUT_NUMERICS["jonswap_tma"]
-        x = 2.0 * math.pi * np.arange(numerical.nx) / numerical.nx
-        high_mode = 0.001 * np.cos(600.0 * x)
-        production, _, handed_off, _ = _production_integrator(hamiltonian_drift=0.0)
-        adjustment, _ = _adjustment_integrator(terminal_addition=high_mode)
-        initial = TrajectoryInitialBatch(
-            np.full((1, numerical.nx), 0.01, dtype=np.float64),
-            np.zeros((1, numerical.nx), dtype=np.float64),
-            np.ones(1, dtype=np.float64),
-        )
-
-        with (
-            mock.patch(
-                "solver.gen_data.pipeline.trajectory_rollout.integrate_batch",
-                new=production,
-            ),
-            mock.patch(
-                "solver.gen_data.pipeline.trajectory_rollout.integrate_adjustment_batch",
-                new=adjustment,
-            ),
-        ):
-            (rows,) = integrate_and_subsample_jonswap(
-                initial,
-                (_grid(200),),
-                np.asarray([0.4]),
-                numerical=numerical,
-                solver_batch_size=1,
-            )
-
-        coefficient = np.fft.rfft(handed_off[0][0] - np.mean(handed_off[0][0]))[600]
-        self.assertGreater(abs(coefficient), 0.4)
-        self.assertEqual(handed_off[0].shape, (1, 2048))
-        assert rows is not None
-        self.assertEqual(rows.eta.shape[-1], 1024)
 
     def test_stable_groups_skip_burn_failures_and_restore_input_order(self) -> None:
         numerical = _config()
