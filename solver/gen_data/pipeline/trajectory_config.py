@@ -32,6 +32,8 @@ RolloutNumerics = NamedTuple(
         ("gl2_residual_tolerance", float),
         ("gl2_iteration_cap", int),
         ("internal_hamiltonian_drift_threshold", float | None),
+        # Integrate with the batched FP64 CUDA kernel (scripts/classical_batched; nx 1024, four fixed GL2 iterations).
+        ("batched_kernel", bool),
     ],
 )
 
@@ -51,6 +53,7 @@ _BASE_ROLLOUT_NUMERICS = RolloutNumerics(
     gl2_residual_tolerance=1.0e-8,
     gl2_iteration_cap=4,
     internal_hamiltonian_drift_threshold=1.0e-3,
+    batched_kernel=False,
 )
 
 PAPER_ROLLOUT_NUMERICS: dict[TrajectoryFamily, RolloutNumerics] = {
@@ -60,6 +63,7 @@ PAPER_ROLLOUT_NUMERICS: dict[TrajectoryFamily, RolloutNumerics] = {
         internal_hamiltonian_drift_threshold=None,
         # Reproduces 8x padding to float32 storage precision (3e-7 on 128 same-seed simulations, 2026-11-21).
         pad_factor=2,
+        batched_kernel=True,
     ),
     "benjamin_feir": _BASE_ROLLOUT_NUMERICS,
     "jonswap_tma": _BASE_ROLLOUT_NUMERICS._replace(

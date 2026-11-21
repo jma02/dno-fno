@@ -59,6 +59,7 @@ def _wiring_config() -> RolloutNumerics:
         gl2_residual_tolerance=1.0e-8,
         gl2_iteration_cap=8,
         internal_hamiltonian_drift_threshold=None,
+        batched_kernel=False,
     )
 
 

@@ -82,6 +82,26 @@ def _integrate_gl2(
     nonlinear_ramp_order: int = 4,
 ) -> tuple[dict[str, jax.Array], jax.Array]:
     depth_device = jnp.asarray(depths, dtype=jnp.float64)
+    filter_fraction = config.maximum_wavenumber / (math.pi * config.nx / config.length)
+    if config.batched_kernel:
+        from scripts.classical_batched import batched_rollout
+
+        times = jnp.asarray(saved_times, dtype=jnp.float64)
+        eta_frames, xi_frames = batched_rollout(
+            jnp.asarray(eta, dtype=jnp.float64),
+            jnp.asarray(xi, dtype=jnp.float64),
+            depth_device,
+            times,
+            substeps=config.substeps_per_saved_frame,
+            order=config.integration_dno_order,
+            filter_fraction=filter_fraction,
+        )
+        steps = (times.shape[0] - 1) * config.substeps_per_saved_frame
+        return {
+            "eta": eta_frames,
+            "xi": xi_frames,
+            "gl2_converged": jnp.ones((steps, depth_device.shape[0]), dtype=bool),
+        }, depth_device
     _, wavenumbers = build_grid(config.nx, config.length)
     k = jnp.asarray(wavenumbers, dtype=jnp.float64)
     depth_column = depth_device[:, None]
@@ -98,9 +118,7 @@ def _integrate_gl2(
             gravity=config.gravity,
             dno_order=config.integration_dno_order,
             pad_factor=config.pad_factor,
-            filter_fraction=(
-                config.maximum_wavenumber / (math.pi * config.nx / config.length)
-            ),
+            filter_fraction=filter_fraction,
             k=k,
             g0=make_linear_dno_symbol(k, depth_column),
             nonlinear_ramp_time=(
