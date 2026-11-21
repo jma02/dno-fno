@@ -9,8 +9,12 @@ from __future__ import annotations
 import argparse
 from functools import partial
 import os
+import sys
 from pathlib import Path
 from typing import Sequence
+
+# The optimized integrator lives in scripts/ (scripts.classical_optimized).
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # Tanaka chooses its precision at import time.
 os.environ["DNO_TANAKA_DTYPE"] = "float64"

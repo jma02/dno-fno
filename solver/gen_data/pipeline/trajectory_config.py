@@ -12,28 +12,28 @@ TrajectoryFamily: TypeAlias = Literal[
     "jonswap_tma",
 ]
 
-RolloutNumerics = NamedTuple(
-    "RolloutNumerics",
-    [
-        ("nx", int),
-        ("target_nx", int),
-        ("length", float),
-        ("gravity", float),
-        # Lower-cost approximation used repeatedly while advancing a rollout.
-        ("integration_dno_order", int),
-        # Re-evaluate saved states at higher accuracy instead of reusing the
-        # lower-order DNO values computed while advancing the rollout.
-        ("label_dno_order", int),
-        ("pad_factor", int),
-        ("maximum_wavenumber", float),
-        ("target_maximum_wavenumber", float),
-        ("saved_dt", float),
-        ("substeps_per_saved_frame", int),
-        ("gl2_residual_tolerance", float),
-        ("gl2_iteration_cap", int),
-        ("internal_hamiltonian_drift_threshold", float | None),
-    ],
-)
+class RolloutNumerics(NamedTuple):
+    nx: int
+    target_nx: int
+    length: float
+    gravity: float
+    # Lower-cost approximation used repeatedly while advancing a rollout.
+    integration_dno_order: int
+    # Re-evaluate saved states at higher accuracy instead of reusing the
+    # lower-order DNO values computed while advancing the rollout.
+    label_dno_order: int
+    pad_factor: int
+    maximum_wavenumber: float
+    target_maximum_wavenumber: float
+    saved_dt: float
+    substeps_per_saved_frame: int
+    gl2_residual_tolerance: float
+    gl2_iteration_cap: int
+    internal_hamiltonian_drift_threshold: float | None
+    # Advance with the unpadded FP64 CUDA kernel (scripts/classical_optimized.py, nx = 1024 only), one simulation
+    # per launch and four fixed GL2 iterations per step, instead of the batched JAX integrator. Labels
+    # and health checks are unchanged.
+    optimized_kernel: bool = False
 
 
 _BASE_ROLLOUT_NUMERICS = RolloutNumerics(
@@ -58,8 +58,9 @@ PAPER_ROLLOUT_NUMERICS: dict[TrajectoryFamily, RolloutNumerics] = {
         integration_dno_order=6,
         maximum_wavenumber=128.0,
         internal_hamiltonian_drift_threshold=None,
+        optimized_kernel=True,
     ),
-    "benjamin_feir": _BASE_ROLLOUT_NUMERICS,
+    "benjamin_feir": _BASE_ROLLOUT_NUMERICS._replace(optimized_kernel=True),
     "jonswap_tma": _BASE_ROLLOUT_NUMERICS._replace(
         nx=2048,
         # Every binary product is truncated before reuse, so 2x padding is alias-free.
