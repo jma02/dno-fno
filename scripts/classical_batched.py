@@ -1,0 +1,180 @@
+"""Throughput FP64 classical rollout (scripts/classical_batched.cu): one CTA per simulation, B simulations per launch.
+
+The scheme of rollout_if_trial(..., carry_spectral=True, local_if=True, predict_hat=classical_hat(...,
+backend="interleaved", pad_factor=1, precision="fp64")): GL2 with four fixed-point iterations that each evaluate the
+full RHS (not the lagged series of classical_optimized), local integrating factors, the pad-1 interleaved M1..M6
+recurrence and the 2N Bernoulli grid. nx = 1024 only.
+
+    uv run --no-sync python scripts/classical_batched.py --build
+    CUDA_VISIBLE_DEVICES=1 uv run --no-sync python scripts/classical_batched.py --reference --dataset --time
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+from functools import cache, partial
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import jax  # noqa: E402
+import jax.numpy as jnp  # noqa: E402
+import numpy as np  # noqa: E402
+
+from scripts.classical_optimized import SCHED_STRIDE, schedule  # noqa: E402
+from solver.solvers import time_integrator as ti  # noqa: E402
+
+SOURCE = ROOT / "scripts/classical_batched.cu"
+LIBRARY = ROOT / "outputs/classical_batched/classical_batched.so"
+NX, HALF = 1024, 512
+WORK = 2 * (2 * 6 + 1 + 5) * NX + 2 * (2 + 4 + 4 + 4) * HALF + 3 * 2 * HALF  # doubles per simulation, as WORK in the .cu
+TANAKA = ROOT / "outputs/twoway_dataset_20261120/timing_tanaka/batches/tanaka/batch_000000.npz"
+
+
+def build() -> None:
+    LIBRARY.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([shutil.which("nvcc") or "/usr/local/cuda-12.9/bin/nvcc", "-std=c++17", "-O3", "-arch=sm_89",
+                    "--shared", "-Xcompiler", "-fPIC", f"-I{jax.ffi.include_dir()}", str(SOURCE), "-o", str(LIBRARY)],
+                   check=True)
+
+
+@cache
+def register() -> None:
+    library = ctypes.CDLL(str(LIBRARY))
+    jax.ffi.register_ffi_target("classical_batched_rollout", jax.ffi.pycapsule(library.classical_batched_rollout),
+                                platform="CUDA")
+
+
+def batched_rollout(eta0: jax.Array, xi0: jax.Array, depth: jax.Array, times: jax.Array, *, substeps: int,
+                    order: int, filter_fraction: float) -> tuple[jax.Array, jax.Array]:
+    """eta, xi [len(times), B, 1024] from eta0, xi0 [B, 1024] and depth [B]; requires jax_enable_x64."""
+    register()
+    params = ti.make_solver_params(NX, 2 * np.pi, depth[:, None], dno_order=order, pad_factor=1,
+                                   filter_fraction=filter_fraction)
+    k, g0 = params.k[:HALF + 1], params.g0[:, :HALF + 1]
+    initial = ti.project_zero_mean_xi(ti.State(eta0, xi0))
+    spectra = jnp.fft.rfft(jnp.stack(initial, axis=1))[..., :HALF]
+    table, _ = schedule(k, g0[0], order)
+    symbols = jax.vmap(lambda g: schedule(k, g, order)[1])(g0)[..., :HALF]
+    # Each order's first symbol carries the factor i k; the scale undoes the packed split and the N^2 of products.
+    imaginary = np.zeros(symbols.shape[1], dtype=bool)
+    imaginary[table[1 + SCHED_STRIDE * np.arange(order) + 2]] = True
+    sigma = jnp.where(imaginary[:, None], symbols.imag, symbols.real) * (-0.5 / NX ** 2)
+    root3 = jnp.sqrt(jnp.asarray(3.0, dtype=jnp.float64))
+    consts = jnp.stack((0.5 - root3 / 6, 0.5 + root3 / 6, jnp.asarray(0.25), 0.25 - root3 / 6, 0.25 + root3 / 6,
+                        jnp.asarray(0.25)))
+    # Correctly rounded twiddles: float64 exp(2 pi i m / N) is off by up to 7e-16, which the high orders amplify.
+    angle = np.longdouble("3.14159265358979323846264338327950288") * np.arange(2 * NX, dtype=np.longdouble) / NX
+    turn = np.cos(angle).astype(np.float64) + 1j * np.sin(angle).astype(np.float64)
+    tw, shift = np.conj(turn[0:2 * NX:2]), turn[:HALF]
+    mask = (jnp.abs(params.k[:HALF]) <= filter_fraction * jnp.max(jnp.abs(params.k))).astype(jnp.float64)
+    frames = jax.ShapeDtypeStruct((times.shape[0], eta0.shape[0], NX), jnp.float64)
+    eta, xi, _ = jax.ffi.ffi_call("classical_batched_rollout", (
+        frames, frames, jax.ShapeDtypeStruct((eta0.shape[0] * WORK * 8,), jnp.uint8)))(
+        initial.eta, initial.xi, spectra, g0[:, :HALF], sigma, (times[1:] - times[:-1]) / substeps, jnp.asarray(tw),
+        jnp.asarray(shift), params.k[:HALF], mask, consts, jnp.asarray(table), substeps=np.int64(substeps))
+    return eta, xi
+
+
+def relative(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return np.linalg.norm(a - b, axis=-1) / np.linalg.norm(b, axis=-1)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", action="store_true")
+    parser.add_argument("--reference", action="store_true",
+                        help="Compare with rollout_if_trial in FP64 (Tanaka M6 and Benjamin-Feir M4).")
+    parser.add_argument("--cases", type=int, default=4)
+    parser.add_argument("--dataset", action="store_true", help="Compare with the 128 saved Tanaka simulations.")
+    parser.add_argument("--time", action="store_true", help="Seconds per T = 200 simulation, with optimized_rollout.")
+    parser.add_argument("--batches", nargs="+", type=int, default=[128, 256, 512])
+    args = parser.parse_args()
+    if args.build:
+        build()
+    jax.config.update("jax_enable_x64", True)
+    band = np.abs(np.fft.rfftfreq(NX, 1 / NX)) <= 128
+    with np.load(TANAKA) as saved:
+        local, saved_t = saved["simulation_local_index"], saved["time"]
+        saved_eta, saved_xi, saved_depth = saved["eta"], saved["xi"], saved["depth"]
+    starts = np.flatnonzero(saved_t == 0)[np.argsort(local[saved_t == 0])]
+    tanaka = tuple(jnp.asarray(array[starts], jnp.float64) for array in (saved_eta, saved_xi, saved_depth))
+    if args.reference:
+        from scripts.benchmark_classical import classical_hat
+        from scripts.benchmark_surrogate_rhs import rollout_if_trial
+
+        source = next((ROOT / "outputs/c27_tanaka_hard128_full_equal_local_20260918").glob(
+            "eval_best_current_test_stratified_n32*/benjamin_feir_trajs.npz"))
+        with np.load(source) as saved:
+            bf = (jnp.asarray(saved["truth_eta"][0]), jnp.asarray(saved["truth_xi"][0]), jnp.asarray(saved["depths"]))
+        for name, (eta0, xi0, depth), order, fraction in (("tanaka", tanaka, 6, 0.25), ("benjamin_feir", bf, 4, 0.5)):
+            eta0, xi0, depth = (array[:args.cases] for array in (eta0, xi0, depth))
+            times = jnp.arange(2501) * 0.08
+            params = ti.make_solver_params(NX, 2 * np.pi, depth[:, None], dno_order=order, pad_factor=1,
+                                           filter_fraction=fraction)
+            predict = partial(classical_hat, k=params.k[:HALF + 1], g0=params.g0[:, :HALF + 1], nx=NX, order=order,
+                              pad_factor=1, backend="interleaved", precision="fp64")
+            started = time.perf_counter()
+            reference = jax.jit(partial(rollout_if_trial, params=params, substeps=8, carry_spectral=True,
+                                        local_if=True, predict_hat=predict))(ti.State(eta0, xi0), times)
+            reference = {key: np.asarray(reference[key]) for key in ("eta", "xi")}
+            reference_s = time.perf_counter() - started
+            started = time.perf_counter()
+            eta, xi = jax.jit(partial(batched_rollout, substeps=8, order=order, filter_fraction=fraction))(
+                eta0, xi0, depth, times)
+            eta, xi = np.asarray(eta), np.asarray(xi)
+            batched_s = time.perf_counter() - started
+            for key, value in (("eta", eta), ("xi", xi)):
+                error = relative(value, reference[key])
+                print(f"{name} M{order} K{int(fraction * HALF)}, {args.cases} sims, T=200: max relative {key} "
+                      f"{error.max():.3e} (t=8: {error[100].max():.3e}, t=80: {error[1000].max():.3e})", flush=True)
+            print(f"  rollout_if_trial {reference_s:.1f} s, batched {batched_s:.1f} s (both incl. compile)", flush=True)
+    if args.dataset:
+        run = jax.jit(partial(batched_rollout, times=jnp.arange(2501) * 0.08, substeps=8, order=6,
+                              filter_fraction=0.25))
+        errors = {"eta": [], "xi": []}
+        for chunk in range(0, len(starts), 64):
+            eta, xi = (np.asarray(field) for field in run(*(array[chunk:chunk + 64] for array in tanaka)))
+            for sim in range(chunk, min(chunk + 64, len(starts))):
+                rows = np.flatnonzero(local == sim)
+                frames = np.round(saved_t[rows] / 0.08).astype(int)
+                for key, value, stored in (("eta", eta, saved_eta), ("xi", xi, saved_xi)):
+                    projected = np.fft.irfft(np.fft.rfft(value[frames, sim - chunk]) * band, n=NX)
+                    errors[key].append(relative(projected, stored[rows].astype(np.float64)).max())
+        for key, values in errors.items():
+            print(f"dataset {len(values)} sims: per-sim max relative {key} over stored frames: "
+                  f"median {np.median(values):.2e}, max {np.max(values):.2e}", flush=True)
+    if args.time:
+        from scripts.benchmark_classical import classical_hat
+        from scripts.classical_optimized import optimized_rollout
+
+        times = jnp.arange(251) * 0.8  # T = 200 at dt = 0.01 with 80 substeps per saved frame
+
+        def existing(eta0: jax.Array, xi0: jax.Array, depth: jax.Array) -> jax.Array:
+            params = ti.make_solver_params(NX, 2 * np.pi, depth[:, None], dno_order=6, pad_factor=1,
+                                           filter_fraction=0.25)
+            predict = partial(classical_hat, k=params.k[:HALF + 1], g0=params.g0[..., :HALF + 1], nx=NX, order=6,
+                              pad_factor=1, backend="interleaved", precision="fp64")
+            return optimized_rollout(ti.State(eta0, xi0), times, params=params, substeps=80, predict_hat=predict)["eta"]
+
+        existing_run = jax.jit(existing).lower(*(array[:1] for array in tanaka)).compile()
+        for batch in args.batches:
+            inputs = tuple(jnp.resize(array, (batch, *array.shape[1:])) for array in tanaka)
+            run = jax.jit(partial(batched_rollout, times=times, substeps=80, order=6, filter_fraction=0.25)).lower(
+                *inputs).compile()
+            started = time.perf_counter()
+            jax.block_until_ready(run(*inputs))
+            batched_s = time.perf_counter() - started
+            started = time.perf_counter()
+            for sim in range(2):
+                jax.block_until_ready(existing_run(*(array[sim:sim + 1] for array in inputs)))
+            existing_s = (time.perf_counter() - started) / 2
+            print(f"B={batch}: batched {batched_s:.1f} s = {batched_s / batch:.3f} s/sim; "
+                  f"optimized_rollout {existing_s:.2f} s/sim (two sims right after)", flush=True)
