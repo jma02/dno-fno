@@ -32,6 +32,7 @@ FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"),
             ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP / TMA"))
 ORDERS = (1, 2, 3, 4, 5)
 RETRAINED = "#7a3fb0"
+WEIGHT3 = "#009e73"
 
 
 def typical_error(record: dict, statistic: str) -> float:
@@ -44,6 +45,10 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--epoch", type=int, default=max(
     (int(path.name.removeprefix("retrain_epoch")) for path in PANEL.glob("retrain_epoch*")
      if path.is_dir() and all((path / f"{family}.json").exists() for family, _ in FAMILIES)), default=None))
+parser.add_argument("--weight3-epoch", type=int, default=max(
+    (int(path.name.removeprefix("w3scratch_epoch")) for path in PANEL.glob("w3scratch_epoch*")
+     if path.is_dir() and all((path / f"{family}.json").exists() for family, _ in FAMILIES)), default=None),
+    help="Epoch of the counter-propagating weight 3 retrain (w3scratch) to overlay.")
 parser.add_argument("--statistic", choices=("median", "geometric mean"), default="median")
 args = parser.parse_args()
 plt.rcParams.update({
@@ -66,6 +71,8 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     paper_error = typical_error(sweep["hero"], args.statistic)
     retrained = json.loads((PANEL / f"retrain_epoch{args.epoch}/{family}.json").read_text())["orders"]["hero"]
     retrained_error = typical_error(retrained, args.statistic)
+    weight3 = json.loads((PANEL / f"w3scratch_epoch{args.weight3_epoch}/{family}.json").read_text())["orders"]["hero"]
+    weight3_error = typical_error(weight3, args.statistic)
     ax.axvline(seconds["M6"], color="#aab2b9", ls=":", lw=1.2, zorder=1)
     ax.axvline(seconds["M2"], color="#c45b22", ls="--", lw=0.9, alpha=0.6, zorder=1)
     ax.plot(*np.asarray(classical)[:, :2].T, "o-", color="#899198", markerfacecolor="white", ms=5, lw=1)
@@ -77,15 +84,20 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
                zorder=6)
     ax.scatter(seconds["model"], retrained_error, s=130, marker="*", color=RETRAINED, edgecolors="white",
                linewidths=0.6, zorder=5)
+    ax.scatter(seconds["model"], weight3_error, s=130, marker="*", color=WEIGHT3, edgecolors="white", linewidths=0.6,
+               zorder=5)
     ax.text(0.97, 0.94, f"Retrain, epoch {args.epoch}: {retrained_error:.2g}% · paper model {paper_error:.2g}%"
             + ("" if retrained["finite"] == cases else f" ({retrained['finite']}/{cases} finite)"),
             transform=ax.transAxes, ha="right", color=RETRAINED, fontsize=9)
+    ax.text(0.97, 0.87, f"Weight 3, epoch {args.weight3_epoch}: {weight3_error:.2g}%"
+            + ("" if weight3["finite"] == cases else f" ({weight3['finite']}/{cases} finite)"),
+            transform=ax.transAxes, ha="right", color=WEIGHT3, fontsize=9)
     ax.text(0.03, 0.145, f"Neural network model: {seconds['model']:.3g} s", transform=ax.transAxes, color="#222831",
             fontsize=9)
     ax.text(0.03, 0.085, f"vs M2 {seconds['M2']:.3g} s: {100 * (seconds['model'] / seconds['M2'] - 1):+.1f}%  ·  "
             f"vs M3 {seconds['M3']:.3g} s: {100 * (seconds['model'] / seconds['M3'] - 1):+.1f}%",
             transform=ax.transAxes, color="#c45b22", fontsize=9)
-    errors = [y for _, y, _ in classical] + [paper_error, retrained_error]
+    errors = [y for _, y, _ in classical] + [paper_error, retrained_error, weight3_error]
     log_low, log_high = np.log10([min(errors), max(errors)])
     span = max(log_high - log_low, 0.5)
     ax.set(yscale="log", xlim=(0, 1.08 * seconds["M6"]),
@@ -98,7 +110,8 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     ax.set_title("T = 200" + (" · slope-law test split" if family == "jonswap_tma" else ""), loc="right", fontsize=10,
                  color="#777f86", pad=12)
     print(f"{family}: " + ", ".join(f"M{order} {x:.3f}s {y:.4g}%" for order, (x, y, _) in zip(ORDERS, classical))
-          + f"; model {seconds['model']:.3f}s, paper {paper_error:.4g}%, retrain epoch {args.epoch} {retrained_error:.4g}%")
+          + f"; model {seconds['model']:.3f}s, paper {paper_error:.4g}%, retrain epoch {args.epoch} {retrained_error:.4g}%, "
+          f"weight 3 epoch {args.weight3_epoch} {weight3_error:.4g}%")
 fig.suptitle(f"Slope-law retrain, epoch {args.epoch}, vs paper model and classical solvers, T = 200", x=0.10, y=0.965,
              ha="left", fontsize=19)
 fig.text(0.10, 0.91, "RTX 6000 Ada · Single-rollout runtime · FP64 classical solvers, FP64 integrator with FP32 network",
@@ -110,6 +123,8 @@ fig.legend(handles=[
     Line2D([], [], color="#222831", marker="*", ls="none", ms=11, mfc="none",
            label=f"Paper model, epoch 38 · 32-case {args.statistic}"),
     Line2D([], [], color=RETRAINED, marker="*", ls="none", ms=11, label=f"Retrain, epoch {args.epoch} · 32-case {args.statistic}"),
+    Line2D([], [], color=WEIGHT3, marker="*", ls="none", ms=11,
+           label=f"Weight 3 retrain, epoch {args.weight3_epoch} · 32-case {args.statistic}"),
 ], loc="upper left", bbox_to_anchor=(0.09, 0.895), ncols=2, frameon=False, fontsize=10)
 fig.supxlabel("Single-rollout runtime (seconds)", y=0.045, fontsize=12)
 fig.supylabel(f"{args.statistic.capitalize()} final surface error (%)", x=0.02, fontsize=12)
