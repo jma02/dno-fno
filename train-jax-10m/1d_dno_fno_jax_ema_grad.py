@@ -152,6 +152,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="AdamW first-moment decay after gradient EMA; must be in [0, 1).")
     parser.add_argument("--adam_b2", type=float, default=0.999,
                         help="AdamW second-moment decay after gradient EMA; must be in [0, 1).")
+    parser.add_argument("--muon_lr", type=float, default=0.0,
+                        help="Peak lr of Muon on the 2-D kernels (same schedule shape; AdamW keeps --lr on the "
+                        "other parameters); 0 uses AdamW everywhere.")
     parser.add_argument("--weight_ema_decay", type=float, default=0.0,
                         help="Inference-only EMA of post-update parameters; 0 disables it.")
     parser.add_argument("--weight_ema_start_fraction", type=float, default=0.8,
@@ -579,10 +582,16 @@ def main() -> None:
         )
         print(f"LR continuation after update {schedule_steps}: "
               f"{args.lr_warmup_steps}-update ramp to {args.lr_continuation}, then constant")
-    optimizer = optax.chain(
-        optax.ema(args.gradient_ema_decay, debias=True),
-        optax.adamw(learning_rate=lr_schedule, b1=args.adam_b1, b2=args.adam_b2, weight_decay=args.weight_decay),
-    )
+    update = optax.adamw(learning_rate=lr_schedule, b1=args.adam_b1, b2=args.adam_b2, weight_decay=args.weight_decay)
+    if args.muon_lr > 0:
+        update = optax.partition(
+            {"muon": optax.chain(optax.contrib.scale_by_muon(),
+                                 optax.scale_by_learning_rate(lambda step: lr_schedule(step) * args.muon_lr / args.lr)),
+             "adamw": update},
+            lambda tree: jax.tree.map(lambda x: "muon" if x.ndim == 2 else "adamw", tree),
+        )
+        print(f"Muon on 2-D kernels: peak lr {args.muon_lr}")
+    optimizer = optax.chain(optax.ema(args.gradient_ema_decay, debias=True), update)
     print(f"gradient EMA before AdamW: decay={args.gradient_ema_decay}, debias=True; "
           f"AdamW b1={args.adam_b1}, b2={args.adam_b2}")
 
