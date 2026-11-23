@@ -20,7 +20,7 @@ while true; do
     for c in $R/latest_ckpt/ckpt_*; do
         E=${c##*/ckpt_}
         if ! [[ $E =~ ^[0-9]+$ ]] || [ $E -lt $FIRST ] || [ -d $S/epoch$E ] || [ ! -f $c/_CHECKPOINT_METADATA ]; then continue; fi
-        sleep 60
+        sleep 15
         rm -rf $S/epoch$E.tmp && mkdir -p $S/epoch$E.tmp && cp -r $c $S/epoch$E.tmp/ || continue
         uv run --no-sync python -c "
 import json
@@ -33,9 +33,12 @@ json.dump({'epoch': $E, 'stats': m['stats']}, open('$S/epoch$E.tmp/metadata.json
         missing=0
         for f in $FAMILIES; do [ -f $P/${TAG}_epoch$E/$f.json ] || missing=1; done
         [ $missing = 0 ] && continue
-        uv run --no-sync scripts/eval_classical_panel.py --orders --families $FAMILIES \
-            --reference $P/reference_four_T200 --output $P/${TAG}_epoch$E --hero-nnet 64 \
-            --hero-run $R --hero-checkpoint-dir $d >> $P/${TAG}_epoch$E.log 2>&1
+        for f in $FAMILIES; do
+            uv run --no-sync scripts/eval_classical_panel.py --orders --families $f \
+                --reference $P/reference_four_T200 --output $P/${TAG}_epoch$E --hero-nnet 64 \
+                --hero-run $R --hero-checkpoint-dir $d >> $P/${TAG}_epoch$E.log 2>&1 &
+        done
+        wait
         uv run --no-sync python - $E $TAG <<'EOF'
 import json, sys
 from datetime import datetime
@@ -67,6 +70,6 @@ EOF
         [ $TAG = retrain ] && uv run --no-sync temp-paper-plots/retrain_runtime.py > /dev/null
     done
     [ $alive = 0 ] && break
-    sleep 300
+    sleep 20
 done
 echo "$(date '+%m-%d %H:%M') $TAG training process gone; scorer done"
