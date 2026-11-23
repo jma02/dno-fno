@@ -125,10 +125,10 @@ def training_counter_values(
         cast(jax.Array, state.step),
         counter_name=f"{context} TrainState.step",
     )
-    optimizer_state = cast(
-        tuple[optax.ScaleByAdamState, object, optax.ScaleByScheduleState],
-        cast(tuple[Any, ...], state.opt_state)[1],
-    )
+    optimizer_state = cast(tuple[Any, ...], state.opt_state)[1]
+    if isinstance(optimizer_state, optax.PartitionState):  # --muon_lr: count the AdamW part
+        optimizer_state = optimizer_state.inner_states["adamw"].inner_state
+    optimizer_state = cast(tuple[optax.ScaleByAdamState, object, optax.ScaleByScheduleState], optimizer_state)
     adam_step = read_parameter_update_count(
         cast(jax.Array, optimizer_state[0].count),
         counter_name=f"{context} Adam count",
