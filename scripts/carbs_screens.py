@@ -1,0 +1,118 @@
+"""CARBS over the one-epoch kernel-dataset screens: one suggestion in flight per GPU.
+
+Every finished Muon screen on the kernel dataset (outputs/c27_nested_b16_*, seed 0) is an observation, so hand-run
+screens seed the search and a restarted driver picks up where it left off. Each suggestion runs through
+scripts/one_epoch_screen.sh as tag carbs_NNN; its cost is its wall time (training runtime_seconds for the hand-run seeds).
+Objective (minimized): log JONSWAP geomean/M3 plus log-excess of Stokes and BF over 1x M3 and Tanaka over 2x M3.
+Usage: uv run --no-sync python scripts/carbs_screens.py --gpus 0 1 --wait_pids PID0 PID1
+"""
+
+import argparse
+import json
+import math
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from carbs import CARBS, CARBSParams, LinearSpace, LogSpace, ObservationInParam, Param
+
+ROOT = Path(__file__).resolve().parents[1]
+DATASET = "outputs/kernel_dataset_20261121/arrays"
+SCORES = ROOT / "outputs/jonswap_slope_panel_20261114/one_epoch_scores.log"
+LIMITS = {"stokes": 1.0, "benjamin_feir": 1.0, "tanaka": 2.0}
+SPACE = [
+    Param("batch_size", LogSpace(min=16, max=256, is_integer=True, rounding_factor=16), 64),
+    Param("lr", LogSpace(min=1e-4, max=2e-3), 5e-4),
+    Param("muon_lr", LogSpace(min=1e-4, max=3e-3), 7e-4),
+    Param("counter_propagating_weight", LogSpace(min=1, max=12), 5),
+    Param("gradient_ema_decay", LinearSpace(min=0, max=0.9), 0.5),
+    Param("mode_balanced_weight", LogSpace(min=1, max=20), 6),
+    Param("hadamard_weight", LogSpace(min=0.01, max=0.16), 0.04),
+    Param("translation_tangent_weight", LogSpace(min=2, max=40), 10),
+    Param("phase_mechanism_weight", LogSpace(min=5e-4, max=1.3e-2), 2.574349830754761e-3),
+    Param("rollout_training_weight", LogSpace(min=0.2, max=2), 1),
+]
+LINE = re.compile(r"\S+ \S+ (\S+) epoch 1 (\w+): finite (\d+)/32, .*geomean/M3 ([\d.]+)")
+
+
+def scores() -> tuple[dict[str, dict[str, tuple[int, float]]], set[str]]:
+    """Per tag: family -> (finite count, geomean/M3) from the last epoch-1 lines; plus the set of finished tags."""
+    text = SCORES.read_text()
+    table: dict[str, dict[str, tuple[int, float]]] = {}
+    for tag, family, finite, geomean in LINE.findall(text):
+        table.setdefault(tag, {})[family] = (int(finite), float(geomean))
+    return table, set(re.findall(r"\S+ \S+ (\S+) training process gone", text))
+
+
+def objective(row: dict[str, tuple[int, float]]) -> tuple[float, bool]:
+    if len(row) < 4 or any(finite < 32 for finite, _ in row.values()):
+        return 10.0, True
+    return math.log(row["jonswap_tma"][1]) + sum(max(0.0, math.log(row[f][1] / lim)) for f, lim in LIMITS.items()), False
+
+
+class Driver:
+    def __init__(self) -> None:
+        self.carbs = CARBS(CARBSParams(better_direction_sign=-1, seed=0, num_random_samples=1,
+                                       is_wandb_logging_enabled=False, is_saved_on_every_observation=False,
+                                       resample_frequency=0, max_suggestion_cost=4500), SPACE)
+        self.lock = threading.Lock()
+        self.seen: set[str] = set()
+
+    def observe(self, tag: str, inputs: dict, row: dict[str, tuple[int, float]], cost: float) -> None:
+        output, failed = objective(row)
+        self.carbs.observe(ObservationInParam(input=inputs, output=output, cost=cost, is_failure=failed))
+        self.seen.add(tag)
+        print(f"{time.strftime('%H:%M')} observed {tag}: objective {output:.3f} cost {cost / 60:.0f} min", flush=True)
+
+    def ingest(self) -> None:
+        """Observe finished screens not yet seen whose recipe lies in the search space."""
+        table, done = scores()
+        for tag in sorted(done - self.seen):
+            config_path = ROOT / f"outputs/c27_nested_b16_{tag}/config.json"
+            if tag not in table or not config_path.exists():
+                continue
+            config = json.loads(config_path.read_text())
+            inputs = {p.name: config.get(p.name, 0.0) for p in SPACE}
+            if (config["dataset"] == DATASET and config["seed"] == 0 and config.get("hadamard_flow_fraction", 0) == 0
+                    and all(p.space.min <= inputs[p.name] <= p.space.max for p in SPACE)):
+                cost = json.loads(config_path.with_name("summary.json").read_text())["runtime_seconds"]
+                self.observe(tag, inputs, table[tag], cost)
+            self.seen.add(tag)
+
+    def worker(self, gpu: int, wait_pid: int) -> None:
+        while Path(f"/proc/{wait_pid}").exists():
+            time.sleep(30)
+        while True:
+            with self.lock:
+                self.ingest()
+                suggestion = self.carbs.suggest().suggestion
+                tag = f"carbs_{len(list(ROOT.glob('outputs/c27_nested_b16_carbs_*'))):03d}"
+                (ROOT / f"outputs/c27_nested_b16_{tag}").mkdir()
+            flags = [f"--{p.name}={suggestion[p.name]:.4g}" for p in SPACE]
+            print(f"{time.strftime('%H:%M')} GPU {gpu} start {tag} {' '.join(flags)}", flush=True)
+            start = time.time()
+            subprocess.run([ROOT / "scripts/one_epoch_screen.sh", DATASET, tag, str(gpu), *flags], check=False)
+            with self.lock:
+                table, _ = scores()
+                self.observe(tag, suggestion, table.get(tag, {}), time.time() - start)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--gpus", type=int, nargs="+", default=[0, 1])
+    parser.add_argument("--wait_pids", type=int, nargs="+", default=[0, 0], help="Start each GPU once this PID exits.")
+    args = parser.parse_args()
+    driver = Driver()
+    with driver.lock:
+        driver.ingest()
+    threads = [threading.Thread(target=driver.worker, args=g) for g in zip(args.gpus, args.wait_pids)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+
+if __name__ == "__main__":
+    main()
