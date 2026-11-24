@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 cuda = ["jax[cuda12]>=0.7; sys_platform == 'linux'"]
+hpo = ["carbs", "torch==2.10.0"]
 
 [dependency-groups]
 dev = [
@@ -29,6 +30,9 @@ dev = [
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+carbs = { git = "https://github.com/imbue-ai/carbs.git" }
 
 [tool.pytest.ini_options]
 testpaths = ["train-jax-10m/tests", "models/dno-net", "solver", "scripts/tests"]
