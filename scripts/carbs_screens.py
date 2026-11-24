@@ -54,7 +54,7 @@ def objective(row: dict[str, tuple[int, float]]) -> tuple[float, bool]:
 
 class Driver:
     def __init__(self) -> None:
-        self.carbs = CARBS(CARBSParams(better_direction_sign=-1, seed=0, num_random_samples=1,
+        self.carbs = CARBS(CARBSParams(better_direction_sign=-1, seed=int(time.time()), num_random_samples=1,
                                        is_wandb_logging_enabled=False, is_saved_on_every_observation=False,
                                        resample_frequency=0, max_suggestion_cost=4500), SPACE)
         self.lock = threading.Lock()
