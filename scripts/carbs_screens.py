@@ -25,7 +25,7 @@ LIMITS = {"stokes": 1.0, "benjamin_feir": 1.0, "tanaka": 2.0}
 SPACE = [
     Param("batch_size", LogSpace(min=32, max=256, is_integer=True, rounding_factor=16), 64),
     Param("lr", LogSpace(min=1e-4, max=2e-3), 5e-4),
-    Param("muon_lr", LogSpace(min=1e-4, max=3e-3), 7e-4),
+    Param("muon_lr", LogSpace(min=3e-4, max=3e-3), 7e-4),
     Param("counter_propagating_weight", LogSpace(min=1, max=30), 10),
     Param("gradient_ema_decay", LinearSpace(min=0, max=0.9), 0.5),
     Param("mode_balanced_weight", LogSpace(min=1, max=20), 6),
