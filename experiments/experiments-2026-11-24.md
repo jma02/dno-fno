@@ -1,0 +1,3 @@
+| Date | Time | File / Variant | Motivation | What Tried / Evidence | Correctness | Timing | Decision |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-11-24 | 00:19 | k5m_had0.08: --hadamard_weight 0.08 (x2) on the Muon base (batch 64, AdamW lr 5e-4, --muon_lr 1e-3, weight 5; 11-23 22:25 row) | Minor change to each loss weight (11-23 16:17 row), now on the Muon recipe | Median x M3 at T = 200 (Muon 1e-3 base in brackets): JONSWAP 2.39 (2.42), geomean 2.90 (2.99), two-way 5.18 (4.81), one-way 2.14 (2.32); Tanaka 1.38 (1.35); Stokes 0.14 (0.19); BF 0.18 (0.17). Inside the 14% noise on every family | finite 32/32 in all families | 23:29-00:17 GPU 0 | No effect |
