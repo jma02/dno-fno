@@ -34,6 +34,9 @@ SPACE = [
     Param("phase_mechanism_weight", LogSpace(min=5e-4, max=1.3e-2), 1.4e-3),
     Param("rollout_training_weight", LogSpace(min=0.2, max=2), 0.68),
     Param("cs_mult_hidden", LogSpace(min=80, max=320, is_integer=True, rounding_factor=16), 112),
+    Param("weight_ema_decay", LinearSpace(min=0.99, max=0.999), 0.995),
+    Param("weight_ema_start_fraction", LinearSpace(min=0.5, max=0.95), 0.8),
+    Param("rollout_training_steps", LogSpace(min=5, max=30, is_integer=True), 10),
 ]
 LINE = re.compile(r"\S+ \S+ (\S+) epoch 1 (\w+): finite (\d+)/32, .*geomean/M3 ([\d.]+)")
 
