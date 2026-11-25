@@ -95,6 +95,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--cs_mult_layers", type=int, default=1,
                         help="Hidden layers of the depth-aware Fourier-multiplier MLP.")
+    parser.add_argument("--cs_mult_residual", action="store_true",
+                        help="Residual connections between the multiplier MLP's hidden layers.")
     parser.add_argument("--cs_context_hidden", type=int, default=8,
                         help="Hidden size of the depth-conditioned context-filter MLP (once per depth at inference).")
     parser.add_argument("--norm", choices=("minmax", "scale"), default="minmax")
@@ -243,7 +245,8 @@ def build_apply_model(
         if args.model != "cs_dno":
             prediction = cast(jax.Array, model.apply(variables, inputs, depth))
             return (prediction, jnp.zeros_like(prediction)) if return_baseline else prediction
-        multiplier_model = DepthAwareMultiplier(args.latent, domain_length, 5.0, args.cs_mult_hidden, args.cs_mult_layers)
+        multiplier_model = DepthAwareMultiplier(args.latent, domain_length, 5.0, args.cs_mult_hidden, args.cs_mult_layers,
+                                                args.cs_mult_residual)
 
         # Pack all branch groups into the last block's transforms.
         def intercept(next_fun: Any, call_args: tuple[Any, ...], call_kwargs: dict[str, Any],
@@ -537,6 +540,7 @@ def main() -> None:
             nested_blocks=args.cs_nested_blocks,
             mult_hidden=args.cs_mult_hidden,
             mult_layers=args.cs_mult_layers,
+            mult_residual=args.cs_mult_residual,
             context_hidden=args.cs_context_hidden,
             domain_length=domain_length,
             xi_scale=xi_scale,

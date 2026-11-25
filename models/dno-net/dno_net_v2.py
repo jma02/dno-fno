@@ -22,6 +22,7 @@ class DepthAwareMultiplier(nn.Module):
     h_clip_max: float
     hidden: int
     layers: int = 1  # tanh hidden layers; extra layers after the first are named hidden_1, hidden_2, ...
+    residual: bool = False  # extra layers add their tanh output to their input
 
     @nn.compact
     def __call__(self, depth: jnp.ndarray, n_freq: int) -> jnp.ndarray:
@@ -32,7 +33,8 @@ class DepthAwareMultiplier(nn.Module):
         features = jnp.stack([k, h, jnp.tanh(kh), k * jnp.tanh(kh)], axis=-1)
         hidden = nn.tanh(nn.Dense(self.hidden, name="hidden")(features))
         for layer in range(1, self.layers):
-            hidden = nn.tanh(nn.Dense(self.hidden, name=f"hidden_{layer}")(hidden))
+            step = nn.tanh(nn.Dense(self.hidden, name=f"hidden_{layer}")(hidden))
+            hidden = hidden + step if self.residual else step
         return nn.Dense(self.out_channels, name="out", kernel_init=nn.initializers.lecun_normal())(hidden)
 
 
@@ -44,6 +46,7 @@ class CraigSulemBlock(nn.Module):
     mult_hidden: int
     nested: bool = False
     mult_layers: int = 1
+    mult_residual: bool = False
 
     @nn.compact
     def __call__(
@@ -51,14 +54,15 @@ class CraigSulemBlock(nn.Module):
     ) -> jnp.ndarray:
         grid_size = eta_features.shape[1]
         multiplier = DepthAwareMultiplier(
-            self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers, name="m_shared",
+            self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers, self.mult_residual,
+            name="m_shared",
         )(depth, grid_size // 2 + 1)
         xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward")
         filtered_xi = jnp.fft.irfft(multiplier * xi_hat[..., None], n=grid_size, axis=1, norm="forward")
         if self.nested:
             inner_multiplier = DepthAwareMultiplier(
                 self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers,
-                name="m_inner",
+                self.mult_residual, name="m_inner",
             )(depth, grid_size // 2 + 1)
             surface = eta_norm[..., None]
             inner_hat = jnp.fft.rfft(surface * filtered_xi, axis=1, norm="forward")
@@ -87,6 +91,7 @@ class CraigSulemDNO(nn.Module):
     surface_context_width: int = 8    # Channels of the narrow nonlocal surface encoder.
     mult_hidden: int = 32             # Hidden channels in each multiplier network.
     mult_layers: int = 1              # Hidden layers in each multiplier network.
+    mult_residual: bool = False       # Residual connections between multiplier hidden layers.
     context_hidden: int = 8           # Hidden channels of the depth-conditioned context filter.
 
     domain_length: float = 2 * jnp.pi
@@ -195,6 +200,7 @@ class CraigSulemDNO(nn.Module):
                 h_clip_max=self.h_clip_max,
                 mult_hidden=self.mult_hidden,
                 mult_layers=self.mult_layers,
+                mult_residual=self.mult_residual,
                 nested=block_idx >= self.n_blocks - self.nested_blocks,
                 name=f"cs_block_{block_idx}",
             )(eta_features, xi_phys, clipped_log_depth, eta_norm=nested_surface)
