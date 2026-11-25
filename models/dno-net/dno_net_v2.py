@@ -53,17 +53,18 @@ class CraigSulemBlock(nn.Module):
         self, eta_features: jnp.ndarray, xi_phys: jnp.ndarray, depth: jnp.ndarray, *, eta_norm: jnp.ndarray,
     ) -> jnp.ndarray:
         grid_size = eta_features.shape[1]
+        n_freq = grid_size // 2 + 1
         multiplier = DepthAwareMultiplier(
             self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers, self.mult_residual,
             name="m_shared",
-        )(depth, grid_size // 2 + 1)
+        )(depth, n_freq)
         xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward")
         filtered_xi = jnp.fft.irfft(multiplier * xi_hat[..., None], n=grid_size, axis=1, norm="forward")
         if self.nested:
             inner_multiplier = DepthAwareMultiplier(
                 self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers,
                 self.mult_residual, name="m_inner",
-            )(depth, grid_size // 2 + 1)
+            )(depth, n_freq)
             surface = eta_norm[..., None]
             inner_hat = jnp.fft.rfft(surface * filtered_xi, axis=1, norm="forward")
             inner_field = jnp.fft.irfft(inner_multiplier * inner_hat, n=grid_size, axis=1, norm="forward")
@@ -156,7 +157,6 @@ class CraigSulemDNO(nn.Module):
         eta_norm, xi_norm = inputs[..., 0], inputs[..., 1]
         xi_phys = xi_norm * self.xi_scale
 
-        # Compute the analytic baseline in physical units, then normalize its output.
         baseline = self._linear_baseline(xi_norm, depth) + self._g1_baseline(eta_norm, xi_norm, depth)
 
         # Surface features: eta powers, then the first, second and half derivatives and the Hilbert transform,

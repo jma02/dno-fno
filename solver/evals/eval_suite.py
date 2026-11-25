@@ -19,13 +19,15 @@ import json
 import os
 import sys
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT))
 
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
@@ -41,11 +43,11 @@ from solver.gen_data.pipeline.types import DatasetSplit  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
 
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_DATASET = REPO_ROOT / "outputs/paper_dataset/arrays"
 RolloutPayload = dict[str, np.ndarray | float]
 TRUTH_DRIFT_TOL = 1e-3
 TERMINAL_FAILURE_THRESHOLDS = (0.25, 0.5, 0.75, 1.0)
+_TRAJECTORY_FIELDS = ("eta", "xi", "gxi")
 ICSelection = Literal["first", "stratified"]
 TruthBackend = Literal["jax", "optimized"]
 
@@ -246,7 +248,7 @@ def _try_load_cached_truth(
             with np.load(path, allow_pickle=False) as archive:
                 fields = {
                     name: np.asarray(archive[f"truth_{name}"])
-                    for name in ("eta", "xi", "gxi")
+                    for name in _TRAJECTORY_FIELDS
                 }
                 simulation_ids = np.asarray(archive["simulation_ids"]).tolist()
                 protocol_json = str(archive["truth_protocol_json"].item())
@@ -334,7 +336,7 @@ def truth_rollout_batched(
                           jnp.asarray([[ic.depth]], dtype=dtype)) for ic in ics]
         return {
             **{name: np.concatenate([np.asarray(case[name], dtype=np.float64) for case in cases], axis=1)
-               for name in ("eta", "xi", "gxi")},
+               for name in _TRAJECTORY_FIELDS},
             "wall_s": float(time.perf_counter() - started),
         }
     depths = jnp.asarray([ic.depth for ic in ics], dtype=dtype)[:, None]
@@ -356,9 +358,7 @@ def truth_rollout_batched(
     )
     jax.block_until_ready(result["eta"])
     return {
-        "eta": np.asarray(result["eta"], dtype=np.float64),
-        "xi": np.asarray(result["xi"], dtype=np.float64),
-        "gxi": np.asarray(result["gxi"], dtype=np.float64),
+        **{name: np.asarray(result[name], dtype=np.float64) for name in _TRAJECTORY_FIELDS},
         "wall_s": float(time.perf_counter() - started),
     }
 
@@ -399,9 +399,7 @@ def surrogate_rollout_batched(
     result = rollout()
     jax.block_until_ready(result["eta"])
     return {
-        "eta": np.asarray(result["eta"], dtype=np.float64),
-        "xi": np.asarray(result["xi"], dtype=np.float64),
-        "gxi": np.asarray(result["gxi"], dtype=np.float64),
+        **{name: np.asarray(result[name], dtype=np.float64) for name in _TRAJECTORY_FIELDS},
         "wall_s": float(time.perf_counter() - started),
     }
 
@@ -417,7 +415,7 @@ def _rollout_ic_chunks(
     if effective_batch_size == len(ics):
         return rollout(ics)
 
-    chunks: dict[str, list[np.ndarray]] = {"eta": [], "xi": [], "gxi": []}
+    chunks: dict[str, list[np.ndarray]] = {name: [] for name in _TRAJECTORY_FIELDS}
     total_wall = 0.0
     for start in range(0, len(ics), effective_batch_size):
         stop = min(start + effective_batch_size, len(ics))
@@ -484,10 +482,10 @@ def _write_json(path: Path, payload: object) -> None:
 
 
 def _summary_float(value: object) -> float:
-    try:
-        return float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return float("nan")
+    numeric = float("nan")
+    with suppress(TypeError, ValueError):
+        numeric = float(value)  # type: ignore[arg-type]
+    return numeric
 
 
 def compute_metrics(
@@ -499,7 +497,7 @@ def compute_metrics(
     """Report rollout errors and failures, excluding invalid reference trajectories."""
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         errors = {
-            field: _rel_l2(pred[field], truth[field]) for field in ("eta", "xi", "gxi")
+            field: _rel_l2(pred[field], truth[field]) for field in _TRAJECTORY_FIELDS
         }
         n_t, n_ics = errors["eta"].shape
         dx = length / truth["eta"].shape[-1]
@@ -515,7 +513,7 @@ def compute_metrics(
             ~np.isfinite(truth[field]).all(axis=(0, 2)),
             dtype=np.bool_,
         )
-        for field in ("eta", "xi", "gxi")
+        for field in _TRAJECTORY_FIELDS
     }
     truth_nonfinite = np.logical_or.reduce(tuple(truth_nonfinite_by_field.values()))
     drift_abs = np.abs(drift_truth)
@@ -537,7 +535,7 @@ def compute_metrics(
 
     pred_nonfinite_by_field = {
         field: ~np.isfinite(pred[field]).all(axis=(0, 2))
-        for field in ("eta", "xi", "gxi")
+        for field in _TRAJECTORY_FIELDS
     }
     pred_nonfinite_any = np.logical_or.reduce(tuple(pred_nonfinite_by_field.values()))
     model_finite_truth_valid = valid & ~pred_nonfinite_any
@@ -753,6 +751,8 @@ def run_family(
         ic_quantile_offset=ic_quantile_offset,
     )
     times_np = np.arange(0.0, cfg.tmax + 0.5 * cfg.dt, cfg.dt, dtype=np.float64)
+    depths = [ic.depth for ic in ics]
+    simulation_ids = [ic.simulation_id for ic in ics]
     protocol_json = _truth_protocol(
         family,
         cfg,
@@ -771,7 +771,7 @@ def run_family(
         family,
         truth_cache_dir,
         expected_shape=shape,
-        expected_simulation_ids=[ic.simulation_id for ic in ics],
+        expected_simulation_ids=simulation_ids,
         expected_protocol_json=protocol_json,
     )
     truth_cache_path: Path | None = None
@@ -795,8 +795,8 @@ def run_family(
             family,
             truth,
             times=times_np,
-            depths=np.asarray([ic.depth for ic in ics]),
-            simulation_ids=np.asarray([ic.simulation_id for ic in ics]),
+            depths=np.asarray(depths),
+            simulation_ids=np.asarray(simulation_ids),
             truth_protocol_json=protocol_json,
         )
     print(f"[{family}] truth wall={float(truth['wall_s']):.1f}s", flush=True)
@@ -818,17 +818,17 @@ def run_family(
         )
     print(f"[{family}] surrogate wall={float(pred['wall_s']):.1f}s", flush=True)
     metrics = compute_metrics(
-        {name: np.asarray(truth[name]) for name in ("eta", "xi", "gxi")},
-        {name: np.asarray(pred[name]) for name in ("eta", "xi", "gxi")},
+        {name: np.asarray(truth[name]) for name in _TRAJECTORY_FIELDS},
+        {name: np.asarray(pred[name]) for name in _TRAJECTORY_FIELDS},
         times_np,
         length,
     )
     arrays = metrics["_arrays"]
     np.savez_compressed(
         out_dir / f"{family}_trajs.npz",
-        times=times_np.astype(np.float64),
-        depths=np.asarray([ic.depth for ic in ics], dtype=np.float64),
-        simulation_ids=np.asarray([ic.simulation_id for ic in ics], dtype=np.int64),
+        times=times_np,
+        depths=np.asarray(depths, dtype=np.float64),
+        simulation_ids=np.asarray(simulation_ids, dtype=np.int64),
         truth_eta=truth["eta"],
         truth_xi=truth["xi"],
         truth_gxi=truth["gxi"],
@@ -855,8 +855,8 @@ def run_family(
             "length": length,
             "nx": nx,
             "n_ics": len(ics),
-            "depths": [ic.depth for ic in ics],
-            "simulation_ids": [ic.simulation_id for ic in ics],
+            "depths": depths,
+            "simulation_ids": simulation_ids,
             "epoch": loaded.epoch,
             "checkpoint_source": checkpoint_source,
             "evaluation_source": source,

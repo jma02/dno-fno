@@ -11,8 +11,8 @@ import numpy as np
 from scipy.stats import wilcoxon
 
 from analyze_rollout_translation_decomposition import (
+    aligned_fields,
     optimal_displacement,
-    periodic_shift,
 )
 
 
@@ -34,12 +34,7 @@ def archive_metrics(path: Path, length: float) -> dict[str, np.ndarray]:
         ],
         dtype=np.float64,
     )
-    aligned_prediction = np.asarray(
-        [
-            periodic_shift(prediction_i, -shift_i, length)
-            for prediction_i, shift_i in zip(prediction, displacement)
-        ]
-    )
+    aligned_prediction = aligned_fields(prediction, displacement, length)
     truth_norm = np.linalg.norm(truth, axis=-1) + 1e-30
     raw = np.linalg.norm(prediction - truth, axis=-1) / truth_norm
     aligned = np.linalg.norm(aligned_prediction - truth, axis=-1) / truth_norm
@@ -52,7 +47,6 @@ def archive_metrics(path: Path, length: float) -> dict[str, np.ndarray]:
         "raw": raw,
         "aligned": aligned,
         "translation": translation,
-        "displacement": displacement,
     }
 
 
@@ -130,26 +124,20 @@ if __name__ == "__main__":
         }
     translation_change = candidate["translation"] - baseline["translation"]
     ordered = np.flatnonzero(valid)[np.argsort(translation_change[valid])]
-    result["largest_translation_improvements"] = [
-        {
-            "simulation_index": int(index),
-            "simulation_id": int(baseline["simulation_ids"][index]),
-            "depth": float(baseline["depths"][index]),
-            "baseline": float(baseline["translation"][index]),
-            "candidate": float(candidate["translation"][index]),
-        }
-        for index in ordered[:5]
-    ]
-    result["largest_translation_regressions"] = [
-        {
-            "simulation_index": int(index),
-            "simulation_id": int(baseline["simulation_ids"][index]),
-            "depth": float(baseline["depths"][index]),
-            "baseline": float(baseline["translation"][index]),
-            "candidate": float(candidate["translation"][index]),
-        }
-        for index in ordered[-5:][::-1]
-    ]
+    for label, indices in (
+        ("improvements", ordered[:5]),
+        ("regressions", ordered[-5:][::-1]),
+    ):
+        result[f"largest_translation_{label}"] = [
+            {
+                "simulation_index": int(index),
+                "simulation_id": int(baseline["simulation_ids"][index]),
+                "depth": float(baseline["depths"][index]),
+                "baseline": float(baseline["translation"][index]),
+                "candidate": float(candidate["translation"][index]),
+            }
+            for index in indices
+        ]
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(

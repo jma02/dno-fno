@@ -359,10 +359,7 @@ def test_packed_branches_preserve_native_values_and_gradients() -> None:
                 group["phi_proj"]["kernel"] = jnp.arange(np.prod(shape), dtype=jnp.float32).reshape(shape) * 0.02 - 0.07
             else:
                 group["gamma"] = jnp.linspace(0.2, -0.3, branches, dtype=jnp.float32)
-        packed_apply = trainer.build_apply_model(
-            argparse.Namespace(model="cs_dno", n_blocks=2, cs_nested_blocks=nested,
-                               latent=branches, cs_mult_hidden=4), model, nx, float(model.domain_length),
-        )
+        packed_apply = trainer.build_apply_model(model)
         native = cast(tuple[jax.Array, jax.Array],
                       model.apply({"params": params}, inputs, depth, return_baseline=True))
         packed = jax.jit(packed_apply, static_argnames="return_baseline")(

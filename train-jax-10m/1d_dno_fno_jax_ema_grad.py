@@ -236,42 +236,46 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def build_apply_model(
-    args: argparse.Namespace, model: Any, nx: int, domain_length: float,
+    model: CraigSulemDNO | FNO1d | MLP1d,
 ) -> Callable[..., Any]:
     def apply_model(variables: dict[str, Any], inputs: jax.Array, depth: jax.Array,
                     *, return_baseline: bool = False) -> Any:
-        if args.model == "mlp":
+        if isinstance(model, MLP1d):
             return model.apply(variables, inputs, depth, return_baseline=return_baseline)
-        if args.model != "cs_dno":
+        if not isinstance(model, CraigSulemDNO):
             prediction = cast(jax.Array, model.apply(variables, inputs, depth))
             return (prediction, jnp.zeros_like(prediction)) if return_baseline else prediction
-        multiplier_model = DepthAwareMultiplier(args.latent, domain_length, 5.0, args.cs_mult_hidden, args.cs_mult_layers,
-                                                args.cs_mult_residual)
+        nx = inputs.shape[1]
+        n_freq = nx // 2 + 1
+        multiplier_model = DepthAwareMultiplier(
+            model.latent, model.domain_length, model.h_clip_max, model.mult_hidden, model.mult_layers,
+            model.mult_residual,
+        )
 
         # Pack all branch groups into the last block's transforms.
         def intercept(next_fun: Any, call_args: tuple[Any, ...], call_kwargs: dict[str, Any],
                       context: nn.module.InterceptorContext) -> Any:
             if isinstance(context.module, CraigSulemBlock) and context.method_name == "__call__":
                 eta_features, xi_phys, log_depth = call_args
-                if context.module.name != f"cs_block_{args.n_blocks - 1}":
+                if context.module.name != f"cs_block_{model.n_blocks - 1}":
                     return jnp.zeros_like(xi_phys)
-                groups = [variables["params"][f"cs_block_{i}"] for i in range(args.n_blocks)]
-                ordinary_groups = args.n_blocks - args.cs_nested_blocks
-                ordinary_branches = ordinary_groups * args.latent
+                groups = [variables["params"][f"cs_block_{i}"] for i in range(model.n_blocks)]
+                ordinary_groups = model.n_blocks - model.nested_blocks
+                ordinary_branches = ordinary_groups * model.latent
                 head_kernels = [group["phi_proj"]["kernel"] for group in groups[:ordinary_groups]]
                 weights = (eta_features @ jnp.concatenate(head_kernels, axis=-1)
                            if ordinary_groups else jnp.zeros((*eta_features.shape[:2], 0), dtype=eta_features.dtype))
                 filters = jnp.concatenate([
-                    cast(jax.Array, multiplier_model.apply({"params": group["m_shared"]}, log_depth, nx // 2 + 1))
+                    cast(jax.Array, multiplier_model.apply({"params": group["m_shared"]}, log_depth, n_freq))
                     for group in groups
                 ], axis=-1)
                 xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward")
                 filtered = jnp.fft.irfft(filters * xi_hat[..., None], n=nx, axis=1, norm="forward")
                 weighted = weights * filtered[..., :ordinary_branches]
-                if args.cs_nested_blocks:
+                if model.nested_blocks:
                     nested_eta = call_kwargs["eta_norm"][..., None]
                     inner_filters = jnp.concatenate([
-                        cast(jax.Array, multiplier_model.apply({"params": group["m_inner"]}, log_depth, nx // 2 + 1))
+                        cast(jax.Array, multiplier_model.apply({"params": group["m_inner"]}, log_depth, n_freq))
                         for group in groups[ordinary_groups:]
                     ], axis=-1)
                     inner = jnp.fft.irfft(
@@ -305,7 +309,6 @@ def build_loss_functions(
     k_grid_jax = jnp.asarray(_k_grid, dtype=training_dtype)
     k_rfft_jax = jnp.abs(k_grid_jax[: nx // 2 + 1])
 
-    # Full-batch losses shared by training and validation.
     def compute_loss_components(
         current_params: FlatParams,
         eta: jax.Array,
@@ -324,26 +327,28 @@ def build_loss_functions(
         )
         pred_hat = jnp.fft.rfft(predictions, axis=1)
         target_hat = jnp.fft.rfft(batch_targets, axis=1)
-        error_hat = pred_hat - target_hat
-        squared_error = jnp.sum(jnp.abs(error_hat.astype(jnp.complex128)) ** 2, axis=(1, 2))
+        error_hat = (pred_hat - target_hat).astype(jnp.complex128)
+        target_hat_wide = target_hat.astype(jnp.complex128)
+        squared_error = jnp.sum(jnp.abs(error_hat) ** 2, axis=(1, 2))
         zero_error = squared_error == 0.0
         error_norm = jnp.where(zero_error, 0.0, jnp.sqrt(jnp.where(zero_error, 1.0, squared_error)))
         target_norm = jnp.sqrt(jnp.maximum(
-            jnp.sum(jnp.abs(target_hat.astype(jnp.complex128)) ** 2, axis=(1, 2)), 1e-12,
+            jnp.sum(jnp.abs(target_hat_wide) ** 2, axis=(1, 2)), 1e-12,
         ))
         # The data loss is target-relative on |k| <= data_k_max; the full L2 metrics stay unfiltered.
         data_mask = (k_rfft_jax <= args.data_k_max)[None, :, None]
         data_squared_error = jnp.sum(jnp.abs(jnp.where(
-            data_mask, error_hat.astype(jnp.complex128), 0.0,
+            data_mask, error_hat, 0.0,
         )) ** 2, axis=(1, 2))
         data_zero_error = data_squared_error == 0.0
         data_error_norm = jnp.where(data_zero_error, 0.0, jnp.sqrt(jnp.where(data_zero_error, 1.0, data_squared_error)))
         data_target_norm = jnp.sqrt(jnp.maximum(jnp.sum(jnp.abs(jnp.where(
-            data_mask, target_hat.astype(jnp.complex128), 0.0,
+            data_mask, target_hat_wide, 0.0,
         )) ** 2, axis=(1, 2)), 1e-12))
         per_row_data_loss = data_error_norm / jax.lax.stop_gradient(data_target_norm)
         data_loss = jnp.mean(per_row_data_loss if row_weight is None else row_weight * per_row_data_loss)
-        full_l2_loss = jnp.mean(error_norm / target_norm)
+        relative_error = error_norm / target_norm
+        full_l2_loss = jnp.mean(relative_error)
         family_metrics: tuple[jax.Array, ...] = ()
         if collect_family_metrics:
             baseline_hat = jnp.fft.rfft(baseline, axis=1)
@@ -352,7 +357,7 @@ def build_loss_functions(
             )
             residual_denominator = jnp.sqrt(residual_squared + (1e-6 * target_norm) ** 2)
             row_metrics = jnp.stack((
-                jnp.ones_like(error_norm), error_norm / target_norm,
+                jnp.ones_like(error_norm), relative_error,
                 error_norm / residual_denominator, squared_error < residual_squared,
                 per_row_data_loss,
             ))
@@ -504,7 +509,6 @@ def main() -> None:
     eta_scale, xi_scale = map(float, np.where(feature_scale > 0, feature_scale, 1.0))
     target_absmax = float(cast(float, stats["target_absmax"]))
     target_scale = target_absmax if target_absmax > 0 else 1.0
-    # Construct the selected model and initialize its parameters.
     if args.model == "cs_dno":
         # Fixed per-feature RMS scales from up to 65536 training rows. Independent RNG: fitting
         # training-only scales must not advance the batch shuffle.
@@ -566,9 +570,8 @@ def main() -> None:
             jnp.zeros((1, 1), dtype=training_dtype),
         )["params"]
 
-    apply_model = build_apply_model(args, model, nx, domain_length)
+    apply_model = build_apply_model(model)
 
-    # Set the learning-rate schedule and initialize AdamW's update state.
     schedule_steps = schedule_epochs * train_steps_per_epoch
     if args.lr_warmup_steps > 0:
         lr_schedule = optax.warmup_cosine_decay_schedule(
@@ -1015,7 +1018,6 @@ def main() -> None:
     with open(run_dir / "train_log.jsonl", "w", encoding="utf-8") as handle:
         handle.writelines(json.dumps(row) + "\n" for row in history)
 
-    # Train on every sample once per epoch, in a newly shuffled order.
     epoch_bar = tqdm(range(start_epoch, args.epochs + 1), desc="Epochs", leave=False)
     for epoch in epoch_bar:
         if args.stop_after_epoch and epoch > args.stop_after_epoch:
@@ -1046,7 +1048,6 @@ def main() -> None:
         for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b, weight_b) in enumerate(train_bar, 1):
             batch_size = int(eta_b.shape[0])
             compiled_train_step = train_steps[P("batch") if batch_size % n_devices == 0 else P()]
-            # Apply one optimizer update; the returned metrics are only for logging.
             training_state, batch_loss, batch_metrics = compiled_train_step(
                 training_state, train_rng, eta_b, xi_b, gxi_b, depth_b, family_b, weight_b,
             )
@@ -1099,8 +1100,9 @@ def main() -> None:
             "val_weight_ema": float(ema_validation),
         }
         # Ordinary losses: total / samples. Hadamard: total / evaluated batches.
+        samples_in_epoch = sum(train_batch_sizes)
         for name, total in loss_sums.items():
-            epoch_record[name] = total / sum(train_batch_sizes)
+            epoch_record[name] = total / samples_in_epoch
         if loss_sums.get("rollout_active", 0.0) > 0:
             for name in ("rollout_data_loss", "rollout_mode_balanced_loss",
                          "rollout_translation_tangent_loss", "rollout_phase_mechanism_loss",
@@ -1126,7 +1128,7 @@ def main() -> None:
             stats=stats,
             async_manager=checkpoint_async_manager,
         )
-        if args.weight_ema_decay > 0.0 and epoch_end_step > training_state.weight_ema_start_step:
+        if ema_validation:
             save_checkpoint(
                 run_dir / "weight_ema_ckpt", state=training_state, history=history,
                 best_val_loss=best_val_loss, best_epoch=best_epoch, stats=stats,

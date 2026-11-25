@@ -306,13 +306,6 @@ def _spectral_states_finite(*states: SpectralState) -> jnp.ndarray:
     return jnp.all(jnp.stack(finite_components, axis=0), axis=0)
 
 
-def _state_finite(state: State) -> jnp.ndarray:
-    return jnp.logical_and(
-        jnp.all(jnp.isfinite(state.eta), axis=-1),
-        jnp.all(jnp.isfinite(state.xi), axis=-1),
-    )
-
-
 def project_zero_mean_xi(state: State) -> State:
     return State(
         eta=state.eta, xi=state.xi - jnp.mean(state.xi, axis=-1, keepdims=True)
@@ -374,7 +367,7 @@ def rhs_nonlinear_if(
         pad_factor=params.pad_factor,
     )
 
-    # Evaluate the nonlinear xi equation on the same two-times grid as before.
+    # Pad the nonlinear products to twice the grid size for dealiasing.
     eta_x = 2.0 * jnp.fft.irfft(1j * k * eta_hat, n=2 * nx, axis=-1)
     xi_x = 2.0 * jnp.fft.irfft(1j * k * xi_hat, n=2 * nx, axis=-1)
     gxi = 2.0 * jnp.fft.irfft(gxi_hat, n=2 * nx, axis=-1)
@@ -683,7 +676,10 @@ def _gauss_legendre_2_if_step_result(
             candidate2,
         ),
     )
-    state_finite = _state_finite(next_state)
+    state_finite = jnp.logical_and(
+        jnp.all(jnp.isfinite(next_state.eta), axis=-1),
+        jnp.all(jnp.isfinite(next_state.xi), axis=-1),
+    )
     numerically_finite = jnp.logical_and(stage_finite, state_finite)
     converged = jnp.logical_and(
         numerically_finite,
