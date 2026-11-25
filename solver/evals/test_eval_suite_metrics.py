@@ -196,7 +196,8 @@ class ComputeMetricsTest(unittest.TestCase):
     def test_nested_checkpoint_restores_nonzero_correction_and_m1_baseline(self) -> None:
         scales = (0.1, 0.02, 0.003, 1.0, 10.0, 0.3, 0.1)
         model = CraigSulemDNO(width=8, surface_feature_scales=scales, n_blocks=1,
-                             nested_blocks=1, latent=2, mult_hidden=4, surface_context_width=4)
+                             nested_blocks=1, latent=2, mult_hidden=4, surface_context_width=4,
+                             context_hidden=4)
         inputs = 0.1 * jax.random.normal(jax.random.PRNGKey(4), (2, 32, 2), dtype=jnp.float32)
         depth = jnp.log(jnp.asarray([[0.2], [8.0]], dtype=jnp.float32))
         params = dict(model.init(jax.random.PRNGKey(0), inputs, depth)["params"])
@@ -257,7 +258,7 @@ class ComputeMetricsTest(unittest.TestCase):
         model = CraigSulemDNO(width=8, n_blocks=2, nested_blocks=1, latent=2, mult_hidden=4,
                              eta_scale=0.3, xi_scale=0.7, target_scale=0.8, domain_length=3 * np.pi,
                              surface_feature_scales=(0.2, 0.04, 0.008, 2., 8., 0.7, 0.3),
-                             surface_context_width=4)
+                             surface_context_width=4, context_hidden=4)
         params = cast(dict[str, Any], model.init(
             jax.random.PRNGKey(83), jnp.zeros((1, nx, 2), jnp.float32),
             jnp.zeros((1, 1), jnp.float32))["params"])
