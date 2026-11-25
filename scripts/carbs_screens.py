@@ -19,20 +19,21 @@ from pathlib import Path
 from carbs import CARBS, CARBSParams, LinearSpace, LogSpace, ObservationInParam, Param
 
 ROOT = Path(__file__).resolve().parents[1]
-DATASET = "outputs/kernel_dataset_20261121/arrays"
+DATASET = "outputs/twoway_x2_dataset_20261124/arrays"
 SCORES = ROOT / "outputs/jonswap_slope_panel_20261114/one_epoch_scores.log"
 LIMITS = {"stokes": 1.0, "benjamin_feir": 1.0, "tanaka": 2.0}
 SPACE = [
-    Param("batch_size", LogSpace(min=32, max=256, is_integer=True, rounding_factor=16), 64),
-    Param("lr", LogSpace(min=1e-4, max=2e-3), 5e-4),
-    Param("muon_lr", LogSpace(min=3e-4, max=3e-3), 7e-4),
-    Param("counter_propagating_weight", LogSpace(min=1, max=30), 10),
-    Param("gradient_ema_decay", LinearSpace(min=0, max=0.9), 0.5),
-    Param("mode_balanced_weight", LogSpace(min=1, max=20), 6),
-    Param("hadamard_weight", LogSpace(min=0.01, max=0.16), 0.04),
-    Param("translation_tangent_weight", LogSpace(min=2, max=40), 10),
-    Param("phase_mechanism_weight", LogSpace(min=5e-4, max=1.3e-2), 2.574349830754761e-3),
-    Param("rollout_training_weight", LogSpace(min=0.2, max=2), 1),
+    Param("batch_size", LogSpace(min=48, max=256, is_integer=True, rounding_factor=16), 64),
+    Param("lr", LogSpace(min=1e-4, max=2e-3), 3.5e-4),
+    Param("muon_lr", LogSpace(min=3e-4, max=3e-3), 5.1e-4),
+    Param("counter_propagating_weight", LogSpace(min=1, max=15), 5.8),
+    Param("gradient_ema_decay", LinearSpace(min=0, max=0.9), 0.05),
+    Param("mode_balanced_weight", LogSpace(min=1, max=20), 5.2),
+    Param("hadamard_weight", LogSpace(min=0.01, max=0.16), 0.047),
+    Param("translation_tangent_weight", LogSpace(min=2, max=40), 4.9),
+    Param("phase_mechanism_weight", LogSpace(min=5e-4, max=1.3e-2), 1.4e-3),
+    Param("rollout_training_weight", LogSpace(min=0.2, max=2), 0.68),
+    Param("cs_mult_hidden", LogSpace(min=80, max=320, is_integer=True, rounding_factor=16), 112),
 ]
 LINE = re.compile(r"\S+ \S+ (\S+) epoch 1 (\w+): finite (\d+)/32, .*geomean/M3 ([\d.]+)")
 
@@ -56,7 +57,7 @@ class Driver:
     def __init__(self) -> None:
         self.carbs = CARBS(CARBSParams(better_direction_sign=-1, seed=int(time.time()), num_random_samples=1,
                                        is_wandb_logging_enabled=False, is_saved_on_every_observation=False,
-                                       resample_frequency=0, max_suggestion_cost=4500), SPACE)
+                                       resample_frequency=0, max_suggestion_cost=6000), SPACE)
         self.lock = threading.Lock()
         self.seen: set[str] = set()
 
