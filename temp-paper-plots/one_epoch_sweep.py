@@ -59,8 +59,11 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
         ROOT / f"outputs/final_paper_classical_kernel_T200_lag/{family}.json"
     m3 = errors(sweep, "3")
     classical = {order: (seconds[f"M{order}"], geomean_ratio(errors(sweep, str(order)), m3)) for order in ORDERS}
-    scored = sorted(((geomean_ratio(errors(PANEL / f"{tag}_epoch1/{family}.json", "hero"), m3), label, color)
-                     for tag, label, color in screens), key=lambda item: item[0])
+    # The geomean skips blown-up cases, so a label names any it skipped.
+    scored = sorted(((geomean_ratio(model, m3), label if np.isfinite(model).all() else
+                      f"{label} ({np.isfinite(model).sum()}/{model.size} finite)", color)
+                     for tag, label, color in screens
+                     for model in [errors(PANEL / f"{tag}_epoch1/{family}.json", "hero")]), key=lambda item: item[0])
     ax.axhline(1, color="#899198", ls="--", lw=0.9, zorder=1)
     ax.plot(*np.asarray(list(classical.values())).T, "o-", color="#899198", markerfacecolor="white", ms=5, lw=1, zorder=2)
     for order, (x, y) in classical.items():

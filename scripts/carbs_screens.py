@@ -86,6 +86,7 @@ class Driver:
             config = {"cs_mult_layers": 1, "cs_context_hidden": config["cs_surface_context_width"], **config}
             inputs = {p.name: config.get(p.name, 0.0) for p in SPACE}
             if (config["dataset"] == DATASET and config["seed"] == 0 and config.get("hadamard_flow_fraction", 0) == 0
+                    and not config.get("cs_mult_residual", False)
                     and (config["width"], config["latent"]) == (320, 4)
                     and all(p.space.min <= inputs[p.name] <= p.space.max for p in SPACE)):
                 self.observe(tag, inputs, table[tag])

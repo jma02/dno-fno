@@ -97,8 +97,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Hidden layers of the depth-aware Fourier-multiplier MLP.")
     parser.add_argument("--cs_mult_residual", action="store_true",
                         help="Residual connections between the multiplier MLP's hidden layers.")
-    parser.add_argument("--cs_context_hidden", type=int, default=8,
-                        help="Hidden size of the depth-conditioned context-filter MLP (once per depth at inference).")
+    parser.add_argument("--cs_context_hidden", type=int, default=None,
+                        help="Hidden size of the depth-conditioned context-filter MLP (once per depth at inference); defaults to --cs_surface_context_width.")
     parser.add_argument("--norm", choices=("minmax", "scale"), default="minmax")
     parser.add_argument(
         "--dataset",
@@ -435,6 +435,7 @@ def build_loss_functions(
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+    args.cs_context_hidden = args.cs_context_hidden or args.cs_surface_context_width
     schedule_epochs = args.schedule_epochs or args.epochs
     if args.model in ("cs_dno", "mlp") and args.norm != "scale":
         parser.error("CS residual normalization requires --norm scale")
