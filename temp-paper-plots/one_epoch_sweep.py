@@ -3,6 +3,9 @@ same 32 cases per family against single-rollout runtime, with Craig-Sulem M2-M5 
 shares the model's runtime; its error and multiple of M3 are listed per panel, best first.
 
     uv run --no-sync temp-paper-plots/one_epoch_sweep.py TAG=LABEL [TAG=LABEL ...]
+    SWEEP="twoway-x2|two-way x2 dataset" uv run --no-sync temp-paper-plots/one_epoch_sweep.py ...
+
+SWEEP is "<file stem>|<dataset name>": the figure lands in temp-paper-plots/one-epoch-<stem>-sweep.{png,pdf}.
 
 TAG is the panel tag (outputs/jonswap_slope_panel_20261114/TAG_epoch1); screens not yet scored are skipped.
 """
@@ -10,6 +13,7 @@ TAG is the panel tag (outputs/jonswap_slope_panel_20261114/TAG_epoch1); screens 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -33,6 +37,7 @@ def median_error(path: Path, order: str) -> float:
     return 100 * float(np.median(errors))
 
 
+STEM, DATASET_NAME = os.environ.get("SWEEP", "kernel|kernel dataset").split("|")
 screens = [(tag, label, COLORS[i % len(COLORS)]) for i, (tag, label) in enumerate(arg.split("=", 1) for arg in sys.argv[1:])
            if all((PANEL / f"{tag}_epoch1/{family}.json").exists() for family, _ in FAMILIES)]
 plt.rcParams.update({
@@ -73,11 +78,11 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     ax.set_title(title, loc="left", fontsize=13, pad=10)
     ax.set_title("T = 200", loc="right", fontsize=10, color="#777f86", pad=10)
     print(f"{family}: M3 {m3:.4g}%; " + ", ".join(f"{label} {error / m3:.2f}x" for error, label, _ in scored))
-fig.suptitle("One epoch, kernel dataset", x=0.08, y=0.965, ha="left", fontsize=18)
+fig.suptitle(f"One epoch, {DATASET_NAME}", x=0.08, y=0.965, ha="left", fontsize=18)
 fig.text(0.08, 0.92, "RTX 6000 Ada · 32 test cases per family · weight EMA · classical M2–M5 (gray), M3 error dashed",
          color="#59616a", fontsize=10.5)
 fig.supxlabel("Single-rollout runtime (seconds)", y=0.02, fontsize=12)
 fig.supylabel("Median final surface error (%)", x=0.01, fontsize=12)
 for extension in ("png", "pdf"):
-    fig.savefig(ROOT / f"temp-paper-plots/one-epoch-kernel-sweep.{extension}", dpi=160, facecolor="white")
+    fig.savefig(ROOT / f"temp-paper-plots/one-epoch-{STEM}-sweep.{extension}", dpi=160, facecolor="white")
 plt.close(fig)
