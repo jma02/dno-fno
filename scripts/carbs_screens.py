@@ -80,6 +80,7 @@ class Driver:
             config = json.loads(config_path.read_text())
             inputs = {p.name: config.get(p.name, 0.0) for p in SPACE}
             if (config["dataset"] == DATASET and config["seed"] == 0 and config.get("hadamard_flow_fraction", 0) == 0
+                    and (config["width"], config["latent"]) == (320, 4)
                     and all(p.space.min <= inputs[p.name] <= p.space.max for p in SPACE)):
                 cost = json.loads(config_path.with_name("summary.json").read_text())["runtime_seconds"]
                 self.observe(tag, inputs, table[tag], cost)

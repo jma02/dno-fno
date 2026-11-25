@@ -4,6 +4,7 @@
 # latest_ckpt keeps only two epochs, so each full-state checkpoint is first copied to $P/<tag>_ckpts/epochE; panels
 # land in $P/<tag>_epochE. Newest unscored epoch first. Tag "retrain" continues the hero's series and redraws the
 # 14e-style plot; other tags also print the per-case ratio to the hero line at the same epoch (same data order).
+# SCORER=scripts/eval_jax_panel.py scores on the JAX path, for model shapes the optimized kernel does not take.
 # Exits after the pass that follows the end of training.
 set -u
 cd /home/johnma/dno-fno
@@ -34,8 +35,8 @@ json.dump({'epoch': $E, 'stats': m['stats']}, open('$S/epoch$E.tmp/metadata.json
         for f in $FAMILIES; do [ -f $P/${TAG}_epoch$E/$f.json ] || missing=1; done
         [ $missing = 0 ] && continue
         for f in $FAMILIES; do
-            uv run --no-sync scripts/eval_classical_panel.py --orders --families $f \
-                --reference $P/reference_four_T200 --output $P/${TAG}_epoch$E --hero-nnet 64 \
+            uv run --no-sync ${SCORER:-scripts/eval_classical_panel.py --orders --hero-nnet 64} --families $f \
+                --reference $P/reference_four_T200 --output $P/${TAG}_epoch$E \
                 --hero-run $R --hero-checkpoint-dir $d >> $P/${TAG}_epoch$E.log 2>&1 &
         done
         wait
