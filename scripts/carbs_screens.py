@@ -39,6 +39,8 @@ SPACE = [
     Param("weight_ema_decay", LinearSpace(min=0.99, max=0.999), 0.995),
     Param("weight_ema_start_fraction", LinearSpace(min=0.5, max=0.95), 0.8),
     Param("rollout_training_steps", LogSpace(min=5, max=30, is_integer=True), 10),
+    Param("cs_mult_layers", LinearSpace(min=1, max=3, is_integer=True), 1),
+    Param("cs_context_hidden", LogSpace(min=8, max=64, is_integer=True, rounding_factor=8), 8),
 ]
 LINE = re.compile(r"\S+ \S+ (\S+) epoch 1 (\w+): finite (\d+)/32, .*geomean/M3 ([\d.]+)")
 
@@ -81,6 +83,7 @@ class Driver:
             if tag not in table or not config_path.exists():
                 continue
             config = json.loads(config_path.read_text())
+            config = {"cs_mult_layers": 1, "cs_context_hidden": config["cs_surface_context_width"], **config}
             inputs = {p.name: config.get(p.name, 0.0) for p in SPACE}
             if (config["dataset"] == DATASET and config["seed"] == 0 and config.get("hadamard_flow_fraction", 0) == 0
                     and (config["width"], config["latent"]) == (320, 4)
