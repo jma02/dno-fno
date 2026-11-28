@@ -24,6 +24,7 @@ FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benja
 SURROGATES = {  # cache key: (run, full-state checkpoint directory); the weight EMA is evaluated
     "epoch45": (ROOT / "outputs/c27_nested_b16_jonswap_slope_20261114", PANEL / "retrain_ckpts/epoch45"),
     "carbs_045": (ROOT / "outputs/c27_nested_b16_carbs_045", PANEL / "carbs_045_ckpts/epoch1"),
+    "x2_c45_had0": (ROOT / "outputs/c27_nested_b16_x2_c45_had0", PANEL / "x2_c45_had0_ckpts/epoch1"),
 }
 PAPER = "epoch45"
 METHODS = (*SURROGATES, 1, 2, 3, 4, 5)
