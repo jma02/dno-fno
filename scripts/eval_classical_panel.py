@@ -29,7 +29,7 @@ import numpy as np  # noqa: E402
 
 from scripts.benchmark_classical import classical_hat  # noqa: E402
 from scripts.benchmark_dno_fusion import build_variant  # noqa: E402
-from scripts.classical_optimized import HERO, hero_network, optimized_rollout  # noqa: E402
+from scripts.classical_optimized import HERO, hero_network, optimized_rollout, pad_trunk  # noqa: E402
 from solver.evals.model_rollout import load_run  # noqa: E402
 from solver.evals.eval_suite import FAMILY_CONFIGS  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
@@ -48,8 +48,8 @@ parser.add_argument("--hero-run", type=Path, default=ROOT / "outputs/c27_nested_
 parser.add_argument("--hero-checkpoint-dir", type=Path,
                     help="Full-state checkpoint directory; selects its weight EMA. Defaults to rollout_best_epoch37_ckpt.")
 args = parser.parse_args()
-hero = load_run(args.hero_run, checkpoint="best_weight_ema",
-                checkpoint_dir=args.hero_checkpoint_dir or args.hero_run / "rollout_best_epoch37_ckpt") if args.hero_nnet else None
+hero = pad_trunk(load_run(args.hero_run, checkpoint="best_weight_ema",
+                          checkpoint_dir=args.hero_checkpoint_dir or args.hero_run / "rollout_best_epoch37_ckpt")) if args.hero_nnet else None
 args.output.mkdir(parents=True, exist_ok=True)
 for family in args.families:
     cfg = FAMILY_CONFIGS[family]

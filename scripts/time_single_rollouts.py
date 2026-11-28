@@ -37,7 +37,7 @@ import numpy as np  # noqa: E402
 from scripts.benchmark_dno_fusion import G1_FP32_TRIALS, TUNED_TRIALS, build_variant  # noqa: E402
 from scripts.benchmark_classical import classical_hat  # noqa: E402
 from scripts.benchmark_cufft_library import graph_fft  # noqa: E402
-from scripts.classical_optimized import HERO, hero_network, optimized_rollout  # noqa: E402
+from scripts.classical_optimized import HERO, hero_network, optimized_rollout, pad_trunk  # noqa: E402
 from scripts.benchmark_surrogate_rhs import physical_from_spectral, rhs_nonlinear_if_spectral, rollout_if_trial, shared_m1_hat  # noqa: E402
 from solver.evals.eval_suite import FAMILY_CONFIGS  # noqa: E402
 from solver.evals.model_rollout import Predictor, build_predict_gxi_batched, load_run, rollout_surrogate  # noqa: E402
@@ -218,6 +218,8 @@ if __name__ == "__main__":
     loaded = {name: load_run(run, checkpoint=args.checkpoint,
                              checkpoint_dir=args.checkpoint_dir if name == "compact" else None) for name, run in RUNS.items()
               if name in base_methods or (name == "compact" and base_methods & FUSION_VARIANTS.keys())}
+    if "compact" in loaded:
+        loaded["compact"] = pad_trunk(loaded["compact"])
     predictors = {name: build_predict_gxi_batched(run) for name, run in loaded.items()}
     report: dict[str, Any] = {
         "device": jax.devices()[0].device_kind, "visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),

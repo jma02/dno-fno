@@ -69,6 +69,18 @@ def register() -> None:
         jax.ffi.register_ffi_target(name, jax.ffi.pycapsule(getattr(library, name)), platform="CUDA")
 
 
+def pad_trunk(loaded: Any) -> Any:
+    """The same model at the kernels' width 320 (160 trunk channels): zero-padded trunk weights give identical outputs,
+    since every trunk layer is bias-free and GELU(0) = 0, so the padded channels stay zero."""
+    pad = 160 - loaded.params["eta_feat_mix"]["kernel"].shape[0]
+    rows, columns, both = ((0, pad), (0, 0)), ((0, 0), (0, pad)), ((0, pad), (0, pad))
+    widths = {"eta_feat_proj": columns, "eta_context_in": rows, "eta_context_expand": columns, "eta_feat_mix": both}
+    params = {name: ({"kernel": jnp.pad(value["kernel"], widths[name])} if name in widths else
+                     {**value, "phi_proj": {"kernel": jnp.pad(value["phi_proj"]["kernel"], rows)}} if "phi_proj" in value else value)
+              for name, value in loaded.params.items()}
+    return loaded._replace(model=loaded.model.clone(width=320), params=params)
+
+
 def hero_network(loaded: Any, log_depth: jax.Array) -> tuple[jax.Array, ...]:
     """Depth-dependent filters and packed trunk weights of a width-320, 8x4-branch, 1-nested hero (batch one).
 
