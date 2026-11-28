@@ -5,7 +5,8 @@ Same rollouts as the panel scorer (scripts/eval_classical_panel.py --optimized, 
 M6 reference archives, keeping every saved frame. The Hamiltonian H = (xi G(eta) xi + eta^2) / 2, integrated over the
 domain, uses the exact operator (order 6, 8x padding) on every trajectory, so it measures the physical energy of
 the computed solution, not the energy each method conserves with its own operator. The per-frame results are cached
-next to the panel, and methods already in the cache are skipped.
+next to the panel, and methods already in the cache are skipped. SURROGATES lists every learned surrogate kept in
+the cache (the paper model and the loss ablations); the figures show PAPER.
 
     uv run --no-sync final-paper-plots/error_vs_time.py --gpu 1
 """
@@ -20,27 +21,31 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 PANEL = ROOT / "outputs/jonswap_slope_panel_20261114"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
-METHODS = ("hero", 1, 2, 3, 4, 5)
+SURROGATES = {  # cache key: (run, full-state checkpoint directory); the weight EMA is evaluated
+    "epoch45": (ROOT / "outputs/c27_nested_b16_jonswap_slope_20261114", PANEL / "retrain_ckpts/epoch45"),
+    "carbs_045": (ROOT / "outputs/c27_nested_b16_carbs_045", PANEL / "carbs_045_ckpts/epoch1"),
+}
+PAPER = "epoch45"
+METHODS = (*SURROGATES, 1, 2, 3, 4, 5)
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument("--epoch", type=int, default=45)
 parser.add_argument("--gpu", default="1")
 parser.add_argument("--plot-only", action="store_true")
 args = parser.parse_args()
-cache = PANEL / f"error_vs_time_epoch{args.epoch}.npz"
+cache = PANEL / "error_vs_time.npz"
 data = dict(np.load(cache)) if cache.exists() else {}
 
 if not args.plot_only:
     os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
     os.environ["JAX_PLATFORMS"] = "cuda"
-    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+    os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "platform")  # the per-case executables outgrow a shared GPU under BFC
     sys.path.insert(0, str(ROOT))
     import jax
     import jax.numpy as jnp
 
     from scripts.benchmark_classical import classical_hat
     from scripts.benchmark_dno_fusion import build_variant
-    from scripts.classical_optimized import HERO, hero_network, optimized_rollout
+    from scripts.classical_optimized import HERO, hero_network, optimized_rollout, pad_trunk
     from solver.evals.eval_suite import FAMILY_CONFIGS
     from solver.evals.model_rollout import load_run
     from solver.solvers import time_integrator as ti
@@ -59,8 +64,9 @@ if not args.plot_only:
         energy = np.stack(energy, axis=1)
         return energy / energy[:1] - 1
 
-    hero = load_run(ROOT / "outputs/c27_nested_b16_jonswap_slope_20261114", checkpoint="best_weight_ema",
-                    checkpoint_dir=PANEL / f"retrain_ckpts/epoch{args.epoch}")
+    heroes = {tag: pad_trunk(load_run(run, checkpoint="best_weight_ema", checkpoint_dir=directory))
+              for tag, (run, directory) in SURROGATES.items()
+              if any(f"{family}_{tag}_energy" not in data for family, _ in FAMILIES)}
     for family, _ in FAMILIES:
         with np.load(PANEL / f"reference_four_T200/{family}_trajs.npz") as saved:
             times, depths, truth, truth_xi = saved["times"], saved["depths"], saved["truth_eta"], saved["truth_xi"]
@@ -76,11 +82,11 @@ if not args.plot_only:
                 print(f"{family} {method}: case {case + 1}/{depths.shape[0]}", flush=True)
                 depth = jnp.asarray(depths[case:case + 1])
                 params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None],
-                                               dno_order=1 if method == "hero" else method, pad_factor=1,
+                                               dno_order=1 if method in heroes else method, pad_factor=1,
                                                filter_fraction=FAMILY_CONFIGS[family].filter_fraction)
-                kernel = (dict(predict_hat=build_variant(hero, jnp.log(depth), 1024, HERO, fft_ept=8,
+                kernel = (dict(predict_hat=build_variant(heroes[method], jnp.log(depth), 1024, HERO, fft_ept=8,
                                                          solver_g0=params.g0[..., :513]),
-                               network=hero_network(hero, jnp.log(depth)), nnet=64) if method == "hero" else
+                               network=hero_network(heroes[method], jnp.log(depth)), nnet=64) if method in heroes else
                           dict(predict_hat=partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024,
                                                    order=method, pad_factor=1, backend="interleaved_cufftdx",
                                                    precision="fp64")))
@@ -93,7 +99,7 @@ if not args.plot_only:
             with np.errstate(invalid="ignore", over="ignore"):
                 data[f"{family}_{method}"] = np.linalg.norm(eta - truth, axis=-1) / np.linalg.norm(truth, axis=-1)
                 data[f"{family}_{method}_energy"] = drift(eta, xi, depths)
-            data.update(times=times, epoch=hero.epoch)
+            data["times"] = times
             np.savez_compressed(cache, **data)
 
 from style import AXIS, BLUE, INK, MUTED, TEXT_WIDTH, plt  # noqa: E402
@@ -113,7 +119,7 @@ for name, suffix, ylabel, reference in (
         if reference:
             ax.plot(times, 100 * np.abs(data[f"{family}_reference_energy"][1:]).mean(axis=1), color=MUTED, lw=1,
                     ls=(0, (3, 2)))
-        ax.plot(times, 100 * np.abs(data[f"{family}_hero{suffix}"][1:]).mean(axis=1), color=BLUE, lw=1.6)
+        ax.plot(times, 100 * np.abs(data[f"{family}_{PAPER}{suffix}"][1:]).mean(axis=1), color=BLUE, lw=1.6)
         ax.set_title(title, loc="left", pad=3)
         ax.set(xlim=(0, times[-1]), yscale="log")
     fig.supxlabel("$t$", fontsize=8.5, y=0.015)
