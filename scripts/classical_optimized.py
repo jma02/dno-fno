@@ -103,13 +103,14 @@ def hero_network(loaded: Any, log_depth: jax.Array) -> tuple[jax.Array, ...]:
                                for i in range(model.n_blocks)], axis=-1)[0].T
     inner = jnp.concatenate([multiplier.apply({"params": params[f"cs_block_{i}"]["m_inner"]}, log_h, nx // 2 + 1)
                              for i in range(ordinary, model.n_blocks)], axis=-1)[0].T
-    gamma = jnp.concatenate([params[f"cs_block_{i}"]["gamma"] for i in range(ordinary, model.n_blocks)])
+    # Depth-free weights concatenate on the host, so the function traces in log_depth (jit per depth).
+    gamma = np.concatenate([params[f"cs_block_{i}"]["gamma"] for i in range(ordinary, model.n_blocks)])
     context_k, context_log_h = jnp.broadcast_arrays(k[None, :], log_h)
     conditioning = jnp.stack((jnp.log1p(context_k), context_log_h, jnp.tanh(jnp.exp(context_log_h) * context_k)),
                              axis=-1)
     hidden = nn.tanh(conditioning @ params["eta_context_hidden"]["kernel"] + params["eta_context_hidden"]["bias"])
     context = 0.1 * nn.tanh(hidden @ params["eta_context_out"]["kernel"] + params["eta_context_out"]["bias"])
-    head = jnp.concatenate([params[f"cs_block_{i}"]["phi_proj"]["kernel"] for i in range(ordinary)], axis=-1)
+    head = np.concatenate([params[f"cs_block_{i}"]["phi_proj"]["kernel"] for i in range(ordinary)], axis=-1)
     mix16, head16, (mix_scale, head_scale) = pack_tail_weights(params["eta_feat_mix"]["kernel"], head)
     scales = np.asarray(loaded.stats["feature_absmax"], dtype=np.float32)
     feature_scales = np.asarray(model.surface_feature_scales, dtype=np.float32)

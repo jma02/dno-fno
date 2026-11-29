@@ -71,21 +71,20 @@ for family in args.families:
         if args.optimized or order == "hero":
             series = 1 if order == "hero" else int(order)
 
-            def case_rollout(state: ti.State, depth: jax.Array, network: tuple[jax.Array, ...] | None) -> jax.Array:
-                # Depth and the hero's tables are traced, so one compilation serves every case. Only eta is scored,
-                # so the saved-frame Gxi (predict_hat) is never used; the hero's takes the M1 series in its place.
+            def case_rollout(state: ti.State, depth: jax.Array) -> jax.Array:
+                # Depth is traced, so one compilation (the hero's depth tables included) serves every case. Only eta
+                # is scored, so the saved-frame Gxi (predict_hat) is never used; the hero's takes the M1 series.
                 params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=series, pad_factor=1,
                                                filter_fraction=cfg.filter_fraction)
                 predict_hat = partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024, order=series,
                                       pad_factor=1, backend="interleaved_cufftdx", precision="fp64")
+                network = hero_network(hero, jnp.log(depth)) if order == "hero" else None
                 return optimized_rollout(state, times, params=params, substeps=substeps, predict_hat=predict_hat,
                                          network=network, nnet=args.hero_nnet)["eta"][-1, 0]
 
             compiled = jax.jit(case_rollout)
-            eta = np.stack([np.asarray(compiled(
-                ti.State(initial.eta[case:case + 1], initial.xi[case:case + 1]), jnp.asarray(depths[case:case + 1]),
-                hero_network(hero, jnp.log(jnp.asarray(depths[case:case + 1]))) if order == "hero" else None))
-                for case in range(depths.shape[0])])
+            eta = np.stack([np.asarray(compiled(ti.State(initial.eta[case:case + 1], initial.xi[case:case + 1]),
+                                                jnp.asarray(depths[case:case + 1]))) for case in range(depths.shape[0])])
         else:  # 40 cases per batch: the pad-8 FFT plans for about 70 cases exceed GPU memory
             eta = []
             for start in range(0, depths.shape[0], 40):
