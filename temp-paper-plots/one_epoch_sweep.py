@@ -1,13 +1,14 @@
-"""Figure 12b-style score of the one-epoch screens: geometric mean over the same 32 cases per family of the final
+"""Figure 12b-style score of trained surrogates: geometric mean over the same 32 cases per family of the final
 surface error at T = 200 divided by M3's on that case, against single-rollout runtime, with Craig-Sulem M2-M5 and M3
-(1x) dashed. Every screen shares the model's runtime; its multiple of M3 is listed per panel, best first.
+(1x) dashed. Every surrogate shares the model's runtime; its multiple of M3 is listed per panel, best first.
 
-    uv run --no-sync temp-paper-plots/one_epoch_sweep.py TAG=LABEL [TAG=LABEL ...]
-    SWEEP="twoway-x2|two-way x2 dataset" uv run --no-sync temp-paper-plots/one_epoch_sweep.py ...
+    uv run --no-sync temp-paper-plots/one_epoch_sweep.py DIR=LABEL [DIR=LABEL ...]
+    FIGURE="one-epoch-twoway-x2-sweep|One epoch, two-way x2 dataset" uv run --no-sync temp-paper-plots/one_epoch_sweep.py ...
 
-SWEEP is "<file stem>|<dataset name>": the figure lands in temp-paper-plots/one-epoch-<stem>-sweep.{png,pdf}.
+FIGURE is "<file stem>|<title>": the figure lands in temp-paper-plots/<stem>.{png,pdf}.
 
-TAG is the panel tag (outputs/jonswap_slope_panel_20261114/TAG_epoch1); screens not yet scored are skipped.
+DIR is the panel directory under outputs/jonswap_slope_panel_20261114 (e.g. carbs_045_epoch1); surrogates not yet
+scored are skipped.
 """
 
 from __future__ import annotations
@@ -40,9 +41,10 @@ def geomean_ratio(model: np.ndarray, m3: np.ndarray) -> float:
     return float(np.exp(np.nanmean(np.log(model / m3))))
 
 
-STEM, DATASET_NAME = os.environ.get("SWEEP", "kernel|kernel dataset").split("|")
-screens = [(tag, label, COLORS[i % len(COLORS)]) for i, (tag, label) in enumerate(arg.split("=", 1) for arg in sys.argv[1:])
-           if all((PANEL / f"{tag}_epoch1/{family}.json").exists() for family, _ in FAMILIES)]
+STEM, TITLE = os.environ.get("FIGURE", "one-epoch-kernel-sweep|One epoch, kernel dataset").split("|")
+screens = [(directory, label, COLORS[i % len(COLORS)])
+           for i, (directory, label) in enumerate(arg.split("=", 1) for arg in sys.argv[1:])
+           if all((PANEL / directory / f"{family}.json").exists() for family, _ in FAMILIES)]
 plt.rcParams.update({
     "font.family": "DejaVu Sans", "font.size": 10, "pdf.fonttype": 42,
     "axes.spines.top": False, "axes.spines.right": False,
@@ -62,8 +64,8 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     # The geomean skips blown-up cases, so a label names any it skipped.
     scored = sorted(((geomean_ratio(model, m3), label if np.isfinite(model).all() else
                       f"{label} ({np.isfinite(model).sum()}/{model.size} finite)", color)
-                     for tag, label, color in screens
-                     for model in [errors(PANEL / f"{tag}_epoch1/{family}.json", "hero")]), key=lambda item: item[0])
+                     for directory, label, color in screens
+                     for model in [errors(PANEL / directory / f"{family}.json", "hero")]), key=lambda item: item[0])
     ax.axhline(1, color="#899198", ls="--", lw=0.9, zorder=1)
     ax.plot(*np.asarray(list(classical.values())).T, "o-", color="#899198", markerfacecolor="white", ms=5, lw=1, zorder=2)
     for order, (x, y) in classical.items():
@@ -84,11 +86,11 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     ax.set_title(title, loc="left", fontsize=13, pad=10)
     ax.set_title("T = 200", loc="right", fontsize=10, color="#777f86", pad=10)
     print(f"{family}: " + ", ".join(f"{label} {error:.2f}x" for error, label, _ in scored))
-fig.suptitle(f"One epoch, {DATASET_NAME}", x=0.08, y=0.965, ha="left", fontsize=18)
+fig.suptitle(TITLE, x=0.08, y=0.965, ha="left", fontsize=18)
 fig.text(0.08, 0.92, "RTX 6000 Ada · 32 test cases per family · weight EMA · classical M2–M5 (gray), M3 dashed",
          color="#59616a", fontsize=10.5)
 fig.supxlabel("Single-rollout runtime (seconds)", y=0.02, fontsize=12)
 fig.supylabel("Final surface error vs M3, geometric mean over cases (× M3)", x=0.01, fontsize=12)
 for extension in ("png", "pdf"):
-    fig.savefig(ROOT / f"temp-paper-plots/one-epoch-{STEM}-sweep.{extension}", dpi=160, facecolor="white")
+    fig.savefig(ROOT / f"temp-paper-plots/{STEM}.{extension}", dpi=160, facecolor="white")
 plt.close(fig)
