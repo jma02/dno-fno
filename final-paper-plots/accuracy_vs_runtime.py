@@ -42,7 +42,7 @@ parser.add_argument("--classical", type=Path, default=ROOT / "outputs/final_pape
 parser.add_argument("--jonswap-classical", type=Path,
                     default=ROOT / "outputs/jonswap_slope_panel_20261114/classical_T200_lag",
                     help="Classical panel of the JONSWAP/TMA test cases.")
-parser.add_argument("--model", type=Path, default=ROOT / "outputs/jonswap_slope_panel_20261114/retrain_epoch40",
+parser.add_argument("--model", type=Path, default=ROOT / "outputs/jonswap_slope_panel_20261114/carbs_045_kernel_epoch1",
                     help="Panel of the model ('hero' order), one <family>.json per family.")
 parser.add_argument("--output", default="accuracy-vs-runtime", help="Name of the PDF and PNG next to this script.")
 parser.add_argument("--xlim", type=float, nargs=2, default=(0.8, 3.8), help="Runtime axis range in seconds.")
