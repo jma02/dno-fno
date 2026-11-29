@@ -26,6 +26,7 @@ SURROGATES = {  # cache key: (run, full-state checkpoint directory); the weight 
     "carbs_045": (ROOT / "outputs/c27_nested_b16_carbs_045", PANEL / "carbs_045_ckpts/epoch1"),
     "x2_c45_had0": (ROOT / "outputs/c27_nested_b16_x2_c45_had0", PANEL / "x2_c45_had0_ckpts/epoch1"),
     "x2_c45_roll0": (ROOT / "outputs/c27_nested_b16_x2_c45_roll0", PANEL / "x2_c45_roll0_ckpts/epoch1"),
+    "x2_c45_mb0": (ROOT / "outputs/c27_nested_b16_x2_c45_mb0", PANEL / "x2_c45_mb0_ckpts/epoch1"),
 }
 PAPER = "epoch45"
 METHODS = (*SURROGATES, 1, 2, 3, 4, 5)
