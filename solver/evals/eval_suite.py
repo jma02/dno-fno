@@ -85,8 +85,9 @@ def _load_paper_dataset_ics(
     selection: ICSelection = "first",
     *,
     ic_quantile_offset: float = 0.5,
+    exclude_simulation_ids: np.ndarray | tuple[()] = (),
 ) -> tuple[list[IC], dict[str, object], int, float]:
-    """Load accepted test initial conditions for one family."""
+    """Load accepted test initial conditions for one family, leaving out exclude_simulation_ids."""
     dataset_path = dataset_path.resolve()
     arrays = {
         name: np.load(dataset_path / f"{name}.npy", mmap_mode="r", allow_pickle=False)
@@ -114,6 +115,7 @@ def _load_paper_dataset_ics(
         & (arrays["dataset_split"] == DatasetSplit.TEST.value)
         & (arrays["frame_index"] == 0)
     )
+    candidates = candidates[~np.isin(arrays["simulation_id"][candidates], exclude_simulation_ids)]
     if candidates.size < n_ics:
         raise ValueError(
             f"family {family!r} has only {candidates.size} accepted test trajectories; "
