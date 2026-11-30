@@ -1,9 +1,11 @@
-"""Truth-only test panel: --n-ics stratified test-split cases of one family, rolled out to T = 200 with the paper's
-reference protocol (FP64 GL2, four iterations, M6 with 8x padding: eval_suite's default truth backend) in batches of
---batch cases, saved in eval_suite's <family>_trajs.npz layout so the panel scorers (scripts/eval_classical_panel.py,
-final-paper-plots/error_vs_time.py) read it unchanged. The cases of an earlier panel (--exclude) are left out of the
-selection. Cases whose truth fails eval_suite's validity gate (non-finite, or |H(t) - H(0)| / H(0) > 1e-3) are dropped
-and listed in <family>_summary.json.
+"""Truth-only panel: --n-ics cases of one family from the dataset's --split (test, or validation for a tuning panel),
+spread evenly over parameter groups (--selection stratified) or in proportion to them (uniform), rolled out to T = 200
+with the paper's reference protocol (FP64 GL2, four iterations, M6 with 8x padding: eval_suite's default truth
+backend) in batches of --batch cases, saved in eval_suite's <family>_trajs.npz layout so the panel scorers
+(scripts/eval_classical_panel.py, final-paper-plots/error_vs_time.py) read it unchanged. The cases of an earlier panel
+(--exclude) are left out of the selection. Cases whose truth fails eval_suite's validity gate (non-finite, or |H(t) - H(0)| / H(0) > 1e-3) are dropped
+and listed in <family>_summary.json. Each finished batch is saved under <output>/<family>_chunks, so rerunning a build
+that died resumes after its last finished batch; the folder is removed once the panel is written.
 
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/build_test_panel.py --family jonswap_tma \
         --dataset outputs/twoway_x2_dataset_20261124/arrays --n-ics 1024 \
@@ -12,6 +14,7 @@ and listed in <family>_summary.json.
 import argparse
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -25,11 +28,15 @@ import numpy as np  # noqa: E402
 
 from solver.evals.eval_suite import (FAMILY_CONFIGS, _load_paper_dataset_ics, _truth_protocol,  # noqa: E402
                                      compute_metrics, truth_rollout_batched)
+from solver.gen_data.pipeline.types import DatasetSplit  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--family", required=True, choices=list(FAMILY_CONFIGS))
-parser.add_argument("--dataset", type=Path, required=True, help="Paper dataset arrays whose test split is sampled.")
+parser.add_argument("--dataset", type=Path, required=True, help="Paper dataset arrays whose --split is sampled.")
+parser.add_argument("--split", type=DatasetSplit, default=DatasetSplit.TEST,
+                    choices=[DatasetSplit.TEST, DatasetSplit.VALIDATION])
+parser.add_argument("--selection", default="stratified", choices=["stratified", "uniform"])
 parser.add_argument("--n-ics", type=int, default=1024)
 parser.add_argument("--exclude", type=Path, nargs="*", default=[],
                     help="Earlier panels' <family>_trajs.npz; their cases are not selected.")
@@ -38,15 +45,23 @@ parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
 cfg = FAMILY_CONFIGS[args.family]
 ics, source, nx, length = _load_paper_dataset_ics(
-    args.dataset, args.family, args.n_ics, "stratified",
+    args.dataset, args.family, args.n_ics, args.selection,
     exclude_simulation_ids=np.concatenate([np.load(path)["simulation_ids"] for path in args.exclude]) if args.exclude
-    else ())
+    else (), split=args.split)
 times = np.arange(0.0, cfg.tmax + 0.5 * cfg.dt, cfg.dt)
 print(f"[{args.family}] {len(ics)} cases, {len(times)} frames", flush=True)
 chunks = []
 for start in range(0, len(ics), args.batch):
-    chunks.append(truth_rollout_batched(ics[start:start + args.batch], jnp.asarray(times), nx, length, cfg))
-    print(f"[{args.family}] {start + len(ics[start:start + args.batch])}/{len(ics)} cases, "
+    batch = ics[start:start + args.batch]
+    ids = np.asarray([ic.simulation_id for ic in batch])
+    path = args.output / f"{args.family}_chunks/{start:05d}.npz"  # finished batches: a crashed build resumes from them
+    chunk = dict(np.load(path)) if path.exists() else {}
+    if not np.array_equal(chunk.get("simulation_ids"), ids):
+        chunk = {"simulation_ids": ids, **truth_rollout_batched(batch, jnp.asarray(times), nx, length, cfg)}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(path, **chunk)
+    chunks.append(chunk)
+    print(f"[{args.family}] {start + len(batch)}/{len(ics)} cases, "
           f"{sum(chunk['wall_s'] for chunk in chunks):.0f} s", flush=True)
 fields = {name: np.concatenate([chunk[name] for chunk in chunks], axis=1) for name in ("eta", "xi", "gxi")}
 wall = sum(chunk["wall_s"] for chunk in chunks)
@@ -65,4 +80,5 @@ source["selected_parameter_group_ids"] = [source["selected_parameter_group_ids"]
     "evaluation_source": source, "excluded_panels": [str(path) for path in args.exclude], "n_ics_selected": len(ics),
     "truth_invalid_simulation_ids": [ics[i].simulation_id for i in np.flatnonzero(~gate["truth_valid"])],
     "truth_wall_s": wall}, indent=1))
+shutil.rmtree(args.output / f"{args.family}_chunks")
 print(f"[{args.family}] kept {keep.size}/{len(ics)} truth-valid cases, truth wall {wall:.0f} s", flush=True)

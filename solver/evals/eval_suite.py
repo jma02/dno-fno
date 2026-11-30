@@ -48,7 +48,7 @@ RolloutPayload = dict[str, np.ndarray | float]
 TRUTH_DRIFT_TOL = 1e-3
 TERMINAL_FAILURE_THRESHOLDS = (0.25, 0.5, 0.75, 1.0)
 _TRAJECTORY_FIELDS = ("eta", "xi", "gxi")
-ICSelection = Literal["first", "stratified"]
+ICSelection = Literal["first", "stratified", "uniform"]
 TruthBackend = Literal["jax", "optimized"]
 
 
@@ -86,8 +86,11 @@ def _load_paper_dataset_ics(
     *,
     ic_quantile_offset: float = 0.5,
     exclude_simulation_ids: np.ndarray | tuple[()] = (),
+    split: DatasetSplit = DatasetSplit.TEST,
 ) -> tuple[list[IC], dict[str, object], int, float]:
-    """Load accepted test initial conditions for one family, leaving out exclude_simulation_ids."""
+    """Load accepted initial conditions of one family's split, leaving out exclude_simulation_ids. "stratified" spreads
+    the cases evenly over parameter groups; "uniform" spaces them evenly over all candidates, so each group appears in
+    proportion to its share of the split."""
     dataset_path = dataset_path.resolve()
     arrays = {
         name: np.load(dataset_path / f"{name}.npy", mmap_mode="r", allow_pickle=False)
@@ -112,17 +115,24 @@ def _load_paper_dataset_ics(
     family_id = FAMILY_CONFIGS[family].family_id
     candidates = np.flatnonzero(
         (arrays["family_id"] == family_id)
-        & (arrays["dataset_split"] == DatasetSplit.TEST.value)
+        & (arrays["dataset_split"] == split.value)
         & (arrays["frame_index"] == 0)
     )
     candidates = candidates[~np.isin(arrays["simulation_id"][candidates], exclude_simulation_ids)]
     if candidates.size < n_ics:
         raise ValueError(
-            f"family {family!r} has only {candidates.size} accepted test trajectories; "
+            f"family {family!r} has only {candidates.size} accepted {split.value} trajectories; "
             f"requested {n_ics}"
         )
     selected = candidates[:n_ics]
     selected_group_ids: list[str] | None = None
+    if selection == "uniform":
+        selected = candidates[
+            np.floor((np.arange(n_ics) + ic_quantile_offset) * candidates.size / n_ics).astype(np.int64)
+        ]
+        selected_group_ids = [str(group) for group in np.load(
+            dataset_path / "parameter_group_id.npy", mmap_mode="r", allow_pickle=False
+        )[selected]]
     if selection == "stratified":
         candidate_group_ids = np.load(
             dataset_path / "parameter_group_id.npy", mmap_mode="r", allow_pickle=False
@@ -159,7 +169,7 @@ def _load_paper_dataset_ics(
     simulation_ids = arrays["simulation_id"][selected]
     if np.unique(simulation_ids).size != n_ics:
         raise ValueError(
-            f"family {family!r} selected test simulation IDs are not unique"
+            f"family {family!r} selected {split.value} simulation IDs are not unique"
         )
 
     ics = []
@@ -189,10 +199,10 @@ def _load_paper_dataset_ics(
         )
 
     source = {
-        "kind": "paper_dataset_test_split",
+        "kind": f"paper_dataset_{split.value}_split",
         "family": family,
         "family_id": family_id,
-        "dataset_split": DatasetSplit.TEST.value,
+        "dataset_split": split.value,
         "dataset": str(dataset_path),
         "ic_selection": selection,
     }
