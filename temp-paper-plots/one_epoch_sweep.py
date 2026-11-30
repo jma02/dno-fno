@@ -7,8 +7,8 @@ surface error at T = 200 divided by M3's on that case, against single-rollout ru
 
 FIGURE is "<file stem>|<title>": the figure lands in temp-paper-plots/<stem>.{png,pdf}.
 
-DIR is the panel directory under outputs/jonswap_slope_panel_20261114 (e.g. carbs_045_epoch1); surrogates not yet
-scored are skipped.
+DIR is the surrogate's directory under outputs/test_panel_x2_32_T200, the 32 test-split cases per family of the x2
+dataset (e.g. carbs_045); surrogates not yet scored are skipped.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from matplotlib.ticker import LogLocator, NullLocator  # noqa: E402
 import numpy as np  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-PANEL = ROOT / "outputs/jonswap_slope_panel_20261114"
+PANEL = ROOT / "outputs/test_panel_x2_32_T200"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"),
             ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP / TMA"))
 ORDERS = (2, 3, 4, 5)
@@ -57,8 +57,7 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     timing = json.loads((ROOT / f"outputs/final_paper_timing_ada_T200_lag/ada_{family}.json").read_text())
     seconds = {("model" if name.startswith("fourier") else name.split("_")[0]): float(np.median(record["seconds"]))
                for name, record in timing["families"][family]["methods"].items()}
-    sweep = PANEL / "classical_T200_lag/jonswap_tma.json" if family == "jonswap_tma" else \
-        ROOT / f"outputs/final_paper_classical_kernel_T200_lag/{family}.json"
+    sweep = PANEL / f"classical/{family}.json"
     m3 = errors(sweep, "3")
     classical = {order: (seconds[f"M{order}"], geomean_ratio(errors(sweep, str(order)), m3)) for order in ORDERS}
     # The geomean skips blown-up cases, so a label names any it skipped.
@@ -87,7 +86,7 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     ax.set_title("T = 200", loc="right", fontsize=10, color="#777f86", pad=10)
     print(f"{family}: " + ", ".join(f"{label} {error:.2f}x" for error, label, _ in scored))
 fig.suptitle(TITLE, x=0.08, y=0.965, ha="left", fontsize=18)
-fig.text(0.08, 0.92, "RTX 6000 Ada · 32 test cases per family · weight EMA · classical M2–M5 (gray), M3 dashed",
+fig.text(0.08, 0.92, "RTX 6000 Ada · 32 x2 test-split cases per family · weight EMA · classical M2–M5 (gray), M3 dashed",
          color="#59616a", fontsize=10.5)
 fig.supxlabel("Single-rollout runtime (seconds)", y=0.02, fontsize=12)
 fig.supylabel("Final surface error vs M3, geometric mean over cases (× M3)", x=0.01, fontsize=12)
