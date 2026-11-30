@@ -129,7 +129,9 @@ def _load_paper_dataset_ics(
         )[candidates]
         groups = np.unique(candidate_group_ids)
         rows_by_group = [candidates[candidate_group_ids == group] for group in groups]
-        group_slots = np.arange(n_ics) % len(groups)
+        # Round-robin over the groups; a group whose test cases run out leaves the rotation.
+        group_slots = np.concatenate([np.flatnonzero([len(rows) > lap for rows in rows_by_group])
+                                      for lap in range(n_ics)])[:n_ics]
         if family == "benjamin_feir" and n_ics == 32:
             carriers = np.asarray([str(group).split("__", 1)[0] for group in groups])
             carrier_endpoints = []
