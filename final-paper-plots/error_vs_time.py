@@ -5,8 +5,8 @@ Same rollouts as the panel scorer (scripts/eval_classical_panel.py --optimized, 
 M6 reference archives, keeping every saved frame. The Hamiltonian H = (xi G(eta) xi + eta^2) / 2, integrated over the
 domain, uses the exact operator (order 6, 8x padding) on every trajectory, so it measures the physical energy of
 the computed solution, not the energy each method conserves with its own operator. The per-frame results are cached
-next to the panel, and methods already in the cache are skipped. SURROGATES lists every learned surrogate kept in
-the cache (the paper model and the loss ablations); the figures show PAPER.
+next to the panel, and methods already in the cache are skipped. SURROGATES lists the learned surrogates kept in the
+cache; the figures show PAPER.
 
     uv run --no-sync final-paper-plots/error_vs_time.py --gpu 1
 """
@@ -24,11 +24,6 @@ REFERENCE = ROOT / "outputs/test_panel_x2_32_T200"  # 32 test-split cases per fa
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
 SURROGATES = {  # cache key: (run, full-state checkpoint directory); the weight EMA is evaluated
     "carbs_045": (ROOT / "outputs/c27_nested_b16_carbs_045", PANEL / "carbs_045_ckpts/epoch1"),
-    "x2_c45_had0": (ROOT / "outputs/c27_nested_b16_x2_c45_had0", PANEL / "x2_c45_had0_ckpts/epoch1"),
-    "x2_c45_roll0": (ROOT / "outputs/c27_nested_b16_x2_c45_roll0", PANEL / "x2_c45_roll0_ckpts/epoch1"),
-    "x2_c45_mb0": (ROOT / "outputs/c27_nested_b16_x2_c45_mb0", PANEL / "x2_c45_mb0_ckpts/epoch1"),
-    "x2_c45_3ep": (ROOT / "outputs/c27_nested_b16_x2_c45_3ep", PANEL / "x2_c45_3ep_ckpts/epoch3"),
-    "x2_c45_ts0": (ROOT / "outputs/c27_nested_b16_x2_c45_ts0", PANEL / "x2_c45_ts0_ckpts/epoch1"),
 }
 PAPER = "carbs_045"
 METHODS = (*SURROGATES, 1, 2, 3, 4, 5)
