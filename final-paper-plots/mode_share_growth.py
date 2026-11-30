@@ -4,7 +4,8 @@ A mode's size is the mode-balancing scale S_k = |q_k|^2 + omega_k^2 |eta_k|^2 (d
 |q_k|^2 over a wave period. |q_k|^2 itself passes through zero every period when a mode carries waves both ways, so its
 snapshots at two times compare phases, not sizes.
 
-The plots show Benjamin–Feir case 8 and shallow JONSWAP/TMA case 20.
+The plots show, from the 32-case test panel, the Benjamin–Feir case and the shallow JONSWAP/TMA case whose grown mode
+(from under 1% of the total to at least 5%) ends with the largest share: Benjamin–Feir case 30, JONSWAP/TMA case 24.
 For each family, print the weight redistributed across modes and the number
 of simulations with a mode whose share grows from under 1% to at least 5%.
 
@@ -17,8 +18,8 @@ import numpy as np
 from style import BLUE, GRID, INK_2, MUTED, TEXT_WIDTH, plt
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE = ROOT / "outputs/jonswap_slope_panel_20261114/reference_four_T200"
-PANELS = (("benjamin_feir", 8, "Benjamin–Feir", 25), ("jonswap_tma", 20, "JONSWAP/TMA, shallow", 100))
+REFERENCE = ROOT / "outputs/test_panel_x2_32_T200"
+PANELS = (("benjamin_feir", 30, "Benjamin–Feir", 45), ("jonswap_tma", 24, "JONSWAP/TMA, shallow", 100))
 K = np.arange(1, 129)
 
 
