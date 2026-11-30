@@ -19,10 +19,10 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-PANEL = ROOT / "outputs/jonswap_slope_panel_20261114"
+PANEL = ROOT / "outputs/jonswap_slope_panel_20261114"  # checkpoints
+REFERENCE = ROOT / "outputs/test_panel_x2_32_T200"  # 32 test-split cases per family of the x2 dataset
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
 SURROGATES = {  # cache key: (run, full-state checkpoint directory); the weight EMA is evaluated
-    "epoch45": (ROOT / "outputs/c27_nested_b16_jonswap_slope_20261114", PANEL / "retrain_ckpts/epoch45"),
     "carbs_045": (ROOT / "outputs/c27_nested_b16_carbs_045", PANEL / "carbs_045_ckpts/epoch1"),
     "x2_c45_had0": (ROOT / "outputs/c27_nested_b16_x2_c45_had0", PANEL / "x2_c45_had0_ckpts/epoch1"),
     "x2_c45_roll0": (ROOT / "outputs/c27_nested_b16_x2_c45_roll0", PANEL / "x2_c45_roll0_ckpts/epoch1"),
@@ -37,7 +37,7 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--gpu", default="1")
 parser.add_argument("--plot-only", action="store_true")
 args = parser.parse_args()
-cache = PANEL / "error_vs_time.npz"
+cache = REFERENCE / "error_vs_time.npz"
 data = dict(np.load(cache)) if cache.exists() else {}
 
 if not args.plot_only:
@@ -73,7 +73,7 @@ if not args.plot_only:
               for tag, (run, directory) in SURROGATES.items()
               if any(f"{family}_{tag}_energy" not in data for family, _ in FAMILIES)}
     for family, _ in FAMILIES:
-        with np.load(PANEL / f"reference_four_T200/{family}_trajs.npz") as saved:
+        with np.load(REFERENCE / f"{family}_trajs.npz") as saved:
             times, depths, truth, truth_xi = saved["times"], saved["depths"], saved["truth_eta"], saved["truth_xi"]
         initial = ti.State(eta=jnp.asarray(truth[0]), xi=jnp.asarray(truth_xi[0]))
         if f"{family}_reference_energy" not in data:
