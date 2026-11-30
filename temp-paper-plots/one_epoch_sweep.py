@@ -8,7 +8,8 @@ surface error at T = 200 divided by M3's on that case, against single-rollout ru
 FIGURE is "<file stem>|<title>": the figure lands in temp-paper-plots/<stem>.{png,pdf}.
 
 DIR is the surrogate's directory under outputs/test_panel_x2_32_T200, the 32 test-split cases per family of the x2
-dataset (e.g. carbs_045); surrogates not yet scored are skipped.
+dataset (e.g. carbs_045); surrogates not yet scored are skipped. JONSWAP's cases are weighted by their parameter
+groups' shares of the test split (89% two-way), since the panel itself is even over groups.
 """
 
 from __future__ import annotations
@@ -37,8 +38,10 @@ def errors(path: Path, order: str) -> np.ndarray:
     return np.array(json.loads(path.read_text())["orders"][order]["terminal_eta_errors"], float)
 
 
-def geomean_ratio(model: np.ndarray, m3: np.ndarray) -> float:
-    return float(np.exp(np.nanmean(np.log(model / m3))))
+def geomean_ratio(model: np.ndarray, m3: np.ndarray, weight: np.ndarray) -> float:
+    log_ratio = np.log(model / m3)
+    finite = np.isfinite(log_ratio)
+    return float(np.exp(np.sum(weight[finite] * log_ratio[finite]) / np.sum(weight[finite])))
 
 
 STEM, TITLE = os.environ.get("FIGURE", "one-epoch-kernel-sweep|One epoch, kernel dataset").split("|")
@@ -59,9 +62,22 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
                for name, record in timing["families"][family]["methods"].items()}
     sweep = PANEL / f"classical/{family}.json"
     m3 = errors(sweep, "3")
-    classical = {order: (seconds[f"M{order}"], geomean_ratio(errors(sweep, str(order)), m3)) for order in ORDERS}
+    weight = np.ones(m3.size)
+    if family == "jonswap_tma":
+        # Weighted like the test split (89% two-way): each case stands for its parameter group's share of the split,
+        # split among that group's cases on the panel, which is even over groups.
+        source = json.loads((PANEL / "jonswap_tma_summary.json").read_text())["evaluation_source"]
+        arrays = {name: np.load(Path(source["dataset"]) / f"{name}.npy", mmap_mode="r")
+                  for name in ("family_id", "dataset_split", "frame_index", "parameter_group_id")}
+        split_groups = arrays["parameter_group_id"][np.flatnonzero(
+            (arrays["family_id"] == source["family_id"]) & (arrays["dataset_split"] == "test")
+            & (arrays["frame_index"] == 0))]
+        groups = np.asarray(source["selected_parameter_group_ids"])
+        weight = np.array([np.mean(split_groups == group) / np.sum(groups == group) for group in groups])
+    classical = {order: (seconds[f"M{order}"], geomean_ratio(errors(sweep, str(order)), m3, weight))
+                 for order in ORDERS}
     # The geomean skips blown-up cases, so a label names any it skipped.
-    scored = sorted(((geomean_ratio(model, m3), label if np.isfinite(model).all() else
+    scored = sorted(((geomean_ratio(model, m3, weight), label if np.isfinite(model).all() else
                       f"{label} ({np.isfinite(model).sum()}/{model.size} finite)", color)
                      for directory, label, color in screens
                      for model in [errors(PANEL / directory / f"{family}.json", "hero")]), key=lambda item: item[0])
@@ -86,8 +102,8 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     ax.set_title("T = 200", loc="right", fontsize=10, color="#777f86", pad=10)
     print(f"{family}: " + ", ".join(f"{label} {error:.2f}x" for error, label, _ in scored))
 fig.suptitle(TITLE, x=0.08, y=0.965, ha="left", fontsize=18)
-fig.text(0.08, 0.92, "RTX 6000 Ada · 32 x2 test-split cases per family · weight EMA · classical M2–M5 (gray), M3 dashed",
-         color="#59616a", fontsize=10.5)
+fig.text(0.08, 0.92, "RTX 6000 Ada · 32 x2 test-split cases per family, JONSWAP weighted like the dataset (89% two-way)"
+         " · weight EMA · classical M2–M5 (gray), M3 dashed", color="#59616a", fontsize=10.5)
 fig.supxlabel("Single-rollout runtime (seconds)", y=0.02, fontsize=12)
 fig.supylabel("Final surface error vs M3, geometric mean over cases (× M3)", x=0.01, fontsize=12)
 for extension in ("png", "pdf"):
