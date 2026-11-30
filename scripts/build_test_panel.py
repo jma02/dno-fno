@@ -31,14 +31,16 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--family", required=True, choices=list(FAMILY_CONFIGS))
 parser.add_argument("--dataset", type=Path, required=True, help="Paper dataset arrays whose test split is sampled.")
 parser.add_argument("--n-ics", type=int, default=1024)
-parser.add_argument("--exclude", type=Path, help="Earlier panel's <family>_trajs.npz; its cases are not selected.")
+parser.add_argument("--exclude", type=Path, nargs="*", default=[],
+                    help="Earlier panels' <family>_trajs.npz; their cases are not selected.")
 parser.add_argument("--batch", type=int, default=16, help="Cases per pad-8 truth rollout (32 runs out of memory).")
 parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
 cfg = FAMILY_CONFIGS[args.family]
 ics, source, nx, length = _load_paper_dataset_ics(
     args.dataset, args.family, args.n_ics, "stratified",
-    exclude_simulation_ids=np.load(args.exclude)["simulation_ids"] if args.exclude else ())
+    exclude_simulation_ids=np.concatenate([np.load(path)["simulation_ids"] for path in args.exclude]) if args.exclude
+    else ())
 times = np.arange(0.0, cfg.tmax + 0.5 * cfg.dt, cfg.dt)
 print(f"[{args.family}] {len(ics)} cases, {len(times)} frames", flush=True)
 chunks = []
@@ -60,7 +62,7 @@ np.savez(args.output / f"{args.family}_trajs.npz", times=times,
          truth_protocol_json=np.asarray(_truth_protocol(args.family, cfg, nx=nx, length=length, ics=kept)))
 source["selected_parameter_group_ids"] = [source["selected_parameter_group_ids"][i] for i in keep]
 (args.output / f"{args.family}_summary.json").write_text(json.dumps({
-    "evaluation_source": source, "excluded_panel": str(args.exclude), "n_ics_selected": len(ics),
+    "evaluation_source": source, "excluded_panels": [str(path) for path in args.exclude], "n_ics_selected": len(ics),
     "truth_invalid_simulation_ids": [ics[i].simulation_id for i in np.flatnonzero(~gate["truth_valid"])],
     "truth_wall_s": wall}, indent=1))
 print(f"[{args.family}] kept {keep.size}/{len(ics)} truth-valid cases, truth wall {wall:.0f} s", flush=True)
