@@ -30,7 +30,7 @@ SURROGATES = {  # cache key: (run, full-state checkpoint directory); the weight 
     "x2_c45_3ep": (ROOT / "outputs/c27_nested_b16_x2_c45_3ep", PANEL / "x2_c45_3ep_ckpts/epoch3"),
     "x2_c45_ts0": (ROOT / "outputs/c27_nested_b16_x2_c45_ts0", PANEL / "x2_c45_ts0_ckpts/epoch1"),
 }
-PAPER = "epoch45"
+PAPER = "carbs_045"
 METHODS = (*SURROGATES, 1, 2, 3, 4, 5)
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
