@@ -5,8 +5,8 @@ JONSWAP's in proportion to its parameter groups), never on the test panel. Every
 dataset (outputs/c27_nested_b16_*, seed 0) with a tuning-panel score is an observation, so hand-run screens seed the
 search and a restarted driver picks up where it left off. Each suggestion runs through scripts/one_epoch_screen.sh as
 tag carbs_NNN; its cost is its training steps per epoch, so another user's job sharing the GPU cannot change it.
-Objective (minimized): log two-way JONSWAP geomean/M3 plus log-excess of Stokes, BF and one-way JONSWAP over 1x M3
-and Tanaka over 2x M3.
+Objective (minimized): log two-way JONSWAP geomean/M3. A screen with Stokes, BF or one-way JONSWAP over 1x M3, or
+Tanaka over 2x M3, counts as failed: CARBS keeps failures off its Pareto front and steers away from them.
 Usage: uv run --no-sync python scripts/carbs_screens.py --gpus 0 1 --wait_pids PID0 PID1
 """
 
@@ -18,6 +18,7 @@ import re
 import subprocess
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from carbs import CARBS, CARBSParams, LinearSpace, LogSpace, ObservationInParam, Param
@@ -55,7 +56,9 @@ LINE = re.compile(r"\S+ \S+ (\S+) epoch 1 (\w+): finite (\d+)/(\d+), .*?geomean/
 def scores() -> tuple[dict[str, dict[str, float]], set[str]]:
     """Per tag: geomean/M3 per family and JONSWAP's two_way and one_way from the last epoch-1 lines, NaN for a family
     with a blown-up case; plus the set of finished tags."""
-    text = SCORES.read_text()
+    text = ""
+    with suppress(FileNotFoundError):  # no screen scored on the tuning panel yet
+        text = SCORES.read_text()
     table: dict[str, dict[str, float]] = {}
     for tag, family, finite, total, geomean, two_way, one_way in LINE.findall(text):
         row = table.setdefault(tag, {})
@@ -66,9 +69,9 @@ def scores() -> tuple[dict[str, dict[str, float]], set[str]]:
 
 
 def objective(row: dict[str, float]) -> tuple[float, bool]:
-    if len(row) < 6 or any(map(math.isnan, row.values())):
+    if len(row) < 6 or any(map(math.isnan, row.values())) or any(row[f] > lim for f, lim in LIMITS.items()):
         return 10.0, True
-    return math.log(row["two_way"]) + sum(max(0.0, math.log(row[f] / lim)) for f, lim in LIMITS.items()), False
+    return math.log(row["two_way"]), False
 
 
 class Driver:
@@ -84,7 +87,8 @@ class Driver:
         cost = TRAIN_ROWS // inputs["batch_size"]
         self.carbs.observe(ObservationInParam(input=inputs, output=output, cost=cost, is_failure=failed))
         self.seen.add(tag)
-        print(f"{time.strftime('%H:%M')} observed {tag}: objective {output:.3f} cost {cost} steps", flush=True)
+        print(f"{time.strftime('%H:%M')} observed {tag}: objective {output:.3f}{' (failed)' if failed else ''} "
+              f"cost {cost} steps", flush=True)
 
     def ingest(self) -> None:
         """Observe finished screens not yet seen whose recipe lies in the search space."""
