@@ -1,10 +1,12 @@
 """CARBS over one-epoch screens of the residual-multiplier model on the x2 dataset: one suggestion in flight per GPU.
 
-Every finished residual-multiplier screen on the x2 dataset (outputs/c27_nested_b16_*, seed 0) is an observation, so hand-run
-screens seed the search and a restarted driver picks up where it left off. Each suggestion runs through
-scripts/one_epoch_screen.sh as tag carbs_NNN; its cost is its training steps per epoch,
-so another user's job sharing the GPU cannot change it.
-Objective (minimized): log JONSWAP geomean/M3 plus log-excess of Stokes and BF over 1x M3 and Tanaka over 2x M3.
+Screens are scored on the tuning panel (outputs/tuning_panel_x2_32_T200: 32 x2 validation-split cases per family,
+JONSWAP's in proportion to its parameter groups), never on the test panel. Every residual-multiplier screen on the x2
+dataset (outputs/c27_nested_b16_*, seed 0) with a tuning-panel score is an observation, so hand-run screens seed the
+search and a restarted driver picks up where it left off. Each suggestion runs through scripts/one_epoch_screen.sh as
+tag carbs_NNN; its cost is its training steps per epoch, so another user's job sharing the GPU cannot change it.
+Objective (minimized): log two-way JONSWAP geomean/M3 plus log-excess of Stokes, BF and one-way JONSWAP over 1x M3
+and Tanaka over 2x M3.
 Usage: uv run --no-sync python scripts/carbs_screens.py --gpus 0 1 --wait_pids PID0 PID1
 """
 
@@ -23,45 +25,50 @@ from carbs import CARBS, CARBSParams, LinearSpace, LogSpace, ObservationInParam,
 ROOT = Path(__file__).resolve().parents[1]
 DATASET = "outputs/twoway_x2_dataset_20261124/arrays"
 TRAIN_ROWS = 16_513_720
-SCORES = ROOT / "outputs/jonswap_slope_panel_20261114/one_epoch_scores.log"
-LIMITS = {"stokes": 1.0, "benjamin_feir": 1.0, "tanaka": 2.0}
-SPACE = [  # centred on x2_c36_ml6res (6-layer residual multiplier, JONSWAP 0.72x M3)
-    Param("batch_size", LogSpace(min=48, max=256, is_integer=True, rounding_factor=16), 112),
-    Param("lr", LogSpace(min=1e-4, max=2e-3), 5.73e-4),
-    Param("muon_lr", LogSpace(min=3e-4, max=3e-3), 1.13e-3),
-    Param("counter_propagating_weight", LogSpace(min=1, max=15), 5.2),
-    Param("gradient_ema_decay", LinearSpace(min=0, max=0.9), 0.3),
-    Param("mode_balanced_weight", LogSpace(min=1, max=20), 12.4),
-    Param("hadamard_weight", LogSpace(min=0.01, max=0.16), 0.07),
-    Param("translation_tangent_weight", LogSpace(min=1, max=40), 2.16),
-    Param("phase_mechanism_weight", LogSpace(min=5e-4, max=1.3e-2), 2.8e-3),
-    Param("rollout_training_weight", LogSpace(min=0.2, max=2), 0.82),
-    Param("cs_mult_hidden", LogSpace(min=80, max=320, is_integer=True, rounding_factor=16), 208),
-    Param("weight_ema_decay", LinearSpace(min=0.99, max=0.999), 0.9932),
-    Param("weight_ema_start_fraction", LinearSpace(min=0.5, max=0.95), 0.687),
-    Param("rollout_training_steps", LogSpace(min=5, max=30, is_integer=True), 11),
-    Param("cs_mult_layers", LinearSpace(min=2, max=8, is_integer=True), 6),
-    Param("cs_context_hidden", LogSpace(min=8, max=64, is_integer=True, rounding_factor=8), 32),
+SCORES = ROOT / "outputs/tuning_panel_x2_32_T200/one_epoch_scores.log"
+LIMITS = {"stokes": 1.0, "benjamin_feir": 1.0, "one_way": 1.0, "tanaka": 2.0}
+SPACE = [  # centred on carbs_045 (7-layer residual multiplier, batch 48); loss-weight bounds widened where it sat near one
+    Param("batch_size", LogSpace(min=48, max=256, is_integer=True, rounding_factor=16), 48),
+    Param("lr", LogSpace(min=1e-4, max=2e-3), 4.89e-4),
+    Param("muon_lr", LogSpace(min=3e-4, max=3e-3), 9.86e-4),
+    Param("counter_propagating_weight", LogSpace(min=1, max=40), 9.59),
+    Param("gradient_ema_decay", LinearSpace(min=0, max=0.9), 0.0824),
+    Param("mode_balanced_weight", LogSpace(min=1, max=40), 12.4),
+    Param("hadamard_weight", LogSpace(min=0.01, max=0.4), 0.1),
+    Param("translation_tangent_weight", LogSpace(min=0.1, max=40), 1.13),
+    Param("phase_mechanism_weight", LogSpace(min=5e-4, max=1.3e-2), 2.76e-3),
+    Param("rollout_training_weight", LogSpace(min=0.2, max=5), 1.62),
+    Param("cs_mult_hidden", LogSpace(min=80, max=320, is_integer=True, rounding_factor=16), 320),
+    Param("weight_ema_decay", LinearSpace(min=0.99, max=0.999), 0.993),
+    Param("weight_ema_start_fraction", LinearSpace(min=0.5, max=0.95), 0.887),
+    Param("rollout_training_steps", LogSpace(min=5, max=30, is_integer=True), 10),
+    Param("cs_mult_layers", LinearSpace(min=2, max=8, is_integer=True), 7),
+    Param("cs_context_hidden", LogSpace(min=8, max=64, is_integer=True, rounding_factor=8), 56),
     # Trunk shape: width capped at the shipped kernel's 320; latent 5 adds branches and must be timed before it ships.
-    Param("width", LinearSpace(min=192, max=320, is_integer=True, rounding_factor=32), 320),
+    Param("width", LinearSpace(min=192, max=320, is_integer=True, rounding_factor=32), 256),
     Param("latent", LinearSpace(min=3, max=5, is_integer=True), 4),
 ]
-LINE = re.compile(r"\S+ \S+ (\S+) epoch 1 (\w+): finite (\d+)/32, .*geomean/M3 ([\d.]+)")
+LINE = re.compile(r"\S+ \S+ (\S+) epoch 1 (\w+): finite (\d+)/(\d+), .*?geomean/M3 ([\d.]+)"
+                  r"(?:; two-way ([\d.]+) beats \S+; one-way ([\d.]+))?")
 
 
-def scores() -> tuple[dict[str, dict[str, tuple[int, float]]], set[str]]:
-    """Per tag: family -> (finite count, geomean/M3) from the last epoch-1 lines; plus the set of finished tags."""
+def scores() -> tuple[dict[str, dict[str, float]], set[str]]:
+    """Per tag: geomean/M3 per family and JONSWAP's two_way and one_way from the last epoch-1 lines, NaN for a family
+    with a blown-up case; plus the set of finished tags."""
     text = SCORES.read_text()
-    table: dict[str, dict[str, tuple[int, float]]] = {}
-    for tag, family, finite, geomean in LINE.findall(text):
-        table.setdefault(tag, {})[family] = (int(finite), float(geomean))
+    table: dict[str, dict[str, float]] = {}
+    for tag, family, finite, total, geomean, two_way, one_way in LINE.findall(text):
+        row = table.setdefault(tag, {})
+        row[family] = float(geomean) if finite == total else math.nan
+        if two_way:
+            row |= {"two_way": float(two_way), "one_way": float(one_way)}
     return table, set(re.findall(r"\S+ \S+ (\S+) training process gone", text))
 
 
-def objective(row: dict[str, tuple[int, float]]) -> tuple[float, bool]:
-    if len(row) < 4 or any(finite < 32 for finite, _ in row.values()):
+def objective(row: dict[str, float]) -> tuple[float, bool]:
+    if len(row) < 6 or any(map(math.isnan, row.values())):
         return 10.0, True
-    return math.log(row["jonswap_tma"][1]) + sum(max(0.0, math.log(row[f][1] / lim)) for f, lim in LIMITS.items()), False
+    return math.log(row["two_way"]) + sum(max(0.0, math.log(row[f] / lim)) for f, lim in LIMITS.items()), False
 
 
 class Driver:
@@ -72,7 +79,7 @@ class Driver:
         self.lock = threading.Lock()
         self.seen: set[str] = set()
 
-    def observe(self, tag: str, inputs: dict, row: dict[str, tuple[int, float]]) -> None:
+    def observe(self, tag: str, inputs: dict, row: dict[str, float]) -> None:
         output, failed = objective(row)
         cost = TRAIN_ROWS // inputs["batch_size"]
         self.carbs.observe(ObservationInParam(input=inputs, output=output, cost=cost, is_failure=failed))
