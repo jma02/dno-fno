@@ -10,21 +10,22 @@ from matplotlib.ticker import MaxNLocator
 from style import BLUE, GRID, INK_2, TEXT_WIDTH, plt
 
 ROOT = Path(__file__).resolve().parents[1]
-ARRAYS = ROOT / "outputs/paper_dataset_jonswap_slope_20261114/arrays"
-# Dataset rows, chosen by browsing candidates per parameter group: the steepest deep and finite-depth Stokes waves with
-# the lowest carrier mode of their group; the steepest single Tanaka crest and a case with three well-separated crests;
-# the Benjamin-Feir simulation with the largest growth of max|eta| (n_c = 8, delta_n = 1) at its first and last frames;
-# and frame 100 of the JONSWAP/TMA simulations whose initial slope is closest to the median of their group (finite and
-# deep regimes, gamma = 3.3, half right-moving).
+ARRAYS = ROOT / "outputs/twoway_x2_dataset_20261124/arrays"
+# Dataset rows: the steepest deep and finite-depth Stokes waves with the lowest carrier mode of their group; the
+# steepest single Tanaka crest (largest max(eta) / h at t = 0), and the three-crest case (main_m3_q1) whose crests have
+# disjoint supports and the most nearly equal heights; the Benjamin-Feir simulation with the largest growth of max|eta|
+# from its first to its last frame (n_c = 17, delta_n = 3), at both frames; and frame 100 of the JONSWAP/TMA
+# simulations whose initial RMS slope is closest to the median of their group (finite and deep regimes, gamma = 3.3,
+# half right-moving).
 PANELS = (
     ("Stokes", "deep water", 3597666),
     ("Stokes", "finite depth", 441223),
-    ("Tanaka", "one steep crest", 5248600),
-    ("Tanaka", "three crests", 4721600),
-    ("Benjamin–Feir", "initial state", 7994800),
-    ("Benjamin–Feir", "modulated", 7994999),
-    ("JONSWAP/TMA", "finite depth", 12441500),
-    ("JONSWAP/TMA", "deep water", 14608700),
+    ("Tanaka", "one steep crest", 4319400),
+    ("Tanaka", "three crests", 19088800),
+    ("Benjamin–Feir", "initial state", 9801400),
+    ("Benjamin–Feir", "modulated", 9801599),
+    ("JONSWAP/TMA", "finite depth", 13394700),
+    ("JONSWAP/TMA", "deep water", 14294300),
 )
 
 eta = np.load(ARRAYS / "eta.npy", mmap_mode="r")
