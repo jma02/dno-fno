@@ -17,7 +17,8 @@ Workflow:
     modal run scripts/modal_train.py::status
 
 The volume keeps both input files and run outputs, so later runs reuse the upload.
-Training uses one A100-80GB by default, with a four-hour dispatch deadline.
+MODAL_GPU (A100-80GB:1), MODAL_MEMORY_GIB (256) and MODAL_TIMEOUT_HOURS (4) set the GPU, the memory request and
+the dispatch deadline; run with `modal run --detach` so the app outlives the local client.
 """
 
 from __future__ import annotations
@@ -33,7 +34,9 @@ VOLUME_NAME = "dno-fno-train-data"
 # GPU shape is fixed at decorator time in modal>=1.x (no with_options on Function);
 # expose an env var so the caller can pick a shape without editing the file.
 DEFAULT_GPU = os.environ.get("MODAL_GPU", "A100-80GB:1")
-TIMEOUT_SECONDS = 4 * 3600
+# Request only, no limit: the trainer memory-maps the whole dataset, and Modal bills the larger of request and use.
+MEMORY_GIB = int(os.environ.get("MODAL_MEMORY_GIB", "256"))
+TIMEOUT_SECONDS = int(float(os.environ.get("MODAL_TIMEOUT_HOURS", "4")) * 3600)
 VOLUME_MOUNT = "/data"
 
 
@@ -120,7 +123,7 @@ def upload_dataset(dataset: str) -> None:
     timeout=TIMEOUT_SECONDS,
     startup_timeout=300,
     cpu=(8, 8),
-    memory=(256 * 1024, 256 * 1024),
+    memory=MEMORY_GIB * 1024,
     retries=0,
     max_containers=1,
     scaledown_window=2,
@@ -204,6 +207,17 @@ def run_training(
     if time.time() >= deadline_unix:
         raise TimeoutError("Training dispatch deadline has already elapsed")
     started = perf_counter()
+    # The trainer reads random rows, which page in from the volume one fault at a time; a sequential pass over
+    # each field fills the page cache far sooner.
+    warmers = [
+        subprocess.Popen([
+            sys.executable, "-c",
+            "import sys, numpy as np\na = np.load(sys.argv[1], mmap_mode='r')\n"
+            "for s in range(0, len(a), 16384): np.array(a[s:s + 16384])",
+            f"/repo/{dataset}/{name}.npy",
+        ])
+        for name in ("eta", "xi", "gxi")
+    ]
     # Commit completed artifacts periodically; the independent deadline also holds
     # while a volume commit is blocked.
     proc = subprocess.Popen(cmd, cwd="/repo", env=os.environ.copy())
@@ -233,6 +247,8 @@ def run_training(
                 proc.kill()
                 proc.wait()
         deadline_timer.cancel()
+        for warmer in warmers:
+            warmer.kill()
         try:
             volume.commit()
         except Exception as e:
