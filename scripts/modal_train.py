@@ -170,6 +170,7 @@ def run_training(
         "/repo:/repo/models/fno-jax:/repo/models/dno-net:/repo/train-jax-10m"
     )
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+    os.environ["PYTHONUNBUFFERED"] = "1"  # the trainer's prints reach the app log as they happen, as in train_paper.sh
     for repo_path in (
         "/repo",
         "/repo/models/fno-jax",
