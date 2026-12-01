@@ -39,8 +39,9 @@ SPACE = [  # centred on carbs_045 (7-layer residual multiplier, batch 48); loss-
     Param("translation_tangent_weight", LogSpace(min=0.1, max=40), 1.13),
     Param("phase_mechanism_weight", LogSpace(min=5e-4, max=1.3e-2), 2.76e-3),
     Param("rollout_training_weight", LogSpace(min=0.2, max=5), 1.62),
-    # Symbol (depth) networks: evaluated once per simulation, so width only costs training time.
-    Param("cs_mult_hidden", LogSpace(min=80, max=640, is_integer=True, rounding_factor=16), 320),
+    # Symbol (depth) networks: evaluated once per simulation, so width only costs training time, but 640 wide trains
+    # 2.5x slower than 320 (x2_c45_depth640: ~19 h per epoch), longer than a trial can take.
+    Param("cs_mult_hidden", LogSpace(min=80, max=320, is_integer=True, rounding_factor=16), 320),
     Param("weight_ema_decay", LinearSpace(min=0.99, max=0.999), 0.993),
     Param("weight_ema_start_fraction", LinearSpace(min=0.5, max=0.95), 0.887),
     Param("rollout_training_steps", LogSpace(min=5, max=30, is_integer=True), 10),
