@@ -97,6 +97,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Hidden layers of the depth-aware Fourier-multiplier MLP.")
     parser.add_argument("--cs_mult_residual", action="store_true",
                         help="Residual connections between the multiplier MLP's hidden layers.")
+    parser.add_argument("--cs_mult_scaled_inputs", action="store_true",
+                        help="Feed the multiplier MLP log1p(k), log h, tanh(kh) and log1p(k tanh(kh)), each of order one, "
+                        "instead of raw k, h, tanh(kh) and k tanh(kh).")
     parser.add_argument("--cs_context_hidden", type=int, default=None,
                         help="Hidden size of the depth-conditioned context-filter MLP (once per depth at inference); defaults to --cs_surface_context_width.")
     parser.add_argument("--norm", choices=("minmax", "scale"), default="minmax")
@@ -252,7 +255,7 @@ def build_apply_model(
         n_freq = nx // 2 + 1
         multiplier_model = DepthAwareMultiplier(
             model.latent, model.domain_length, model.h_clip_max, model.mult_hidden, model.mult_layers,
-            model.mult_residual,
+            model.mult_residual, model.mult_scaled_inputs,
         )
 
         # Pack all branch groups into the last block's transforms.
@@ -551,6 +554,7 @@ def main() -> None:
             mult_hidden=args.cs_mult_hidden,
             mult_layers=args.cs_mult_layers,
             mult_residual=args.cs_mult_residual,
+            mult_scaled_inputs=args.cs_mult_scaled_inputs,
             context_hidden=args.cs_context_hidden,
             domain_length=domain_length,
             xi_scale=xi_scale,

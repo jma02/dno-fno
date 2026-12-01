@@ -101,6 +101,7 @@ def load_run(
             mult_hidden=int(config["cs_mult_hidden"]),
             mult_layers=int(config.get("cs_mult_layers", 1)),
             mult_residual=bool(config.get("cs_mult_residual", False)),
+            mult_scaled_inputs=bool(config.get("cs_mult_scaled_inputs", False)),
             context_hidden=int(config.get("cs_context_hidden", config["cs_surface_context_width"])),
             domain_length=float(config["domain_length"]),
             xi_scale=float(config["xi_scale"]),

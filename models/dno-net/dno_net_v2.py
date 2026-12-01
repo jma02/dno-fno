@@ -11,6 +11,8 @@ from __future__ import annotations
 import jax.numpy as jnp
 from flax import linen as nn
 
+LOG_DEPTH_SCALE = 5.0  # log h runs from about -4.8 (shallowest JONSWAP/TMA depth, ~0.008) to log(h_clip_max) = 1.6
+
 
 class DepthAwareMultiplier(nn.Module):
     """Learn a real Fourier multiplier for each wavenumber and branch.
@@ -23,6 +25,9 @@ class DepthAwareMultiplier(nn.Module):
     hidden: int
     layers: int = 1  # tanh hidden layers; extra layers after the first are named hidden_1, hidden_2, ...
     residual: bool = False  # extra layers add their tanh output to their input
+    # Raw k and k tanh(kh) reach the hundreds and saturate the first tanh layer, leaving depth almost no say;
+    # scaled inputs keep every feature of order one.
+    scaled_inputs: bool = False
 
     @nn.compact
     def __call__(self, depth: jnp.ndarray, n_freq: int) -> jnp.ndarray:
@@ -30,7 +35,12 @@ class DepthAwareMultiplier(nn.Module):
         k = (2.0 * jnp.pi / self.domain_length) * jnp.arange(n_freq)
         k, h = jnp.broadcast_arrays(k[None, :], h)
         kh = h * k
-        features = jnp.stack([k, h, jnp.tanh(kh), k * jnp.tanh(kh)], axis=-1)
+        if self.scaled_inputs:
+            log_k_max = jnp.log1p(2.0 * jnp.pi / self.domain_length * (n_freq - 1))
+            features = jnp.stack([jnp.log1p(k) / log_k_max, jnp.log(h) / LOG_DEPTH_SCALE, jnp.tanh(kh),
+                                  jnp.log1p(k * jnp.tanh(kh)) / log_k_max], axis=-1)
+        else:
+            features = jnp.stack([k, h, jnp.tanh(kh), k * jnp.tanh(kh)], axis=-1)
         hidden = nn.tanh(nn.Dense(self.hidden, name="hidden")(features))
         for layer in range(1, self.layers):
             step = nn.tanh(nn.Dense(self.hidden, name=f"hidden_{layer}")(hidden))
@@ -47,6 +57,7 @@ class CraigSulemBlock(nn.Module):
     nested: bool = False
     mult_layers: int = 1
     mult_residual: bool = False
+    mult_scaled_inputs: bool = False
 
     @nn.compact
     def __call__(
@@ -56,14 +67,14 @@ class CraigSulemBlock(nn.Module):
         n_freq = grid_size // 2 + 1
         multiplier = DepthAwareMultiplier(
             self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers, self.mult_residual,
-            name="m_shared",
+            self.mult_scaled_inputs, name="m_shared",
         )(depth, n_freq)
         xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward")
         filtered_xi = jnp.fft.irfft(multiplier * xi_hat[..., None], n=grid_size, axis=1, norm="forward")
         if self.nested:
             inner_multiplier = DepthAwareMultiplier(
                 self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers,
-                self.mult_residual, name="m_inner",
+                self.mult_residual, self.mult_scaled_inputs, name="m_inner",
             )(depth, n_freq)
             surface = eta_norm[..., None]
             inner_hat = jnp.fft.rfft(surface * filtered_xi, axis=1, norm="forward")
@@ -93,6 +104,7 @@ class CraigSulemDNO(nn.Module):
     mult_hidden: int = 32             # Hidden channels in each multiplier network.
     mult_layers: int = 1              # Hidden layers in each multiplier network.
     mult_residual: bool = False       # Residual connections between multiplier hidden layers.
+    mult_scaled_inputs: bool = False  # Multiplier inputs of order one (see DepthAwareMultiplier).
     context_hidden: int = 8           # Hidden channels of the depth-conditioned context filter.
 
     domain_length: float = 2 * jnp.pi
@@ -201,6 +213,7 @@ class CraigSulemDNO(nn.Module):
                 mult_hidden=self.mult_hidden,
                 mult_layers=self.mult_layers,
                 mult_residual=self.mult_residual,
+                mult_scaled_inputs=self.mult_scaled_inputs,
                 nested=block_idx >= self.n_blocks - self.nested_blocks,
                 name=f"cs_block_{block_idx}",
             )(eta_features, xi_phys, clipped_log_depth, eta_norm=nested_surface)

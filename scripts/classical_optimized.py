@@ -97,7 +97,7 @@ def hero_network(loaded: Any, log_depth: jax.Array) -> tuple[jax.Array, ...]:
     ops = jnp.stack((1j * k, -(k ** 2), jnp.sqrt(k), -1j * jnp.sign(k))).astype(jnp.complex64)
     log_h = jnp.minimum(log_depth.astype(jnp.float32).reshape(-1, 1), jnp.log(model.h_clip_max))
     multiplier = DepthAwareMultiplier(model.latent, model.domain_length, model.h_clip_max, model.mult_hidden, model.mult_layers,
-                                      model.mult_residual)
+                                      model.mult_residual, model.mult_scaled_inputs)
     ordinary = model.n_blocks - model.nested_blocks
     filters = jnp.concatenate([multiplier.apply({"params": params[f"cs_block_{i}"]["m_shared"]}, log_h, nx // 2 + 1)
                                for i in range(model.n_blocks)], axis=-1)[0].T
