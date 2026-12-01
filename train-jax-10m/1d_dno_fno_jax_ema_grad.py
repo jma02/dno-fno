@@ -176,6 +176,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Training data and mode-balanced loss weight of rows with waves moving both ways "
                         "(two-way JONSWAP/TMA seas, Tanaka crests moving both ways) relative to other rows; "
                         "the weights are rescaled to mean 1 over training rows. Validation stays unweighted.")
+    parser.add_argument("--shallow_weight", type=float, default=1.0,
+                        help="Extra weight of shallow-water JONSWAP/TMA rows (shallow__* groups), multiplying "
+                        "--counter_propagating_weight; both are rescaled together to mean 1 over training rows.")
     # Additional losses; a zero weight disables each one.
     parser.add_argument("--phase_mechanism_weight", type=float, default=0.0,
                         help="Weight of the momentum-production loss on every family.")
@@ -485,18 +488,20 @@ def main() -> None:
         parser.error("The selected fractions leave an empty training or validation split")
     stats = load_or_compute_stats(run_dir if args.families else dataset_path, dataset, indices=train_indices)
     row_weights = np.ones(family_ids.shape[0], dtype=np.float32)
-    if args.counter_propagating_weight != 1.0:
+    if args.counter_propagating_weight != 1.0 or args.shallow_weight != 1.0:
         # Both directions present: two-way JONSWAP/TMA groups and the Tanaka groups whose crests move both ways.
         group_ids = np.load(dataset_path / "parameter_group_id.npy", mmap_mode="r")
-        counter = np.concatenate([
-            np.char.endswith(chunk, "__right_0p5") | np.isin(chunk, ["main_m2_q1", "main_m3_q1", "main_m3_q2"])
+        counter, shallow = map(np.concatenate, zip(*(
+            (np.char.endswith(chunk, "__right_0p5") | np.isin(chunk, ["main_m2_q1", "main_m3_q1", "main_m3_q2"]),
+             np.char.startswith(chunk, "shallow__"))
             for chunk in (np.asarray(group_ids[start:start + (1 << 20)]) for start in range(0, group_ids.shape[0], 1 << 20))
-        ])
-        share = float(np.mean(counter[train_indices]))
-        row_weights = (np.where(counter, args.counter_propagating_weight, 1.0)
-                       / (1.0 + share * (args.counter_propagating_weight - 1.0))).astype(np.float32)
-        print(f"Counter-propagating rows: {share:.1%} of training rows, weight {args.counter_propagating_weight:g}x "
-              f"the others ({row_weights[counter].max():.4f} vs {row_weights[~counter].max():.4f})")
+        )))
+        raw = np.where(counter, args.counter_propagating_weight, 1.0) * np.where(shallow, args.shallow_weight, 1.0)
+        row_weights = (raw / raw[train_indices].mean()).astype(np.float32)
+        print(f"Row weights: counter-propagating {np.mean(counter[train_indices]):.1%} of training rows at "
+              f"{args.counter_propagating_weight:g}x, shallow {np.mean(shallow[train_indices]):.1%} at "
+              f"{args.shallow_weight:g}x; rescaled weights {row_weights[train_indices].min():.4f} to "
+              f"{row_weights[train_indices].max():.4f}")
     full_batches, remainder = divmod(train_indices.size, args.batch_size)
     train_steps_per_epoch = (
         full_batches + bool(remainder // n_devices) + bool(remainder % n_devices)
