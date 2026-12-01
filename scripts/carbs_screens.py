@@ -104,6 +104,7 @@ class Driver:
             inputs = {p.name: config.get(p.name, 0.0) for p in SPACE}
             if (config["dataset"] == DATASET and config["seed"] == 0 and config.get("hadamard_flow_fraction", 0) == 0
                     and config.get("shallow_weight", 1.0) == 1.0 and not config.get("cs_mult_scaled_inputs", False)
+                    and not config.get("cs_mult_depth_film", False)
                     and config.get("cs_mult_residual", False)
                     and all(p.space.min <= inputs[p.name] <= p.space.max for p in SPACE)):
                 self.observe(tag, inputs, table[tag])

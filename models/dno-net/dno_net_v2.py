@@ -12,6 +12,7 @@ import jax.numpy as jnp
 from flax import linen as nn
 
 LOG_DEPTH_SCALE = 5.0  # log h runs from about -4.8 (shallowest JONSWAP/TMA depth, ~0.008) to log(h_clip_max) = 1.6
+FILM_EMBED = 32  # Width of the depth embedding behind the multiplier networks' FiLM layers.
 
 
 class DepthAwareMultiplier(nn.Module):
@@ -28,10 +29,14 @@ class DepthAwareMultiplier(nn.Module):
     # Raw k and k tanh(kh) reach the hundreds and saturate the first tanh layer, leaving depth almost no say;
     # scaled inputs keep every feature of order one.
     scaled_inputs: bool = False
+    # FiLM: depth also scales and shifts every hidden layer's pre-activation, so it can reshape the network's response
+    # to k instead of entering as one input feature. Zero-initialized, so the network starts as it would without it.
+    depth_film: bool = False
 
     @nn.compact
     def __call__(self, depth: jnp.ndarray, n_freq: int) -> jnp.ndarray:
-        h = jnp.exp(jnp.minimum(depth, jnp.log(self.h_clip_max)))
+        log_h = jnp.minimum(depth, jnp.log(self.h_clip_max))
+        h = jnp.exp(log_h)
         k = (2.0 * jnp.pi / self.domain_length) * jnp.arange(n_freq)
         k, h = jnp.broadcast_arrays(k[None, :], h)
         kh = h * k
@@ -41,10 +46,20 @@ class DepthAwareMultiplier(nn.Module):
                                   jnp.log1p(k * jnp.tanh(kh)) / log_k_max], axis=-1)
         else:
             features = jnp.stack([k, h, jnp.tanh(kh), k * jnp.tanh(kh)], axis=-1)
-        hidden = nn.tanh(nn.Dense(self.hidden, name="hidden")(features))
-        for layer in range(1, self.layers):
-            step = nn.tanh(nn.Dense(self.hidden, name=f"hidden_{layer}")(hidden))
-            hidden = hidden + step if self.residual else step
+        # Random biases spread the embedding's tanh units over the depth range; zero biases would make every unit odd
+        # in log h about h = 1.
+        embedding = nn.tanh(nn.Dense(FILM_EMBED, name="film_embed", bias_init=nn.initializers.normal(1.0))(
+            log_h / LOG_DEPTH_SCALE))[..., None, :] if self.depth_film else None
+        hidden = features
+        for layer in range(self.layers):
+            pre = nn.Dense(self.hidden, name=f"hidden_{layer}" if layer else "hidden")(hidden)
+            if embedding is not None:
+                scale, shift = jnp.split(nn.Dense(
+                    2 * self.hidden, name=f"film_{layer}", kernel_init=nn.initializers.zeros,
+                )(embedding), 2, axis=-1)
+                pre = pre * (1.0 + scale) + shift
+            step = nn.tanh(pre)
+            hidden = hidden + step if self.residual and layer else step
         return nn.Dense(self.out_channels, name="out", kernel_init=nn.initializers.lecun_normal())(hidden)
 
 
@@ -58,6 +73,7 @@ class CraigSulemBlock(nn.Module):
     mult_layers: int = 1
     mult_residual: bool = False
     mult_scaled_inputs: bool = False
+    mult_depth_film: bool = False
 
     @nn.compact
     def __call__(
@@ -67,14 +83,14 @@ class CraigSulemBlock(nn.Module):
         n_freq = grid_size // 2 + 1
         multiplier = DepthAwareMultiplier(
             self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers, self.mult_residual,
-            self.mult_scaled_inputs, name="m_shared",
+            self.mult_scaled_inputs, self.mult_depth_film, name="m_shared",
         )(depth, n_freq)
         xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward")
         filtered_xi = jnp.fft.irfft(multiplier * xi_hat[..., None], n=grid_size, axis=1, norm="forward")
         if self.nested:
             inner_multiplier = DepthAwareMultiplier(
                 self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers,
-                self.mult_residual, self.mult_scaled_inputs, name="m_inner",
+                self.mult_residual, self.mult_scaled_inputs, self.mult_depth_film, name="m_inner",
             )(depth, n_freq)
             surface = eta_norm[..., None]
             inner_hat = jnp.fft.rfft(surface * filtered_xi, axis=1, norm="forward")
@@ -105,6 +121,7 @@ class CraigSulemDNO(nn.Module):
     mult_layers: int = 1              # Hidden layers in each multiplier network.
     mult_residual: bool = False       # Residual connections between multiplier hidden layers.
     mult_scaled_inputs: bool = False  # Multiplier inputs of order one (see DepthAwareMultiplier).
+    mult_depth_film: bool = False     # Depth FiLM on the multiplier hidden layers (see DepthAwareMultiplier).
     context_hidden: int = 8           # Hidden channels of the depth-conditioned context filter.
 
     domain_length: float = 2 * jnp.pi
@@ -214,6 +231,7 @@ class CraigSulemDNO(nn.Module):
                 mult_layers=self.mult_layers,
                 mult_residual=self.mult_residual,
                 mult_scaled_inputs=self.mult_scaled_inputs,
+                mult_depth_film=self.mult_depth_film,
                 nested=block_idx >= self.n_blocks - self.nested_blocks,
                 name=f"cs_block_{block_idx}",
             )(eta_features, xi_phys, clipped_log_depth, eta_norm=nested_surface)
