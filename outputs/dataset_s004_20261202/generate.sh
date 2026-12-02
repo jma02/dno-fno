@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Whole paper dataset from scratch in one pass (no appending, no refilled blocks), JONSWAP/TMA at s ~ U[0.04, 0.06]
-# (12-02: below s = 0.04 M3 is nearly exact and carbs_045 loses to it only there). Same composition as
-# twoway_x2_dataset_20261124: Stokes 18,432; Benjamin-Feir 18,432; Tanaka and JONSWAP/TMA 29,492 two-way + 3,686 one-way.
-# Trajectory families on the batched FP64 kernel (M6, 1024 points, |k| <= 128). Streams balanced on measured rates
-# (JONSWAP ~190/min, BF ~120/min, Tanaka ~100/min, Stokes 512 in 9 s):
-#   ./generate.sh 1            -> GPU 1: Tanaka, then Stokes
-#   ./generate.sh 0 WAIT_PID   -> GPU 0 once WAIT_PID exits: JONSWAP/TMA, then Benjamin-Feir
+# Tanaka and JONSWAP/TMA regenerated from scratch, one run per family at a stated law (no appended blocks):
+# two-way : one-way = 8 : 1 (29,492 : 3,686, the x2 dataset's overall split), groups even within each part, and
+# JONSWAP/TMA slope s ~ U[0.04, 0.06] (12-02: below s = 0.04 M3 is nearly exact and carbs_045 loses to it only there).
+# Stokes and Benjamin-Feir stay as in twoway_x2_dataset_20261124. Batched FP64 kernel (M6, 1024 points, |k| <= 128).
+# Streams balanced on measured rates (JONSWAP ~190/min, Tanaka ~110/min):
+#   ./generate.sh 1            -> GPU 1: Tanaka two-way
+#   ./generate.sh 0 WAIT_PID   -> GPU 0 once WAIT_PID exits: JONSWAP/TMA two-way and one-way, then Tanaka one-way
 set -eu
 cd /home/johnma/dno-fno
 gpu=$1 wait_pid=${2-}
@@ -29,9 +29,7 @@ case $gpu in
     0)
         run jonswap_two_way jonswap_tma 2026120201 29492 $(groups jonswap_tma JONSWAP_TMA two)
         run jonswap_one_way jonswap_tma 2026120202 3686 $(groups jonswap_tma JONSWAP_TMA one)
-        run benjamin_feir benjamin_feir 2026120205 18432 $(groups benjamin_feir BENJAMIN_FEIR one) ;;
+        run tanaka_one_way tanaka 2026120204 3686 $(groups tanaka TANAKA one) ;;
     1)
-        run tanaka_two_way tanaka 2026120203 29492 $(groups tanaka TANAKA two)
-        run tanaka_one_way tanaka 2026120204 3686 $(groups tanaka TANAKA one)
-        run stokes stokes 2026120206 18432 $(groups stokes STOKES one) ;;
+        run tanaka_two_way tanaka 2026120203 29492 $(groups tanaka TANAKA two) ;;
 esac
