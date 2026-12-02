@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Score each epoch (>= first) of a run at T = 200 on the tuning panel $T: 32 x2 validation-split cases per family,
+# Score each epoch (>= first) of a run at T = 200 on the tuning panel $T: 32 validation-split cases per family of the
+# s004 dataset (JONSWAP slope >= 0.04; Stokes and BF cases as in the x2 panel),
 # JONSWAP's in proportion to its parameter groups (so ~89% two-way), never the test panel.
 # Usage: scripts/score_epochs.sh <run_dir> <tag> <train_pid> <gpu> <first_epoch>
 # latest_ckpt keeps only two epochs, so each full-state checkpoint is first copied to $P/<tag>_ckpts/epochE; scores
@@ -9,7 +10,7 @@
 set -u
 cd /home/johnma/dno-fno
 R=$1 TAG=$2 TRAIN_PID=$3 FIRST=$5
-P=outputs/jonswap_slope_panel_20261114 T=outputs/tuning_panel_x2_32_T200
+P=outputs/jonswap_slope_panel_20261114 T=outputs/tuning_panel_s004_32_T200
 S=$P/${TAG}_ckpts
 FAMILIES="stokes tanaka benjamin_feir jonswap_tma"
 export CUDA_VISIBLE_DEVICES=$4 TMPDIR=/home/johnma/.cache/jax-tmp XLA_PYTHON_CLIENT_PREALLOCATE=false \
@@ -46,7 +47,7 @@ from datetime import datetime
 from pathlib import Path
 import numpy as np
 epoch, tag = sys.argv[1], sys.argv[2]
-T = Path("outputs/tuning_panel_x2_32_T200")
+T = Path("outputs/tuning_panel_s004_32_T200")
 errors = lambda path, order: np.array(json.load(open(path))["orders"][order]["terminal_eta_errors"], float)
 geo = lambda x: np.exp(np.nanmean(np.log(x)))
 groups = json.load(open(T / "jonswap_tma_summary.json"))["evaluation_source"]["selected_parameter_group_ids"]
