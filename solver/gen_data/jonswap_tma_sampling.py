@@ -37,9 +37,10 @@ PEAK_WAVENUMBER_BOUNDS = (2.0, 12.0)
 FINITE_DEPTH_BOUNDS = (0.1, 1.5)
 DEEP_DEPTH_BOUNDS = (5.0, 25.0)
 SHALLOW_DEPTH_WAVENUMBER_BOUNDS = (0.2, 1.5)
-# Lower end: the series truncated at M = 2 has a median error of about 0.02% at T = 200 there (error ~ s^4-5). Upper end: where the dataset's adjustment and
-# production rejection starts on two-way seas (93% kept at 0.055-0.06, 81% at 0.06-0.065).
-SLOPE_BOUNDS = (0.02, 0.06)
+# Lower end: below s = 0.04 M3 is nearly exact (two-way T = 200 error ~ s^4-5), so those seas test nothing a surrogate
+# adds (12-02: carbs_045 loses to M3 only there). Upper end: where the dataset's adjustment and production rejection
+# starts on two-way seas (93% kept at 0.055-0.06, 81% at 0.06-0.065).
+SLOPE_BOUNDS = (0.04, 0.06)
 RELATIVE_HEIGHT_MAXIMUM = 0.16
 
 
