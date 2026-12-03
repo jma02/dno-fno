@@ -1,13 +1,19 @@
-"""Mode weights of the data loss and the mode-balanced loss along one Benjamin--Feir trajectory.
+"""Mode weights of the data loss and the mode-balanced loss, with surface snapshots.
 
-One deep-water Benjamin--Feir simulation (JCP09 eq. 33 with the project carrier) at the paper's settings:
-N = 1024 on [0, 2 pi), band K = 128, Craig--Sulem order M = 6, GL2 with dt = 0.01 and four fixed-point iterations,
-for 100 linear carrier periods. Carrier mode 10, sideband offset 2, steepness 0.10 (beta = 1/sqrt(2), the most
-unstable sideband pair) and sideband ratio 0.07.
+Top row: one deep-water Benjamin--Feir simulation (JCP09 eq. 33 with the project carrier; carrier mode 10, sideband
+offset 2, steepness 0.10 so beta = 1/sqrt(2), sideband ratio 0.07) for 100 linear carrier periods.
+(a) eta at t = 0 and at the time the sidebands' L_L2 weight peaks; (b) the weight of the carrier and both sidebands
+in L_L2 and in L_MB against time.
 
-For every saved state the label q = G(eta) xi is recomputed at M = 6 and projected onto |k| <= K. The figure plots,
-for the carrier and the two sidebands, the weight of each mode in L_L2 (its share of ||q||^2) and in L_MB
-(w_k / sum_j w_j with w_k = S_k / (S_k + 1e-4 S_max), S_k = |q_k|^2 + omega_k^2 |eta_k|^2).
+Bottom row: one shallow JONSWAP/TMA sea with half of the energy moving each way (peak mode 20, k_p h = 0.8,
+gamma = 3.3, slope s = 0.04), relaxed by the Dommermuth adjustment (ramp 10 T_p, run 20 T_p) and then run for
+16 T_p. (c) eta at the times when the L_L2 weight of the most energetic mode is largest and smallest within the last
+4 T_p; (d) that mode's weight in L_L2 and in L_MB over those 4 T_p.
+
+All runs use the paper's settings: N = 1024 on [0, 2 pi), band K = 128, Craig--Sulem order M = 6 with 2x padding,
+GL2 with dt = 0.01 and four fixed-point iterations. Labels q = G(eta) xi are recomputed at M = 6 and projected onto
+|k| <= K. Weights: L_L2 gives mode k the share |q_k|^2 / sum_j |q_j|^2; L_MB gives w_k / sum_j w_j with
+w_k = S_k / (S_k + 1e-4 S_max) and S_k = |q_k|^2 + omega_k^2 |eta_k|^2.
 
 Run with `uv run python paper-plots/plot_mode_balance_weights.py [--gpu]`.
 """
@@ -28,19 +34,55 @@ import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+from numpy.typing import NDArray  # noqa: E402
 
 from solver.gen_data.benjamin_feir_jcp09 import build_initial_conditions, deep_water_proxy_depth  # noqa: E402
+from solver.gen_data.jonswap_tma import (  # noqa: E402
+    JonswapTmaParameters,
+    ResolvedBand,
+    build_jonswap_tma_initial_condition,
+    jonswap_tma_spectrum,
+)
 from solver.gen_data.pipeline.dno_target import project_fixed_band  # noqa: E402
 from solver.solvers.dno_series_jax import build_grid, dno_series_eval  # noqa: E402
-from solver.solvers.time_integrator import State, make_solver_params, rollout  # noqa: E402
+from solver.solvers.time_integrator import SolverParams, State, make_solver_params, rollout  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "paper-plots/figures"
-NX, LENGTH, GRAVITY, BAND, ORDER, PAD = 1024, 2.0 * math.pi, 1.0, 128, 6, 2
-DT, SUBSTEPS = 0.01, 40
+NX, LENGTH, GRAVITY, BAND, ORDER, PAD, DT = 1024, 2.0 * math.pi, 1.0, 128, 6, 2, 0.01
 CARRIER, OFFSET, STEEPNESS, RATIO = 10, 2, 0.10, 0.07
-MODES = ((CARRIER, "carrier", "#2a78d6"), (CARRIER - OFFSET, "lower sideband", "#eb6834"),
-         (CARRIER + OFFSET, "upper sideband", "#1f9e6f"))
+SEA_PEAK, SEA_PEAK_DEPTH, SEA_GAMMA, SEA_SLOPE, SEA_RIGHT, SEA_SEED = 20, 0.8, 3.3, 0.04, 0.5, 2026120201
+BF_MODES = ((CARRIER, "carrier", "#2a78d6"), (CARRIER - OFFSET, "lower sideband", "#eb6834"),
+            (CARRIER + OFFSET, "upper sideband", "#1f9e6f"))
+FloatArray = NDArray[np.float64]
+
+
+def simulate(state: State, final_time: float, saved_dt: float, params: SolverParams) -> tuple[jax.Array, jax.Array,
+                                                                                           FloatArray]:
+    """Integrate with GL2 and return the saved eta, xi and times."""
+    times = saved_dt * jnp.arange(int(final_time / saved_dt + 1.0e-9) + 1, dtype=jnp.float64)
+    trajectory = jax.jit(lambda initial: rollout(
+        initial, times, params, save_gxi=False, substeps_per_interval=round(saved_dt / DT), method="gl2_if",
+        implicit_iterations=4, zero_mean_xi=True,
+    ))(state)
+    if not (np.isfinite(trajectory["eta"]).all() and np.isfinite(trajectory["xi"]).all()):
+        raise FloatingPointError("simulation produced non-finite states")
+    return trajectory["eta"], trajectory["xi"], np.asarray(times)
+
+
+def mode_weights(eta: jax.Array, xi: jax.Array, k: jax.Array, depth: float) -> tuple[FloatArray, FloatArray,
+                                                                                      FloatArray]:
+    """Return each mode's weight in L_L2 and in L_MB, and its share of sum_j S_j, for modes 1..K."""
+    q = project_fixed_band(dno_series_eval(eta, xi, k, depth, ORDER, pad_factor=PAD), k, maximum_wavenumber=BAND)
+    band = slice(1, BAND + 1)
+    q_power = np.abs(np.fft.rfft(np.asarray(q), axis=-1)[:, band]) ** 2
+    eta_power = np.abs(np.fft.rfft(np.asarray(eta), axis=-1)[:, band]) ** 2
+    wavenumbers = np.arange(1, BAND + 1, dtype=np.float64) * (2.0 * math.pi / LENGTH)
+    scale = q_power + GRAVITY * wavenumbers * np.tanh(wavenumbers * depth) * eta_power
+    activity = scale / (scale + 1.0e-4 * scale.max(-1, keepdims=True))
+    return (q_power / q_power.sum(-1, keepdims=True), activity / activity.sum(-1, keepdims=True),
+            scale / scale.sum(-1, keepdims=True))
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -49,9 +91,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     jax.config.update("jax_enable_x64", True)
     jax.config.update("jax_platforms", "cuda" if args.gpu else "cpu")
-
-    depth = deep_water_proxy_depth(LENGTH)
     x, k = build_grid(NX, LENGTH)
+    filter_fraction = BAND / (NX // 2)  # the band as a fraction of the Nyquist wavenumber NX / 2
+
+    # Benjamin--Feir.
+    bf_depth = deep_water_proxy_depth(LENGTH)
     eta0, xi0 = build_initial_conditions(
         x=x, carrier_modes=np.array([CARRIER]), sideband_offsets=np.array([OFFSET]),
         carrier_steepnesses=np.array([STEEPNESS]), perturbation_ratios=np.array([RATIO]),
@@ -59,57 +103,100 @@ if __name__ == "__main__":
     )
     eta0 = project_fixed_band(eta0[0], k, maximum_wavenumber=BAND)
     xi0 = project_fixed_band(xi0[0], k, maximum_wavenumber=BAND)
-    initial = State(eta=eta0, xi=xi0 - jnp.mean(xi0))
+    bf_params = make_solver_params(NX, LENGTH, bf_depth, gravity=GRAVITY, dno_order=ORDER, pad_factor=PAD,
+                                   filter_fraction=filter_fraction)
+    bf_eta, bf_xi, bf_t = simulate(State(eta=eta0, xi=xi0 - jnp.mean(xi0)),
+                                   100 * 2.0 * math.pi / math.sqrt(GRAVITY * CARRIER), 0.4, bf_params)
+    bf_l2, bf_mb, _ = mode_weights(bf_eta, bf_xi, k, bf_depth)
+    sidebands = bf_l2[:, CARRIER - OFFSET - 1] + bf_l2[:, CARRIER + OFFSET - 1]
+    bf_peak = int(sidebands.argmax())
+    for mode, label, _ in BF_MODES:
+        print(f"BF {label} (k = {mode}): L2 weight {100 * bf_l2[0, mode - 1]:.2f}% at t = 0, "
+              f"{100 * bf_l2[bf_peak, mode - 1]:.1f}% at t = {bf_t[bf_peak]:.1f}; "
+              f"MB weight {100 * bf_mb[0, mode - 1]:.2f}% at t = 0, {100 * bf_mb[bf_peak, mode - 1]:.2f}% at peak")
 
-    final_time = 100 * 2.0 * math.pi / math.sqrt(GRAVITY * CARRIER)
-    frames = int(final_time / (DT * SUBSTEPS))
-    times = DT * SUBSTEPS * jnp.arange(frames + 1, dtype=jnp.float64)
-    # filter_fraction is the band as a fraction of the Nyquist wavenumber NX / 2.
-    params = make_solver_params(NX, LENGTH, depth, gravity=GRAVITY, dno_order=ORDER, pad_factor=PAD,
-                                filter_fraction=BAND / (NX // 2))
-    trajectory = jax.jit(lambda state: rollout(
-        state, times, params, save_gxi=False, substeps_per_interval=SUBSTEPS, method="gl2_if",
-        implicit_iterations=4, zero_mean_xi=True,
-    ))(initial)
-    eta, xi = trajectory["eta"], trajectory["xi"]
-    q = project_fixed_band(dno_series_eval(eta, xi, k, depth, ORDER, pad_factor=PAD), k, maximum_wavenumber=BAND)
-
-    band = slice(1, BAND + 1)
-    q_hat = np.abs(np.fft.rfft(np.asarray(q), axis=-1)[:, band]) ** 2
-    eta_hat = np.abs(np.fft.rfft(np.asarray(eta), axis=-1)[:, band]) ** 2
-    wavenumbers = np.arange(1, BAND + 1, dtype=np.float64) * (2.0 * math.pi / LENGTH)
-    omega2 = GRAVITY * wavenumbers * np.tanh(wavenumbers * depth)
-    scale = q_hat + omega2 * eta_hat
-    l2_weight = q_hat / q_hat.sum(-1, keepdims=True)
-    activity = scale / (scale + 1.0e-4 * scale.max(-1, keepdims=True))
-    mb_weight = activity / activity.sum(-1, keepdims=True)
-
-    t = np.asarray(times)
-    for mode, label, _ in MODES:
-        print(f"{label} (k = {mode}): L2 weight {100 * l2_weight[0, mode - 1]:.2f}% at t = 0, "
-              f"max {100 * l2_weight[:, mode - 1].max():.1f}% at t = {t[l2_weight[:, mode - 1].argmax()]:.1f}; "
-              f"MB weight {100 * mb_weight[0, mode - 1]:.2f}% at t = 0, max {100 * mb_weight[:, mode - 1].max():.2f}%")
-    print(f"active modes (w_k > 1/2): {int((activity[0] > 0.5).sum())} at t = 0, {int((activity[-1] > 0.5).sum())} "
-          f"at t = {t[-1]:.1f}; final time {final_time:.2f}, frames {frames + 1}")
+    # Shallow two-way JONSWAP/TMA sea.
+    sea_depth = SEA_PEAK_DEPTH / SEA_PEAK
+    band = ResolvedBand(LENGTH, float(BAND))
+    probe = JonswapTmaParameters(sea_depth, 1.0, float(SEA_PEAK), SEA_GAMMA, SEA_RIGHT)
+    spectrum = jonswap_tma_spectrum(probe, band=band, gravity=GRAVITY)
+    height = 4.0 * SEA_SLOPE / math.sqrt(float(np.sum(spectrum.wavenumbers**2 * spectrum.energy_fractions))
+                                         * max(SEA_RIGHT, 1.0 - SEA_RIGHT))
+    peak_frequency = math.sqrt(GRAVITY * SEA_PEAK * math.tanh(SEA_PEAK * sea_depth))
+    peak_period = 2.0 * math.pi / peak_frequency
+    print(f"sea: depth {sea_depth:.4f}, H_s {height:.5f}, H_s/(2h) {height / (2 * sea_depth):.3f} (paper cap 0.16), "
+          f"omega(K)/omega_p {math.sqrt(GRAVITY * BAND * math.tanh(BAND * sea_depth)) / peak_frequency:.2f} "
+          f"(paper minimum 2.5), T_p {peak_period:.3f}")
+    rng = np.random.default_rng(SEA_SEED)
+    linear = build_jonswap_tma_initial_condition(
+        np.asarray(x), parameters=probe._replace(significant_height=height),
+        phase_right=rng.uniform(0.0, 2.0 * math.pi, spectrum.wavenumbers.size),
+        phase_left=rng.uniform(0.0, 2.0 * math.pi, spectrum.wavenumbers.size), band=band, gravity=GRAVITY,
+    )
+    sea_eta0 = project_fixed_band(jnp.asarray(linear.eta), k, maximum_wavenumber=BAND)
+    sea_xi0 = project_fixed_band(jnp.asarray(linear.xi), k, maximum_wavenumber=BAND)
+    ramp_params = make_solver_params(NX, LENGTH, sea_depth, gravity=GRAVITY, dno_order=ORDER, pad_factor=PAD,
+                                     filter_fraction=filter_fraction, nonlinear_ramp_time=10.0 * peak_period,
+                                     nonlinear_ramp_order=4)
+    adjusted_eta, adjusted_xi, _ = simulate(State(eta=sea_eta0, xi=sea_xi0 - jnp.mean(sea_xi0)), 20.0 * peak_period,
+                                            0.08, ramp_params)
+    sea_params = make_solver_params(NX, LENGTH, sea_depth, gravity=GRAVITY, dno_order=ORDER, pad_factor=PAD,
+                                    filter_fraction=filter_fraction)
+    sea_eta, sea_xi, sea_t = simulate(State(eta=adjusted_eta[-1], xi=adjusted_xi[-1]), 16.0 * peak_period, 0.04,
+                                      sea_params)
+    window = sea_t >= sea_t[-1] - 4.0 * peak_period
+    sea_l2, sea_mb, sea_share = mode_weights(sea_eta[window], sea_xi[window], k, sea_depth)
+    sea_mode = int(sea_share.mean(0).argmax()) + 1
+    sea_window_t = sea_t[window]
+    high, low = int(sea_l2[:, sea_mode - 1].argmax()), int(sea_l2[:, sea_mode - 1].argmin())
+    print(f"sea mode k = {sea_mode}: share of S {100 * sea_share[:, sea_mode - 1].min():.1f}-"
+          f"{100 * sea_share[:, sea_mode - 1].max():.1f}%, L2 weight {100 * sea_l2[low, sea_mode - 1]:.2f}% "
+          f"(t = {sea_window_t[low]:.2f}) to {100 * sea_l2[high, sea_mode - 1]:.1f}% (t = {sea_window_t[high]:.2f}), "
+          f"MB weight {100 * sea_mb[:, sea_mode - 1].min():.2f}-{100 * sea_mb[:, sea_mode - 1].max():.2f}%")
 
     plt.rcParams.update({
-        "font.family": "DejaVu Sans", "font.size": 10, "pdf.fonttype": 42,
+        "font.family": "DejaVu Sans", "font.size": 9, "pdf.fonttype": 42,
         "axes.spines.top": False, "axes.spines.right": False,
         "axes.edgecolor": "#c6cbd0", "grid.color": "#edf0f2",
         "xtick.color": "#59616a", "ytick.color": "#59616a",
     })
-    fig, ax = plt.subplots(figsize=(6.5, 3.2))
-    fig.subplots_adjust(left=0.11, right=0.98, top=0.95, bottom=0.15)
-    for mode, label, color in MODES:
-        ax.plot(t, 100 * l2_weight[:, mode - 1], color=color, lw=1.6, label=f"{label}, $\\mathcal{{L}}_{{L^2}}$")
-        ax.plot(t, 100 * mb_weight[:, mode - 1], color=color, lw=1.6, ls="--",
-                label=f"{label}, $\\mathcal{{L}}_{{\\mathrm{{MB}}}}$")
-    ax.set_yscale("log")
-    ax.set_xlim(0.0, t[-1])
-    ax.set_xlabel("$t$")
-    ax.set_ylabel("weight of mode (%)")
-    ax.grid(True, which="major")
-    ax.legend(frameon=False, fontsize=8, ncol=3, loc="lower center", bbox_to_anchor=(0.5, 0.0))
+    fig, ((ax_a, ax_b), (ax_c, ax_d)) = plt.subplots(2, 2, figsize=(6.5, 5.0))
+    fig.subplots_adjust(left=0.09, right=0.99, top=0.95, bottom=0.17, wspace=0.28, hspace=0.45)
+    x_plot = np.asarray(x)
+
+    ax_a.plot(x_plot, np.asarray(bf_eta[0]), color="#9aa3ab", lw=1.0, label="$t = 0$")
+    ax_a.plot(x_plot, np.asarray(bf_eta[bf_peak]), color="#2a78d6", lw=1.0, label=f"$t = {bf_t[bf_peak]:.0f}$")
+    ax_a.set(xlim=(0.0, LENGTH), xlabel="$x$", ylabel="$\\eta$")
+    ax_a.legend(frameon=False, fontsize=8, loc="upper right")
+
+    for mode, label, color in BF_MODES:
+        ax_b.plot(bf_t, 100 * bf_l2[:, mode - 1], color=color, lw=1.4, label=f"{label} ($k = {mode}$)")
+        ax_b.plot(bf_t, 100 * bf_mb[:, mode - 1], color=color, lw=1.4, ls="--")
+    ax_b.axvline(bf_t[bf_peak], color="#59616a", lw=0.8, ls=":")
+    ax_b.set(yscale="log", xlim=(0.0, bf_t[-1]), xlabel="$t$", ylabel="weight of mode (%)")
+    ax_b.grid(True, which="major")
+
+    ax_c.plot(x_plot, np.asarray(sea_eta[window][low]), color="#9aa3ab", lw=1.0,
+              label=f"$t = {sea_window_t[low]:.1f}$")
+    ax_c.plot(x_plot, np.asarray(sea_eta[window][high]), color="#2a78d6", lw=1.0,
+              label=f"$t = {sea_window_t[high]:.1f}$")
+    ax_c.set(xlim=(0.0, LENGTH), xlabel="$x$", ylabel="$\\eta$")
+    ax_c.legend(frameon=False, fontsize=8, loc="upper right")
+
+    ax_d.plot(sea_window_t, 100 * sea_l2[:, sea_mode - 1], color="#2a78d6", lw=1.4)
+    ax_d.plot(sea_window_t, 100 * sea_mb[:, sea_mode - 1], color="#2a78d6", lw=1.4, ls="--")
+    for index in (low, high):
+        ax_d.axvline(sea_window_t[index], color="#59616a", lw=0.8, ls=":")
+    ax_d.set(xlim=(sea_window_t[0], sea_window_t[-1]), ylim=(0.0, None), xlabel="$t$",
+             ylabel=f"weight of mode $k = {sea_mode}$ (%)")
+    ax_d.grid(True, which="major")
+
+    for ax, panel in zip((ax_a, ax_b, ax_c, ax_d), "abcd", strict=True):
+        ax.text(-0.18, 1.02, f"({panel})", transform=ax.transAxes, fontweight="bold", va="bottom")
+    handles, labels = ax_b.get_legend_handles_labels()
+    handles += [plt.Line2D([], [], color="#59616a", lw=1.4), plt.Line2D([], [], color="#59616a", lw=1.4, ls="--")]
+    labels += ["$\\mathcal{L}_{L^2}$", "$\\mathcal{L}_{\\mathrm{MB}}$"]
+    fig.legend(handles, labels, frameon=False, fontsize=8, ncol=5, loc="lower center")
     OUT.mkdir(parents=True, exist_ok=True)
     stem = OUT / args.output_name
     for extension in ("pdf", "png"):
