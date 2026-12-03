@@ -1,14 +1,16 @@
 """CARBS 045 / M3 terminal surface error by initial RMS slope on the s004 panels."""
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
-from style import AQUA, BLUE, MUTED, ORANGE, TEXT_WIDTH, VIOLET, plt
-
 OUT = Path(__file__).resolve().parent
+sys.path.insert(0, str(OUT.parent / "final-paper-plots"))
+from style import AQUA, BLUE, MUTED, ORANGE, TEXT_WIDTH, VIOLET, plt  # noqa: E402
+
 OUTPUTS = OUT.parent / "outputs"
 SLOPE_LABEL = r"Initial RMS surface slope, $\langle \eta_x^2\rangle^{1/2}$"
 splits = (("tuning", "s004_c45_epoch1", "Validation", BLUE, "o"),
