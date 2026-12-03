@@ -3,13 +3,15 @@ surface error at T = 200 divided by M3's on that case, against single-rollout ru
 (1x) dashed. Every surrogate shares the model's runtime; its multiple of M3 is listed per panel, best first.
 
     uv run --no-sync temp-paper-plots/one_epoch_sweep.py DIR=LABEL [DIR=LABEL ...]
-    FIGURE="one-epoch-twoway-x2-sweep|One epoch, two-way x2 dataset" uv run --no-sync temp-paper-plots/one_epoch_sweep.py ...
+    FIGURE="one-epoch-twoway-x2-sweep|One epoch, JONSWAP slope ≥ 0.04 dataset" \
+        uv run --no-sync temp-paper-plots/one_epoch_sweep.py s004_c45=carbs_045 s004_c40=carbs_040
 
 FIGURE is "<file stem>|<title>": the figure lands in temp-paper-plots/<stem>.{png,pdf}.
 
-DIR is the surrogate's directory under outputs/test_panel_x2_32_T200, the 32 test-split cases per family of the x2
-dataset (e.g. carbs_045); surrogates not yet scored are skipped. JONSWAP's cases are drawn in proportion to the test
-split's parameter groups (~89% two-way); the other families' are spread evenly over their groups.
+DIR is the surrogate's directory under outputs/test_panel_s004_32_T200, the 32 test-split cases per family of the
+s004 dataset (JONSWAP slope s >= 0.04; e.g. s004_c45); surrogates not yet scored are skipped. JONSWAP's cases are
+drawn in proportion to the test split's parameter groups (~89% two-way); the other families' are spread evenly over
+their groups.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from matplotlib.ticker import LogLocator, NullLocator  # noqa: E402
 import numpy as np  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-PANEL = ROOT / "outputs/test_panel_x2_32_T200"
+PANEL = ROOT / "outputs/test_panel_s004_32_T200"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"),
             ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP / TMA"))
 ORDERS = (2, 3, 4, 5)
@@ -87,8 +89,8 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     ax.set_title("T = 200", loc="right", fontsize=10, color="#777f86", pad=10)
     print(f"{family}: " + ", ".join(f"{label} {error:.2f}x" for error, label, _ in scored))
 fig.suptitle(TITLE, x=0.08, y=0.965, ha="left", fontsize=18)
-fig.text(0.08, 0.92, "RTX 6000 Ada · 32 x2 test-split cases per family, JONSWAP's drawn like the dataset (~89% two-way)"
-         " · weight EMA · classical M2–M5 (gray), M3 dashed", color="#59616a", fontsize=10.5)
+fig.text(0.08, 0.92, "RTX 6000 Ada · 32 test-split cases per family, JONSWAP's drawn like the dataset (~89% two-way,"
+         " slope ≥ 0.04) · weight EMA · classical M2–M5 (gray), M3 dashed", color="#59616a", fontsize=10.5)
 fig.supxlabel("Single-rollout runtime (seconds)", y=0.02, fontsize=12)
 fig.supylabel("Final surface error vs M3, geometric mean over cases (× M3)", x=0.01, fontsize=12)
 for extension in ("png", "pdf"):
