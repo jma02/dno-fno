@@ -1,4 +1,4 @@
-"""Mode weights of the data loss and the mode-balanced loss, with surface snapshots.
+"""Mode weights of the data loss and the mode-balanced loss, as two figures (one per example).
 
 Top row: one deep-water Benjamin--Feir simulation (JCP09 eq. 33 with the project carrier; carrier mode 10, sideband
 offset 2, steepness 0.10 so beta = 1/sqrt(2), sideband ratio 0.07) for 100 linear carrier periods.
@@ -160,8 +160,10 @@ if __name__ == "__main__":
         "axes.edgecolor": "#c6cbd0", "grid.color": "#edf0f2",
         "xtick.color": "#59616a", "ytick.color": "#59616a",
     })
-    fig, ((ax_a, ax_b), (ax_c, ax_d)) = plt.subplots(2, 2, figsize=(6.5, 4.8))
-    fig.subplots_adjust(left=0.12, right=0.99, top=0.93, bottom=0.10, wspace=0.36, hspace=0.55)
+    bf_fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(6.5, 2.5))
+    sea_fig, (ax_c, ax_d) = plt.subplots(1, 2, figsize=(6.5, 2.5))
+    for fig in (bf_fig, sea_fig):
+        fig.subplots_adjust(left=0.12, right=0.99, top=0.88, bottom=0.2, wspace=0.36)
     x_plot = np.asarray(x)
     l2_color, mb_color, early, late = "#2a78d6", "#eb6834", "#9aa3ab", "#2a78d6"
 
@@ -200,11 +202,12 @@ if __name__ == "__main__":
     ax_d.grid(True, which="major")
     ax_d.legend(frameon=False, fontsize=8, loc="upper left", ncol=2)
 
-    for ax, panel in zip((ax_a, ax_b, ax_c, ax_d), "abcd", strict=True):
+    for ax, panel in zip((ax_a, ax_b, ax_c, ax_d), "abab", strict=True):
         ax.title.set_fontsize(9)
         ax.text(-0.2, 1.06, f"({panel})", transform=ax.transAxes, fontweight="bold", va="bottom")
     OUT.mkdir(parents=True, exist_ok=True)
-    stem = OUT / args.output_name
-    for extension in ("pdf", "png"):
-        fig.savefig(f"{stem}.{extension}", dpi=180, facecolor="white")
-    print(f"wrote {stem}.pdf")
+    for fig, suffix in ((bf_fig, "benjamin-feir"), (sea_fig, "two-way-sea")):
+        stem = OUT / f"{args.output_name}-{suffix}"
+        for extension in ("pdf", "png"):
+            fig.savefig(f"{stem}.{extension}", dpi=180, facecolor="white")
+        print(f"wrote {stem}.pdf")
