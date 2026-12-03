@@ -87,8 +87,8 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     ax.yaxis.set_minor_locator(NullLocator())
     ax.set_xlim(*args.xlim)
     ax.set_ylim(min(*errors, model_error) / 4, max(errors) * 8)
-fig.supxlabel("runtime of one simulation to $T = 200$ (s)", fontsize=8.5, y=0.015)
-fig.supylabel(r"median relative error of $\eta$ at $T = 200$ (%)", fontsize=8.5, x=0.012)
+fig.supxlabel("wall-clock seconds per rollout", fontsize=8.5, y=0.015)
+fig.supylabel(r"median relative error of $\eta$ (%) at dimensionless time $T = 200$", fontsize=8.5, x=0.012)
 fig.legend(handles=[
     Line2D([], [], color=MUTED, lw=1, marker="o", mfc="white", mec=MUTED, ms=4.5, label="Craig–Sulem series, order $M$"),
     Line2D([], [], color=BLUE, marker="*", ls="none", ms=9, mec="white", mew=0.6, label=r"learned surrogate $G_\theta$"),
