@@ -1,8 +1,9 @@
 """Terminal error at T = 200 against single-rollout runtime: learned surrogate vs Craig-Sulem orders M1-M5.
 
-Every point uses the optimized GPU kernel (FP64 integrator, FP32 network, no padding of the classical series), on the same
-32 test-split cases per family, against the FP64 pad-8 M6 reference, whose runtime (unpadded) is the dotted line.
-Runtimes are one simulation, median of three runs.
+Errors are medians over the same 32 s004 test cases per family, relative to the FP64 pad-8 M6 reference.
+The Ada stars use the full-loss carbs_045 retrain. Their shared runtime is the median of six warm single rollouts
+with the original carbs_045 weights (three Tanaka and three Benjamin–Feir). All four families use the same kernel,
+grid and 20,000 steps. Classical runtimes are per-family medians of three warm runs with the unpadded kernel.
 
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py
 
@@ -10,13 +11,15 @@ H100, whose build uses the hardware tanh.approx in the network's GELU and thread
 stage-local exchanges; the series' trajectories match the RTX 6000 Ada's, and the model's panel is run on the H100:
 
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_lag_cluster \
-        --model outputs/modal_h100_lag_model_panel/model_panel --xlim 0.8 2.9 --output accuracy-vs-runtime-h100
+        --classical outputs/final_paper_classical_kernel_T200_lag --model outputs/modal_h100_lag_model_panel/model_panel \
+        --xlim 0.8 2.9 --output accuracy-vs-runtime-h100
 """
 import argparse
 import json
 from pathlib import Path
 
 import numpy as np
+from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 from matplotlib.transforms import Bbox
 from matplotlib.ticker import LogLocator, NullLocator
@@ -24,6 +27,8 @@ from matplotlib.ticker import LogLocator, NullLocator
 from style import AXIS, BLUE, INK_2, MUTED, TEXT_WIDTH, plt
 
 ROOT = Path(__file__).resolve().parents[1]
+ADA_TIMINGS = ROOT / "outputs/final_paper_timing_ada_T200_lag"
+TEST_PANEL = ROOT / "outputs/test_panel_s004_32_T200"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
 ORDERS = range(1, 6)
 
@@ -34,15 +39,23 @@ def median_percent(record: dict) -> float:
 
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument("--timings", type=Path, default=ROOT / "outputs/final_paper_timing_ada_T200_lag",
+parser.add_argument("--timings", type=Path, default=ADA_TIMINGS,
                     help="time_single_rollouts.py output, one <gpu>_<family>.json per family.")
-parser.add_argument("--classical", type=Path, default=ROOT / "outputs/test_panel_x2_32_T200/classical",
+parser.add_argument("--classical", type=Path, default=TEST_PANEL / "classical",
                     help="Classical panel of the test cases, one <family>.json per family.")
-parser.add_argument("--model", type=Path, default=ROOT / "outputs/test_panel_x2_32_T200/carbs_045",
+parser.add_argument("--model", type=Path, default=TEST_PANEL / "s004_c45",
                     help="Panel of the model ('hero' order), one <family>.json per family.")
 parser.add_argument("--output", default="accuracy-vs-runtime", help="Name of the PDF and PNG next to this script.")
 parser.add_argument("--xlim", type=float, nargs=2, default=(0.8, 3.8), help="Runtime axis range in seconds.")
 args = parser.parse_args()
+
+carbs_seconds = []
+if args.timings.resolve() == ADA_TIMINGS and args.model.resolve() == TEST_PANEL / "s004_c45":
+    for family in ("tanaka", "benjamin_feir"):
+        path = ROOT / f"outputs/carbs045_timing_ada_T200_lag/ada_{family}.json"
+        benchmark = json.loads(path.read_text())
+        method, = benchmark["neural_runs"]
+        carbs_seconds.extend(benchmark["families"][family]["methods"][method]["seconds"])
 
 fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 4.6))
 fig.subplots_adjust(left=0.09, right=0.985, top=0.88, bottom=0.1, hspace=0.42, wspace=0.2)
@@ -51,6 +64,8 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     methods = json.loads(next(args.timings.glob(f"*_{family}.json")).read_text())["families"][family]["methods"]
     seconds = {name.split("_")[0] if name.startswith("M") else "model": float(np.median(record["seconds"]))
                for name, record in methods.items()}
+    if carbs_seconds:
+        seconds["model"] = float(np.median(carbs_seconds))
     sweep = json.loads((args.classical / f"{family}.json").read_text())["orders"]
     model = json.loads((args.model / f"{family}.json").read_text())["orders"]["hero"]
     times = [seconds[f"M{m}"] for m in ORDERS]
@@ -82,7 +97,7 @@ fig.legend(handles=[
 fig.canvas.draw()
 
 
-def marker_box(ax: plt.Axes, point: tuple[float, float], radius: float) -> Bbox:
+def marker_box(ax: Axes, point: tuple[float, float], radius: float) -> Bbox:
     """Square of half-width radius (points) around a data point, in display coordinates."""
     x, y = ax.transData.transform(point)
     r = radius * fig.dpi / 72
