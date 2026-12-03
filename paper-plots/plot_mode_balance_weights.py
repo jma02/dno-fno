@@ -1,14 +1,12 @@
 """Mode weights of the data loss and the mode-balanced loss, as two figures (one per example).
 
-Top row: one deep-water Benjamin--Feir simulation (JCP09 eq. 33 with the project carrier; carrier mode 10, sideband
-offset 2, steepness 0.10 so beta = 1/sqrt(2), sideband ratio 0.07) for 100 linear carrier periods.
-(a) eta at t = 0 and at the time the sidebands' L_L2 weight peaks; (b) the weight of the carrier and both sidebands
-in L_L2 and in L_MB against time.
+Figure 1: one deep-water Benjamin--Feir simulation (carrier mode 10, sideband offset 2, steepness 0.10,
+sideband ratio 0.07) for 100 carrier periods. The panels show the surface and the sideband-to-carrier weight ratio.
 
-Bottom row: one shallow JONSWAP/TMA sea with half of the energy moving each way (peak mode 20, k_p h = 0.8,
-gamma = 3.3, slope s = 0.04), relaxed by the Dommermuth adjustment (ramp 10 T_p, run 20 T_p) and then run for
-16 T_p. (c) eta at the times when the L_L2 weight of the most energetic mode is largest and smallest within the last
-4 T_p; (d) that mode's weight in L_L2 and in L_MB over those 4 T_p.
+Figure 2: one shallow two-way JONSWAP/TMA sea (peak mode 20, k_p h = 0.8, gamma = 3.3, slope s = 0.04),
+relaxed by the Dommermuth adjustment (ramp 10 T_p, run 20 T_p) and then run for 16 T_p. For the mode with
+the largest mean S_k over the final 2.5 T_p, show the two contributions to S_k and the modal averaging
+weight in each loss.
 
 All runs use the paper's settings: N = 1024 on [0, 2 pi), band K = 128, Craig--Sulem order M = 6 with 2x padding,
 GL2 with dt = 0.01 and four fixed-point iterations. Labels q = G(eta) xi are recomputed at M = 6 and projected onto
@@ -70,9 +68,10 @@ def simulate(state: State, final_time: float, saved_dt: float, params: SolverPar
     return trajectory["eta"], trajectory["xi"], np.asarray(times)
 
 
-def mode_weights(eta: jax.Array, xi: jax.Array, k: jax.Array, depth: float) -> tuple[FloatArray, FloatArray,
-                                                                                      FloatArray]:
-    """Return each mode's weight in L_L2 and in L_MB, and its share of sum_j S_j, for modes 1..K."""
+def mode_weights(
+    eta: jax.Array, xi: jax.Array, k: jax.Array, depth: float,
+) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
+    """Return modal averaging weights for each loss, Neumann power, and the reference scale for modes 1..K."""
     q = project_fixed_band(dno_series_eval(eta, xi, k, depth, ORDER, pad_factor=PAD), k, maximum_wavenumber=BAND)
     band = slice(1, BAND + 1)
     q_power = np.abs(np.fft.rfft(np.asarray(q), axis=-1)[:, band]) ** 2
@@ -81,7 +80,7 @@ def mode_weights(eta: jax.Array, xi: jax.Array, k: jax.Array, depth: float) -> t
     scale = q_power + GRAVITY * wavenumbers * np.tanh(wavenumbers * depth) * eta_power
     activity = scale / (scale + 1.0e-4 * scale.max(-1, keepdims=True))
     return (q_power / q_power.sum(-1, keepdims=True), activity / activity.sum(-1, keepdims=True),
-            scale / scale.sum(-1, keepdims=True))
+            q_power, scale)
 
 
 if __name__ == "__main__":
@@ -107,7 +106,7 @@ if __name__ == "__main__":
                                    filter_fraction=filter_fraction)
     bf_eta, bf_xi, bf_t = simulate(State(eta=eta0, xi=xi0 - jnp.mean(xi0)),
                                    100 * 2.0 * math.pi / math.sqrt(GRAVITY * CARRIER), 0.4, bf_params)
-    bf_l2, bf_mb, _ = mode_weights(bf_eta, bf_xi, k, bf_depth)
+    bf_l2, bf_mb, _, _ = mode_weights(bf_eta, bf_xi, k, bf_depth)
     sidebands = bf_l2[:, CARRIER - OFFSET - 1] + bf_l2[:, CARRIER + OFFSET - 1]
     bf_peak = int(sidebands.argmax())
     for mode, label, _ in BF_MODES:
@@ -144,15 +143,20 @@ if __name__ == "__main__":
                                     filter_fraction=filter_fraction)
     sea_eta, sea_xi, sea_t = simulate(State(eta=adjusted_eta[-1], xi=adjusted_xi[-1]), 16.0 * peak_period, 0.04,
                                       sea_params)
-    window = sea_t >= sea_t[-1] - 4.0 * peak_period
-    sea_l2, sea_mb, sea_share = mode_weights(sea_eta[window], sea_xi[window], k, sea_depth)
-    sea_mode = int(sea_share.mean(0).argmax()) + 1
-    sea_window_t = sea_t[window]
-    high, low = int(sea_l2[:, sea_mode - 1].argmax()), int(sea_l2[:, sea_mode - 1].argmin())
-    print(f"sea mode k = {sea_mode}: share of S {100 * sea_share[:, sea_mode - 1].min():.1f}-"
-          f"{100 * sea_share[:, sea_mode - 1].max():.1f}%, L2 weight {100 * sea_l2[low, sea_mode - 1]:.2f}% "
-          f"(t = {sea_window_t[low]:.2f}) to {100 * sea_l2[high, sea_mode - 1]:.1f}% (t = {sea_window_t[high]:.2f}), "
-          f"MB weight {100 * sea_mb[:, sea_mode - 1].min():.2f}-{100 * sea_mb[:, sea_mode - 1].max():.2f}%")
+    start = sea_t[-1] - 2.5 * peak_period
+    window = sea_t >= start
+    elapsed_periods = (sea_t[window] - start) / peak_period
+    sea_l2, sea_mb, q_power, scale = mode_weights(sea_eta[window], sea_xi[window], k, sea_depth)
+    index = int(scale.mean(axis=0).argmax())
+    mode = index + 1
+    mode_scale = scale[:, index]
+    neumann_part = q_power[:, index] / mode_scale.mean()
+    total_scale = mode_scale / mode_scale.mean()
+    l2_weight, mb_weight = sea_l2[:, index], sea_mb[:, index]
+    print(f"sea mode {mode}, t = {sea_t[window][0]:.2f} to {sea_t[-1]:.2f}: "
+          f"S / mean S = {total_scale.min():.3f} to {total_scale.max():.3f}; "
+          f"L2 weight {100 * l2_weight.min():.3f} to {100 * l2_weight.max():.2f}%, "
+          f"MB weight {100 * mb_weight.min():.3f} to {100 * mb_weight.max():.3f}%")
 
     # Match the paper's other figures: STIX (a Times face) for text and math, 9 pt at the printed 6.5 in width.
     plt.rcParams.update({
@@ -166,9 +170,7 @@ if __name__ == "__main__":
         "legend.handlelength": 1.8, "legend.columnspacing": 1.2,
     })
     bf_fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(6.5, 2.3))
-    sea_fig, (ax_c, ax_d) = plt.subplots(1, 2, figsize=(6.5, 2.3))
-    for fig in (bf_fig, sea_fig):
-        fig.subplots_adjust(left=0.1, right=0.99, top=0.9, bottom=0.17, wspace=0.3)
+    bf_fig.subplots_adjust(left=0.1, right=0.99, top=0.9, bottom=0.17, wspace=0.3)
     x_plot = np.asarray(x)
     l2_color, mb_color, early, late = "#2a78d6", "#eb6834", "#9aa3ab", "#2a78d6"
 
@@ -187,25 +189,31 @@ if __name__ == "__main__":
     ax_b.grid(True, which="major")
     ax_b.legend(frameon=False, fontsize=8, loc="lower right")
 
-    mode_hat = np.fft.rfft(np.asarray(sea_eta[window]), axis=-1)[:, sea_mode]
-    component = 2.0 / NX * np.real(mode_hat[:, None] * np.exp(1j * sea_mode * x_plot[None, :]))
-    ax_c.plot(x_plot, component[low], color=early, lw=1.2, label=f"$t = {sea_window_t[low]:.1f}$")
-    ax_c.plot(x_plot, component[high], color=late, lw=1.2, label=f"$t = {sea_window_t[high]:.1f}$")
-    ax_c.set(xlim=(0.0, LENGTH), xlabel="$x$", ylim=(-1.4 * np.abs(component).max(), 2.0 * np.abs(component).max()),
-             ylabel=f"$\\eta_{{{sea_mode}}}$")
-    ax_c.legend(frameon=False, fontsize=8, loc="upper right", ncol=2)
+    sea_fig, (ax_c, ax_d) = plt.subplots(2, 1, sharex=True, figsize=(6.5, 2.95))
+    sea_fig.subplots_adjust(left=0.12, right=0.73, top=0.96, bottom=0.16, hspace=0.34)
+    ink, blue, orange = "#293846", "#28679a", "#b85320"
 
-    ax_d.plot(sea_window_t, 100 * sea_l2[:, sea_mode - 1], color=l2_color, lw=1.6,
-              label="weight in $\\mathcal{L}_{L^2}$")
-    ax_d.plot(sea_window_t, 100 * sea_share[:, sea_mode - 1], color=mb_color, lw=1.6,
-              label="$S_k / \\Sigma_j S_j$")
-    for index, color in ((low, early), (high, late)):
-        ax_d.axvline(sea_window_t[index], color=color, lw=1.0, ls=":")
-    ax_d.set(xlim=(sea_window_t[0], sea_window_t[-1]), ylim=(0.0, 14.0), yticks=(0, 5, 10), xlabel="$t$", ylabel="share of total (%)")
-    ax_d.grid(True, which="major")
-    ax_d.legend(frameon=False, fontsize=8, loc="upper left", ncol=2)
+    ax_c.fill_between(elapsed_periods, 0, neumann_part, facecolor="#a9cce4", label=r"Neumann data $|\hat q_k|^2$")
+    ax_c.fill_between(elapsed_periods, neumann_part, total_scale, facecolor="#e2e5e7",
+                      label=r"Elevation $\omega_k^2 |\hat\eta_k|^2$")
+    ax_c.plot(elapsed_periods, neumann_part, color=blue, lw=0.9)
+    ax_c.plot(elapsed_periods, total_scale, color=ink, lw=1.25, label=r"Sum $S_k$")
+    ax_c.set(ylabel="Scale / mean $S_k$", ylim=(0, 1.15), yticks=(0, 0.5, 1))
+    handles, labels = ax_c.get_legend_handles_labels()
+    ax_c.legend(handles[::-1], labels[::-1], loc="center left", bbox_to_anchor=(1.02, 0.5))
+    ax_c.tick_params(axis="x", bottom=False)
 
-    for ax, panel in zip((ax_a, ax_b, ax_c, ax_d), "abab", strict=True):
+    ax_d.plot(elapsed_periods, l2_weight / l2_weight.mean(), color=blue,
+              label=r"Relative $L^2$")
+    ax_d.plot(elapsed_periods, mb_weight / mb_weight.mean(), color=orange, ls="--",
+              label="Mode-balanced")
+    ax_d.set(ylabel="Weight / mean weight", yticks=(0, 1, 2), ylim=(0, 2.5),
+             xlabel=r"Elapsed time (peak periods $T_p$)", xlim=(0, 2.5), xticks=np.arange(0, 2.51, 0.5))
+    ax_d.legend(loc="center left", bbox_to_anchor=(1.02, 0.5))
+    for ax, panel in ((ax_c, "(a)"), (ax_d, "(b)")):
+        ax.text(-0.17, 1.0, panel, transform=ax.transAxes, va="top", ha="left")
+
+    for ax, panel in zip((ax_a, ax_b), "ab", strict=True):
         ax.text(-0.14, 1.06, f"({panel})", transform=ax.transAxes, va="bottom", ha="left")
     OUT.mkdir(parents=True, exist_ok=True)
     for fig, suffix in ((bf_fig, "benjamin-feir"), (sea_fig, "two-way-sea")):
