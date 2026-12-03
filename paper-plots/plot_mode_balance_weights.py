@@ -154,9 +154,9 @@ if __name__ == "__main__":
           f"(t = {sea_window_t[low]:.2f}) to {100 * sea_l2[high, sea_mode - 1]:.1f}% (t = {sea_window_t[high]:.2f}), "
           f"MB weight {100 * sea_mb[:, sea_mode - 1].min():.2f}-{100 * sea_mb[:, sea_mode - 1].max():.2f}%")
 
-    # Match the paper: Times text with Computer Modern math, 9 pt at the printed 6.5 in width.
+    # Match the paper's other figures: STIX (a Times face) for text and math, 9 pt at the printed 6.5 in width.
     plt.rcParams.update({
-        "font.family": "serif", "font.serif": ["Times New Roman", "STIXGeneral"], "mathtext.fontset": "cm",
+        "font.family": "STIXGeneral", "mathtext.fontset": "stix",
         "font.size": 9, "axes.labelsize": 9, "xtick.labelsize": 8.5, "ytick.labelsize": 8.5, "legend.fontsize": 8.5,
         "pdf.fonttype": 42, "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.6,
         "axes.edgecolor": "#8a8f94", "axes.labelcolor": "#0b0b0b", "text.color": "#0b0b0b",
