@@ -1,7 +1,8 @@
 """Mode weights of the data loss and the mode-balanced loss, as two figures (one per example).
 
 Figure 1: one deep-water Benjamin--Feir simulation (carrier mode 10, sideband offset 2, steepness 0.10,
-sideband ratio 0.07) for 100 carrier periods. The panels show the surface and the sideband-to-carrier weight ratio.
+sideband ratio 0.07) for 100 carrier periods. Plot the initial and late surfaces on common scales and trace
+the mean weight per sideband as a percentage of the carrier weight between these snapshots.
 
 Figure 2: one shallow two-way JONSWAP/TMA sea (peak mode 20, k_p h = 0.8, gamma = 3.3, slope s = 0.04),
 relaxed by the Dommermuth adjustment (ramp 10 T_p, run 20 T_p) and then run for 16 T_p. For the mode with
@@ -104,11 +105,19 @@ if __name__ == "__main__":
     xi0 = project_fixed_band(xi0[0], k, maximum_wavenumber=BAND)
     bf_params = make_solver_params(NX, LENGTH, bf_depth, gravity=GRAVITY, dno_order=ORDER, pad_factor=PAD,
                                    filter_fraction=filter_fraction)
+    carrier_period = 2.0 * math.pi / math.sqrt(GRAVITY * CARRIER)
     bf_eta, bf_xi, bf_t = simulate(State(eta=eta0, xi=xi0 - jnp.mean(xi0)),
-                                   100 * 2.0 * math.pi / math.sqrt(GRAVITY * CARRIER), 0.4, bf_params)
+                                   100 * carrier_period, 0.4, bf_params)
     bf_l2, bf_mb, _, _ = mode_weights(bf_eta, bf_xi, k, bf_depth)
-    sidebands = bf_l2[:, CARRIER - OFFSET - 1] + bf_l2[:, CARRIER + OFFSET - 1]
-    bf_peak = int(sidebands.argmax())
+    sideband_cols = [CARRIER - OFFSET - 1, CARRIER + OFFSET - 1]
+    sideband_l2 = bf_l2[:, sideband_cols].mean(axis=1)
+    bf_peak = int(sideband_l2.argmax())
+    interval = slice(0, bf_peak + 1)
+    bf_periods = bf_t[interval] / carrier_period
+    l2_percent = 100 * sideband_l2[interval] / bf_l2[interval, CARRIER - 1]
+    mb_percent = 100 * bf_mb[interval, sideband_cols].mean(axis=1) / bf_mb[interval, CARRIER - 1]
+    print(f"BF mean sideband weight as % of carrier: relative L2 {l2_percent[0]:.2f} to "
+          f"{l2_percent[-1]:.1f}; mode-balanced range {mb_percent.min():.1f} to {mb_percent.max():.1f}")
     for mode, label, _ in BF_MODES:
         print(f"BF {label} (k = {mode}): L2 weight {100 * bf_l2[0, mode - 1]:.2f}% at t = 0, "
               f"{100 * bf_l2[bf_peak, mode - 1]:.1f}% at t = {bf_t[bf_peak]:.1f}; "
@@ -169,29 +178,42 @@ if __name__ == "__main__":
         "grid.color": "#e6e8ea", "grid.linewidth": 0.5, "lines.linewidth": 1.5, "legend.frameon": False,
         "legend.handlelength": 1.8, "legend.columnspacing": 1.2,
     })
-    bf_fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(6.5, 2.3))
-    bf_fig.subplots_adjust(left=0.1, right=0.99, top=0.9, bottom=0.17, wspace=0.3)
-    x_plot = np.asarray(x)
-    l2_color, mb_color, early, late = "#2a78d6", "#eb6834", "#9aa3ab", "#2a78d6"
+    ink, blue, orange = "#293846", "#28679a", "#b85320"
+    bf_fig = plt.figure(figsize=(6.5, 3.05))
+    rows = bf_fig.add_gridspec(2, 1, left=0.12, right=0.97, top=0.91, bottom=0.15,
+                               hspace=0.63, height_ratios=(0.88, 1.12))
+    snapshots = rows[0].subgridspec(1, 2, wspace=0.18)
+    initial = bf_fig.add_subplot(snapshots[0])
+    late = bf_fig.add_subplot(snapshots[1], sharex=initial, sharey=initial)
+    for ax, index in ((initial, 0), (late, bf_peak)):
+        surface = np.asarray(bf_eta[index])
+        ax.fill_between(x, surface, color="#dce9f1")
+        ax.plot(x, surface, color=blue, lw=1.05)
+        ax.set(xlabel="$x$", xlim=(0, LENGTH), ylim=(-0.024, 0.024), yticks=(-0.02, 0, 0.02),
+               xticks=(0, math.pi, LENGTH), xticklabels=("$0$", r"$\pi$", r"$2\pi$"))
+        snapshot_time = bf_t[index] / carrier_period
+        ax.set_title(f"$t/T_c = {snapshot_time:.1f}$", loc="left", fontsize=9, pad=3)
+    initial.set_ylabel(r"Elevation $\eta$")
+    late.tick_params(labelleft=False)
+    initial.text(-0.26, 1.0, "(a)", transform=initial.transAxes, va="top")
 
-    ax_a.plot(x_plot, np.asarray(bf_eta[0]), color=early, lw=1.0, label="$t = 0$")
-    ax_a.plot(x_plot, np.asarray(bf_eta[bf_peak]), color=late, lw=1.0, label=f"$t = {bf_t[bf_peak]:.0f}$")
-    ax_a.set(xlim=(0.0, LENGTH), ylim=(-0.024, 0.03), xlabel="$x$", ylabel="$\\eta$")
-    ax_a.legend(frameon=False, fontsize=8, loc="upper right", ncol=2)
-
-    lower, upper = CARRIER - OFFSET - 1, CARRIER + OFFSET - 1
-    ax_b.plot(bf_t, 0.5 * (bf_l2[:, lower] + bf_l2[:, upper]) / bf_l2[:, CARRIER - 1], color=l2_color, lw=1.6,
-              label="$\\mathcal{L}_{L^2}$")
-    ax_b.plot(bf_t, 0.5 * (bf_mb[:, lower] + bf_mb[:, upper]) / bf_mb[:, CARRIER - 1], color=mb_color, lw=1.6,
-              label="$\\mathcal{L}_{\\mathrm{MB}}$")
-    ax_b.set(yscale="log", xlim=(0.0, bf_t[-1]), ylim=(2.0e-3, 3.0), xlabel="$t$",
-             ylabel="sideband weight / carrier weight")
-    ax_b.grid(True, which="major")
-    ax_b.legend(frameon=False, fontsize=8, loc="lower right")
+    weight_row = rows[1].subgridspec(1, 2, width_ratios=(0.61, 0.24), wspace=0)
+    ax_b = bf_fig.add_subplot(weight_row[0])
+    ax_b.plot(bf_periods, l2_percent, color=blue, label=r"Relative $L^2$")
+    ax_b.plot(bf_periods, mb_percent, color=orange, ls="--", label="Mode-balanced")
+    ax_b.scatter(bf_periods[[0, -1]], l2_percent[[0, -1]], s=11, color=blue, zorder=3, clip_on=False)
+    for i, offset, align, digits in ((0, (5, -2), "left", 2), (-1, (-5, -9), "right", 0)):
+        ax_b.annotate(f"{l2_percent[i]:.{digits}f}%", (bf_periods[i], l2_percent[i]), xytext=offset,
+                      textcoords="offset points", color=blue, fontsize=8, ha=align, va="top")
+    ax_b.set(xlabel=r"Elapsed time (carrier periods $T_c$)", ylabel="Weight (% of carrier)",
+             xlim=(0, 100), xticks=(0, 25, 50, 75, 100), yscale="log", ylim=(0.095, 165),
+             yticks=(0.1, 1, 10, 100), yticklabels=("0.1%", "1%", "10%", "100%"))
+    ax_b.minorticks_off()
+    ax_b.legend(loc="center left", bbox_to_anchor=(1.02, 0.5))
+    ax_b.text(-0.17, 1.0, "(b)", transform=ax_b.transAxes, va="top")
 
     sea_fig, (ax_c, ax_d) = plt.subplots(2, 1, sharex=True, figsize=(6.5, 2.95))
     sea_fig.subplots_adjust(left=0.12, right=0.73, top=0.96, bottom=0.16, hspace=0.34)
-    ink, blue, orange = "#293846", "#28679a", "#b85320"
 
     ax_c.fill_between(elapsed_periods, 0, neumann_part, facecolor="#a9cce4", label=r"Neumann data $|\hat q_k|^2$")
     ax_c.fill_between(elapsed_periods, neumann_part, total_scale, facecolor="#e2e5e7",
@@ -213,8 +235,6 @@ if __name__ == "__main__":
     for ax, panel in ((ax_c, "(a)"), (ax_d, "(b)")):
         ax.text(-0.17, 1.0, panel, transform=ax.transAxes, va="top", ha="left")
 
-    for ax, panel in zip((ax_a, ax_b), "ab", strict=True):
-        ax.text(-0.14, 1.06, f"({panel})", transform=ax.transAxes, va="bottom", ha="left")
     OUT.mkdir(parents=True, exist_ok=True)
     for fig, suffix in ((bf_fig, "benjamin-feir"), (sea_fig, "two-way-sea")):
         stem = OUT / f"{args.output_name}-{suffix}"
