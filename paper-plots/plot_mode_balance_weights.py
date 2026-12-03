@@ -34,6 +34,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from numpy.typing import NDArray  # noqa: E402
+from paper_figure_style import BLUE, INK, ORANGE, set_paper_style  # noqa: E402
 
 from solver.gen_data.benjamin_feir_jcp09 import build_initial_conditions, deep_water_proxy_depth  # noqa: E402
 from solver.gen_data.jonswap_tma import (  # noqa: E402
@@ -167,18 +168,7 @@ if __name__ == "__main__":
           f"L2 weight {100 * l2_weight.min():.3f} to {100 * l2_weight.max():.2f}%, "
           f"MB weight {100 * mb_weight.min():.3f} to {100 * mb_weight.max():.3f}%")
 
-    # Match the paper's other figures: STIX (a Times face) for text and math, 9 pt at the printed 6.5 in width.
-    plt.rcParams.update({
-        "font.family": "STIXGeneral", "mathtext.fontset": "stix",
-        "font.size": 9, "axes.labelsize": 9, "xtick.labelsize": 8.5, "ytick.labelsize": 8.5, "legend.fontsize": 8.5,
-        "pdf.fonttype": 42, "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.6,
-        "axes.edgecolor": "#8a8f94", "axes.labelcolor": "#0b0b0b", "text.color": "#0b0b0b",
-        "xtick.color": "#52514e", "ytick.color": "#52514e", "xtick.major.width": 0.6, "ytick.major.width": 0.6,
-        "xtick.major.size": 3, "ytick.major.size": 3, "ytick.minor.size": 1.5, "ytick.minor.width": 0.4,
-        "grid.color": "#e6e8ea", "grid.linewidth": 0.5, "lines.linewidth": 1.5, "legend.frameon": False,
-        "legend.handlelength": 1.8, "legend.columnspacing": 1.2,
-    })
-    ink, blue, orange = "#293846", "#28679a", "#b85320"
+    set_paper_style()
     bf_fig = plt.figure(figsize=(6.5, 3.05))
     rows = bf_fig.add_gridspec(2, 1, left=0.12, right=0.97, top=0.91, bottom=0.15,
                                hspace=0.63, height_ratios=(0.88, 1.12))
@@ -188,7 +178,7 @@ if __name__ == "__main__":
     for ax, index in ((initial, 0), (late, bf_peak)):
         surface = np.asarray(bf_eta[index])
         ax.fill_between(x, surface, color="#dce9f1")
-        ax.plot(x, surface, color=blue, lw=1.05)
+        ax.plot(x, surface, color=BLUE, lw=1.05)
         ax.set(xlabel="$x$", xlim=(0, LENGTH), ylim=(-0.024, 0.024), yticks=(-0.02, 0, 0.02),
                xticks=(0, math.pi, LENGTH), xticklabels=("$0$", r"$\pi$", r"$2\pi$"))
         snapshot_time = bf_t[index] / carrier_period
@@ -199,12 +189,12 @@ if __name__ == "__main__":
 
     weight_row = rows[1].subgridspec(1, 2, width_ratios=(0.61, 0.24), wspace=0)
     ax_b = bf_fig.add_subplot(weight_row[0])
-    ax_b.plot(bf_periods, l2_percent, color=blue, label=r"Relative $L^2$")
-    ax_b.plot(bf_periods, mb_percent, color=orange, ls="--", label="Mode-balanced")
-    ax_b.scatter(bf_periods[[0, -1]], l2_percent[[0, -1]], s=11, color=blue, zorder=3, clip_on=False)
+    ax_b.plot(bf_periods, l2_percent, color=BLUE, label=r"Relative $L^2$")
+    ax_b.plot(bf_periods, mb_percent, color=ORANGE, ls="--", label="Mode-balanced")
+    ax_b.scatter(bf_periods[[0, -1]], l2_percent[[0, -1]], s=11, color=BLUE, zorder=3, clip_on=False)
     for i, offset, align, digits in ((0, (5, -2), "left", 2), (-1, (-5, -9), "right", 0)):
         ax_b.annotate(f"{l2_percent[i]:.{digits}f}%", (bf_periods[i], l2_percent[i]), xytext=offset,
-                      textcoords="offset points", color=blue, fontsize=8, ha=align, va="top")
+                      textcoords="offset points", color=BLUE, fontsize=8, ha=align, va="top")
     ax_b.set(xlabel=r"Elapsed time (carrier periods $T_c$)", ylabel="Weight (% of carrier)",
              xlim=(0, 100), xticks=(0, 25, 50, 75, 100), yscale="log", ylim=(0.095, 165),
              yticks=(0.1, 1, 10, 100), yticklabels=("0.1%", "1%", "10%", "100%"))
@@ -218,16 +208,16 @@ if __name__ == "__main__":
     ax_c.fill_between(elapsed_periods, 0, neumann_part, facecolor="#a9cce4", label=r"Neumann data $|\hat q_k|^2$")
     ax_c.fill_between(elapsed_periods, neumann_part, total_scale, facecolor="#e2e5e7",
                       label=r"Elevation $\omega_k^2 |\hat\eta_k|^2$")
-    ax_c.plot(elapsed_periods, neumann_part, color=blue, lw=0.9)
-    ax_c.plot(elapsed_periods, total_scale, color=ink, lw=1.25, label=r"Sum $S_k$")
+    ax_c.plot(elapsed_periods, neumann_part, color=BLUE, lw=0.9)
+    ax_c.plot(elapsed_periods, total_scale, color=INK, lw=1.25, label=r"Sum $S_k$")
     ax_c.set(ylabel="Scale / mean $S_k$", ylim=(0, 1.15), yticks=(0, 0.5, 1))
     handles, labels = ax_c.get_legend_handles_labels()
     ax_c.legend(handles[::-1], labels[::-1], loc="center left", bbox_to_anchor=(1.02, 0.5))
     ax_c.tick_params(axis="x", bottom=False)
 
-    ax_d.plot(elapsed_periods, l2_weight / l2_weight.mean(), color=blue,
+    ax_d.plot(elapsed_periods, l2_weight / l2_weight.mean(), color=BLUE,
               label=r"Relative $L^2$")
-    ax_d.plot(elapsed_periods, mb_weight / mb_weight.mean(), color=orange, ls="--",
+    ax_d.plot(elapsed_periods, mb_weight / mb_weight.mean(), color=ORANGE, ls="--",
               label="Mode-balanced")
     ax_d.set(ylabel="Weight / mean weight", yticks=(0, 1, 2), ylim=(0, 2.5),
              xlabel=r"Elapsed time (peak periods $T_p$)", xlim=(0, 2.5), xticks=np.arange(0, 2.51, 0.5))
