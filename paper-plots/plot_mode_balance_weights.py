@@ -154,22 +154,27 @@ if __name__ == "__main__":
           f"(t = {sea_window_t[low]:.2f}) to {100 * sea_l2[high, sea_mode - 1]:.1f}% (t = {sea_window_t[high]:.2f}), "
           f"MB weight {100 * sea_mb[:, sea_mode - 1].min():.2f}-{100 * sea_mb[:, sea_mode - 1].max():.2f}%")
 
+    # Match the paper: Times text with Computer Modern math, 9 pt at the printed 6.5 in width.
     plt.rcParams.update({
-        "font.family": "DejaVu Sans", "font.size": 9, "pdf.fonttype": 42,
-        "axes.spines.top": False, "axes.spines.right": False,
-        "axes.edgecolor": "#c6cbd0", "grid.color": "#edf0f2",
-        "xtick.color": "#59616a", "ytick.color": "#59616a",
+        "font.family": "serif", "font.serif": ["Times New Roman", "STIXGeneral"], "mathtext.fontset": "cm",
+        "font.size": 9, "axes.labelsize": 9, "xtick.labelsize": 8.5, "ytick.labelsize": 8.5, "legend.fontsize": 8.5,
+        "pdf.fonttype": 42, "axes.spines.top": False, "axes.spines.right": False, "axes.linewidth": 0.6,
+        "axes.edgecolor": "#8a8f94", "axes.labelcolor": "#0b0b0b", "text.color": "#0b0b0b",
+        "xtick.color": "#52514e", "ytick.color": "#52514e", "xtick.major.width": 0.6, "ytick.major.width": 0.6,
+        "xtick.major.size": 3, "ytick.major.size": 3, "ytick.minor.size": 1.5, "ytick.minor.width": 0.4,
+        "grid.color": "#e6e8ea", "grid.linewidth": 0.5, "lines.linewidth": 1.5, "legend.frameon": False,
+        "legend.handlelength": 1.8, "legend.columnspacing": 1.2,
     })
-    bf_fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(6.5, 2.5))
-    sea_fig, (ax_c, ax_d) = plt.subplots(1, 2, figsize=(6.5, 2.5))
+    bf_fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(6.5, 2.3))
+    sea_fig, (ax_c, ax_d) = plt.subplots(1, 2, figsize=(6.5, 2.3))
     for fig in (bf_fig, sea_fig):
-        fig.subplots_adjust(left=0.12, right=0.99, top=0.88, bottom=0.2, wspace=0.36)
+        fig.subplots_adjust(left=0.1, right=0.99, top=0.9, bottom=0.17, wspace=0.3)
     x_plot = np.asarray(x)
     l2_color, mb_color, early, late = "#2a78d6", "#eb6834", "#9aa3ab", "#2a78d6"
 
     ax_a.plot(x_plot, np.asarray(bf_eta[0]), color=early, lw=1.0, label="$t = 0$")
     ax_a.plot(x_plot, np.asarray(bf_eta[bf_peak]), color=late, lw=1.0, label=f"$t = {bf_t[bf_peak]:.0f}$")
-    ax_a.set(xlim=(0.0, LENGTH), ylim=(-0.024, 0.03), xlabel="$x$", ylabel="$\\eta$", title="Benjamin\u2013Feir: surface")
+    ax_a.set(xlim=(0.0, LENGTH), ylim=(-0.024, 0.03), xlabel="$x$", ylabel="$\\eta$")
     ax_a.legend(frameon=False, fontsize=8, loc="upper right", ncol=2)
 
     lower, upper = CARRIER - OFFSET - 1, CARRIER + OFFSET - 1
@@ -178,7 +183,7 @@ if __name__ == "__main__":
     ax_b.plot(bf_t, 0.5 * (bf_mb[:, lower] + bf_mb[:, upper]) / bf_mb[:, CARRIER - 1], color=mb_color, lw=1.6,
               label="$\\mathcal{L}_{\\mathrm{MB}}$")
     ax_b.set(yscale="log", xlim=(0.0, bf_t[-1]), ylim=(2.0e-3, 3.0), xlabel="$t$",
-             ylabel="sideband weight / carrier weight", title="Benjamin\u2013Feir: weight of a sideband")
+             ylabel="sideband weight / carrier weight")
     ax_b.grid(True, which="major")
     ax_b.legend(frameon=False, fontsize=8, loc="lower right")
 
@@ -187,8 +192,7 @@ if __name__ == "__main__":
     ax_c.plot(x_plot, component[low], color=early, lw=1.2, label=f"$t = {sea_window_t[low]:.1f}$")
     ax_c.plot(x_plot, component[high], color=late, lw=1.2, label=f"$t = {sea_window_t[high]:.1f}$")
     ax_c.set(xlim=(0.0, LENGTH), xlabel="$x$", ylim=(-1.4 * np.abs(component).max(), 2.0 * np.abs(component).max()),
-             ylabel=f"$\\eta_{{{sea_mode}}}$",
-             title="Two-way sea: one Fourier mode")
+             ylabel=f"$\\eta_{{{sea_mode}}}$")
     ax_c.legend(frameon=False, fontsize=8, loc="upper right", ncol=2)
 
     ax_d.plot(sea_window_t, 100 * sea_l2[:, sea_mode - 1], color=l2_color, lw=1.6,
@@ -197,14 +201,12 @@ if __name__ == "__main__":
               label="$S_k / \\Sigma_j S_j$")
     for index, color in ((low, early), (high, late)):
         ax_d.axvline(sea_window_t[index], color=color, lw=1.0, ls=":")
-    ax_d.set(xlim=(sea_window_t[0], sea_window_t[-1]), ylim=(0.0, 15.0), xlabel="$t$", ylabel="%",
-             title=f"Two-way sea: mode $k = {sea_mode}$")
+    ax_d.set(xlim=(sea_window_t[0], sea_window_t[-1]), ylim=(0.0, 14.0), yticks=(0, 5, 10), xlabel="$t$", ylabel="share of total (%)")
     ax_d.grid(True, which="major")
     ax_d.legend(frameon=False, fontsize=8, loc="upper left", ncol=2)
 
     for ax, panel in zip((ax_a, ax_b, ax_c, ax_d), "abab", strict=True):
-        ax.title.set_fontsize(9)
-        ax.text(-0.2, 1.06, f"({panel})", transform=ax.transAxes, fontweight="bold", va="bottom")
+        ax.text(-0.14, 1.06, f"({panel})", transform=ax.transAxes, va="bottom", ha="left")
     OUT.mkdir(parents=True, exist_ok=True)
     for fig, suffix in ((bf_fig, "benjamin-feir"), (sea_fig, "two-way-sea")):
         stem = OUT / f"{args.output_name}-{suffix}"
