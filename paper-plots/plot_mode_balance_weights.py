@@ -160,43 +160,49 @@ if __name__ == "__main__":
         "axes.edgecolor": "#c6cbd0", "grid.color": "#edf0f2",
         "xtick.color": "#59616a", "ytick.color": "#59616a",
     })
-    fig, ((ax_a, ax_b), (ax_c, ax_d)) = plt.subplots(2, 2, figsize=(6.5, 5.0))
-    fig.subplots_adjust(left=0.09, right=0.99, top=0.95, bottom=0.17, wspace=0.28, hspace=0.45)
+    fig, ((ax_a, ax_b), (ax_c, ax_d)) = plt.subplots(2, 2, figsize=(6.5, 4.8))
+    fig.subplots_adjust(left=0.12, right=0.99, top=0.93, bottom=0.10, wspace=0.36, hspace=0.55)
     x_plot = np.asarray(x)
+    l2_color, mb_color, early, late = "#2a78d6", "#eb6834", "#9aa3ab", "#2a78d6"
 
-    ax_a.plot(x_plot, np.asarray(bf_eta[0]), color="#9aa3ab", lw=1.0, label="$t = 0$")
-    ax_a.plot(x_plot, np.asarray(bf_eta[bf_peak]), color="#2a78d6", lw=1.0, label=f"$t = {bf_t[bf_peak]:.0f}$")
-    ax_a.set(xlim=(0.0, LENGTH), xlabel="$x$", ylabel="$\\eta$")
-    ax_a.legend(frameon=False, fontsize=8, loc="upper right")
+    ax_a.plot(x_plot, np.asarray(bf_eta[0]), color=early, lw=1.0, label="$t = 0$")
+    ax_a.plot(x_plot, np.asarray(bf_eta[bf_peak]), color=late, lw=1.0, label=f"$t = {bf_t[bf_peak]:.0f}$")
+    ax_a.set(xlim=(0.0, LENGTH), ylim=(-0.024, 0.03), xlabel="$x$", ylabel="$\\eta$", title="Benjamin\u2013Feir: surface")
+    ax_a.legend(frameon=False, fontsize=8, loc="upper right", ncol=2)
 
-    for mode, label, color in BF_MODES:
-        ax_b.plot(bf_t, 100 * bf_l2[:, mode - 1], color=color, lw=1.4, label=f"{label} ($k = {mode}$)")
-        ax_b.plot(bf_t, 100 * bf_mb[:, mode - 1], color=color, lw=1.4, ls="--")
-    ax_b.axvline(bf_t[bf_peak], color="#59616a", lw=0.8, ls=":")
-    ax_b.set(yscale="log", xlim=(0.0, bf_t[-1]), xlabel="$t$", ylabel="weight of mode (%)")
+    lower, upper = CARRIER - OFFSET - 1, CARRIER + OFFSET - 1
+    ax_b.plot(bf_t, 0.5 * (bf_l2[:, lower] + bf_l2[:, upper]) / bf_l2[:, CARRIER - 1], color=l2_color, lw=1.6,
+              label="$\\mathcal{L}_{L^2}$")
+    ax_b.plot(bf_t, 0.5 * (bf_mb[:, lower] + bf_mb[:, upper]) / bf_mb[:, CARRIER - 1], color=mb_color, lw=1.6,
+              label="$\\mathcal{L}_{\\mathrm{MB}}$")
+    ax_b.set(yscale="log", xlim=(0.0, bf_t[-1]), ylim=(2.0e-3, 3.0), xlabel="$t$",
+             ylabel="sideband weight / carrier weight", title="Benjamin\u2013Feir: weight of a sideband")
     ax_b.grid(True, which="major")
+    ax_b.legend(frameon=False, fontsize=8, loc="lower right")
 
-    ax_c.plot(x_plot, np.asarray(sea_eta[window][low]), color="#9aa3ab", lw=1.0,
-              label=f"$t = {sea_window_t[low]:.1f}$")
-    ax_c.plot(x_plot, np.asarray(sea_eta[window][high]), color="#2a78d6", lw=1.0,
-              label=f"$t = {sea_window_t[high]:.1f}$")
-    ax_c.set(xlim=(0.0, LENGTH), xlabel="$x$", ylabel="$\\eta$")
-    ax_c.legend(frameon=False, fontsize=8, loc="upper right")
+    mode_hat = np.fft.rfft(np.asarray(sea_eta[window]), axis=-1)[:, sea_mode]
+    component = 2.0 / NX * np.real(mode_hat[:, None] * np.exp(1j * sea_mode * x_plot[None, :]))
+    ax_c.plot(x_plot, component[low], color=early, lw=1.2, label=f"$t = {sea_window_t[low]:.1f}$")
+    ax_c.plot(x_plot, component[high], color=late, lw=1.2, label=f"$t = {sea_window_t[high]:.1f}$")
+    ax_c.set(xlim=(0.0, LENGTH), xlabel="$x$", ylim=(-1.4 * np.abs(component).max(), 2.0 * np.abs(component).max()),
+             ylabel=f"$\\eta_{{{sea_mode}}}$",
+             title="Two-way sea: one Fourier mode")
+    ax_c.legend(frameon=False, fontsize=8, loc="upper right", ncol=2)
 
-    ax_d.plot(sea_window_t, 100 * sea_l2[:, sea_mode - 1], color="#2a78d6", lw=1.4)
-    ax_d.plot(sea_window_t, 100 * sea_mb[:, sea_mode - 1], color="#2a78d6", lw=1.4, ls="--")
-    for index in (low, high):
-        ax_d.axvline(sea_window_t[index], color="#59616a", lw=0.8, ls=":")
-    ax_d.set(xlim=(sea_window_t[0], sea_window_t[-1]), ylim=(0.0, None), xlabel="$t$",
-             ylabel=f"weight of mode $k = {sea_mode}$ (%)")
+    ax_d.plot(sea_window_t, 100 * sea_l2[:, sea_mode - 1], color=l2_color, lw=1.6,
+              label="weight in $\\mathcal{L}_{L^2}$")
+    ax_d.plot(sea_window_t, 100 * sea_share[:, sea_mode - 1], color=mb_color, lw=1.6,
+              label="$S_k / \\Sigma_j S_j$")
+    for index, color in ((low, early), (high, late)):
+        ax_d.axvline(sea_window_t[index], color=color, lw=1.0, ls=":")
+    ax_d.set(xlim=(sea_window_t[0], sea_window_t[-1]), ylim=(0.0, 15.0), xlabel="$t$", ylabel="%",
+             title=f"Two-way sea: mode $k = {sea_mode}$")
     ax_d.grid(True, which="major")
+    ax_d.legend(frameon=False, fontsize=8, loc="upper left", ncol=2)
 
     for ax, panel in zip((ax_a, ax_b, ax_c, ax_d), "abcd", strict=True):
-        ax.text(-0.18, 1.02, f"({panel})", transform=ax.transAxes, fontweight="bold", va="bottom")
-    handles, labels = ax_b.get_legend_handles_labels()
-    handles += [plt.Line2D([], [], color="#59616a", lw=1.4), plt.Line2D([], [], color="#59616a", lw=1.4, ls="--")]
-    labels += ["$\\mathcal{L}_{L^2}$", "$\\mathcal{L}_{\\mathrm{MB}}$"]
-    fig.legend(handles, labels, frameon=False, fontsize=8, ncol=5, loc="lower center")
+        ax.title.set_fontsize(9)
+        ax.text(-0.2, 1.06, f"({panel})", transform=ax.transAxes, fontweight="bold", va="bottom")
     OUT.mkdir(parents=True, exist_ok=True)
     stem = OUT / args.output_name
     for extension in ("pdf", "png"):
