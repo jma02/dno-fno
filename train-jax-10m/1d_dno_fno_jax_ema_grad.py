@@ -49,7 +49,9 @@ from solver.gen_data.pipeline.dno_target import compute_dno_target  # noqa: E402
 from solver.gen_data.pipeline.types import PhysicalFamilyId  # noqa: E402
 from solver.evals.model_rollout import rollout_surrogate  # noqa: E402
 from hadamard_shape_regularizer import compute_hadamard_loss  # noqa: E402
-from translation_tangent_regularizer import compute_phase_mechanism_loss, compute_translation_tangent_loss  # noqa: E402
+from translation_tangent_regularizer import (  # noqa: E402
+    compute_phase_drift_loss, compute_phase_mechanism_loss, compute_translation_tangent_loss,
+)
 from mode_balanced_regularizer import compute_mode_balanced_loss  # noqa: E402
 
 from dno_net_v2 import CraigSulemBlock, CraigSulemDNO, DepthAwareMultiplier  # noqa: E402
@@ -202,6 +204,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Families whose rows enter the translation-tangent loss.")
     parser.add_argument("--translation_tangent_window", type=float, default=1.0,
                         help="Standard deviation of the translation-tangent Gaussian window, in units of depth.")
+    parser.add_argument("--translation_tangent_form", choices=("window", "phase"), default="window",
+                        help="window: eta_x projection in depth-scaled windows, over sqrt(g*h). phase: phase-speed "
+                        "error at every wavenumber and direction, as the terminal error it causes at T = 200.")
     parser.add_argument(
         "--mode_balanced_weight",
         type=float,
@@ -406,13 +411,19 @@ def build_loss_functions(
         tangent_loss = jnp.float32(0.0)
         local_selected = jnp.float32(0.0)
         if args.translation_tangent_weight > 0.0:
-            tangent_loss, local_selected = compute_translation_tangent_loss(
-                eta, gxi_prediction, gxi, h_phys, k_grid_jax,
-                sample_mask=jnp.isin(family, jnp.array([
-                    int(PhysicalFamilyId[name.upper()]) for name in args.translation_tangent_families
-                ])),
-                smoothing_scale=args.translation_tangent_window,
-            )
+            tangent_mask = jnp.isin(family, jnp.array([
+                int(PhysicalFamilyId[name.upper()]) for name in args.translation_tangent_families
+            ]))
+            if args.translation_tangent_form == "phase":
+                tangent_loss, local_selected = compute_phase_drift_loss(
+                    eta, xi, gxi_prediction, gxi, h_phys, k_grid_jax,
+                    horizon=200.0, k_max=args.data_k_max, sample_mask=tangent_mask,
+                )
+            else:
+                tangent_loss, local_selected = compute_translation_tangent_loss(
+                    eta, gxi_prediction, gxi, h_phys, k_grid_jax,
+                    sample_mask=tangent_mask, smoothing_scale=args.translation_tangent_window,
+                )
             # Weight each GPU's contribution by its number of selected nonflat samples.
             global_selected = jax.lax.psum(local_selected, axis_name="batch")
             device_count = jax.lax.psum(jnp.float32(1.0), axis_name="batch")

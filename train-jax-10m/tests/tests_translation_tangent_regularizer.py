@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from translation_tangent_regularizer import (  # noqa: E402
+    compute_phase_drift_loss,
     compute_phase_mechanism_loss,
     compute_translation_tangent_loss,
 )
@@ -360,8 +361,55 @@ def test_momentum_batched_selection_equals_individual_rows() -> None:
     np.testing.assert_array_equal(gradient[1], 0.)
 
 
+def _linear_wave_spectra(seed: int, n: int = 256) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Random linear wave field; right-going on even modes and left-going on odd modes up to 40, unless one-way."""
+    rng = np.random.default_rng(seed)
+    depth = float(rng.uniform(0.05, 5.0))
+    k = np.arange(n // 2 + 1, dtype=np.float64)
+    omega = np.sqrt(k * np.tanh(k * depth))
+    modes = np.arange(1, 41)
+    eta_hat = np.zeros(n // 2 + 1, complex)
+    eta_hat[modes] = rng.normal(size=modes.size) + 1j * rng.normal(size=modes.size)
+    sign = np.where(modes % 2 == 0, 1.0, -1.0) if seed % 2 else np.full(modes.size, 1.0 - 2.0 * (seed % 4 == 0))
+    xi_hat = np.zeros_like(eta_hat)
+    xi_hat[modes] = -sign * 1j * eta_hat[modes] / omega[modes]  # right-going xi = -i (g/omega) eta
+    return eta_hat, xi_hat, omega, depth
+
+
+def _phase_drift(eta_hat: np.ndarray, xi_hat: np.ndarray, error_hat: np.ndarray, depth: float) -> float:
+    n = 2 * (eta_hat.size - 1)
+    eta, xi, error = (jnp.asarray(np.fft.irfft(f, n=n))[None, :] for f in (eta_hat, xi_hat, error_hat))
+    loss, count = compute_phase_drift_loss(eta, xi, error, jnp.zeros_like(error), jnp.asarray([depth]),
+                                           jnp.fft.fftfreq(n, d=1.0 / n), horizon=200.0)
+    assert count == 1.0
+    return float(loss)
+
+
+def test_phase_drift_matches_rigid_speed_and_dispersion_errors() -> None:
+    for seed in range(8):
+        eta_hat, xi_hat, omega, depth = _linear_wave_spectra(seed)
+        k = np.arange(eta_hat.size, dtype=np.float64)
+        norm = np.sqrt(np.sum(np.abs(eta_hat) ** 2))
+        # One-way wave (either direction), error 0.003 eta_x: the phase speed changes by 0.0015.
+        if seed % 2 == 0:
+            expected = 200.0 * 0.0015 * np.sqrt(np.sum(k**2 * np.abs(eta_hat) ** 2)) / norm
+            np.testing.assert_allclose(_phase_drift(eta_hat, xi_hat, 0.003j * k * eta_hat, depth), expected, rtol=1e-9)
+        # Two-way field, relative operator error 0.004 in G: every part's frequency changes by 0.002 omega, which a
+        # single eta_x projection cannot see when the two directions carry similar energy.
+        expected = 200.0 * 0.002 * np.sqrt(np.sum(omega**2 * np.abs(eta_hat) ** 2)) / norm
+        error_hat = 0.004 * k * np.tanh(k * depth) * xi_hat
+        np.testing.assert_allclose(_phase_drift(eta_hat, xi_hat, error_hat, depth), expected, rtol=1e-9)
+
+
+def test_phase_drift_ignores_amplitude_error() -> None:
+    eta_hat, xi_hat, _, depth = _linear_wave_spectra(0)
+    assert _phase_drift(eta_hat, xi_hat, 0.01 * eta_hat, depth) < 1e-10
+
+
 if __name__ == "__main__":
     tests = (
+        test_phase_drift_matches_rigid_speed_and_dispersion_errors,
+        test_phase_drift_ignores_amplitude_error,
         test_exact_prediction_has_zero_loss,
         test_local_objective_detects_globally_cancelling_error,
         test_rigid_speed_error_matches_analytic_loss,

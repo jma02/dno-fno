@@ -69,6 +69,48 @@ def compute_phase_mechanism_loss(
     return jnp.sum(per_sample) / jnp.maximum(count, 1.0), count
 
 
+def compute_phase_drift_loss(
+    eta: jax.Array,
+    xi: jax.Array,
+    gxi_prediction: jax.Array,
+    gxi_target: jax.Array,
+    depth: jax.Array,
+    k: jax.Array,
+    *,
+    horizon: float = 1.0,
+    k_max: float = 128.0,
+    sample_mask: jax.Array | None = None,
+    gravity: float = 1.0,
+) -> tuple[jax.Array, jax.Array]:
+    """Relative terminal elevation error from the DNO error's phase-speed error at every wavenumber and direction.
+
+    Each mode splits linearly into right- and left-going parts A_R, A_L = (eta_hat +- i (omega/g) xi_hat) / 2 with
+    omega = sqrt(g k tanh(k h)). An error delta in eta_t (xi_t exact) forces both parts with delta_hat / 2, so part d
+    gains phase at the rate Im(delta_hat conj A_d) / (2 |A_d|^2) and, over the horizon T, moves |A_d| T |rate| of
+    elevation. Dividing by the mode's |A_R|^2 + |A_L|^2 instead of |A_d|^2 keeps a part with little energy at a mode
+    (the absent side of a one-way wave, the linear split of bound harmonics) at its energy share. Per row:
+        T sqrt(sum_{1 <= k <= k_max} sum_d Im(delta_hat conj A_d)^2 / (4 (|A_R|^2 + |A_L|^2))) / ||eta - mean||
+    Unsquared, so its gradient keeps its size as the error falls. Returns the mean over selected rows and their count.
+    """
+    nx, dtype = eta.shape[-1], eta.dtype
+    error, _ = _centered_error(gxi_prediction, gxi_target)
+    k_abs = jnp.abs(k[: nx // 2 + 1]).astype(dtype)
+    eta_hat, xi_hat, error_hat = (jnp.fft.rfft(field, axis=-1, norm="forward") for field in (eta, xi, error))
+    omega_over_g = jnp.sqrt(k_abs * jnp.tanh(k_abs * depth[:, None]) / gravity)
+    parts = [(eta_hat + sign * 1j * omega_over_g * xi_hat) / 2 for sign in (1.0, -1.0)]
+    phase = sum(jnp.imag(error_hat * jnp.conj(part)) ** 2 for part in parts)
+    energy = sum(jnp.abs(part) ** 2 for part in parts)
+    band = (k_abs >= 1.0) & (k_abs <= k_max)
+    drift = jnp.sum(jnp.where(band, phase / (4.0 * jnp.maximum(energy, 1e-30)), 0.0), axis=-1)
+    eta_energy = jnp.sum(jnp.where(k_abs >= 1.0, jnp.abs(eta_hat) ** 2, 0.0), axis=-1)
+    selected = eta_energy > 1e-20
+    if sample_mask is not None:
+        selected = selected & sample_mask
+    per_sample = horizon * jnp.sqrt(drift / jnp.where(selected, eta_energy, 1.0) + 1e-30)
+    count = jnp.sum(selected.astype(dtype))
+    return jnp.sum(jnp.where(selected, per_sample, 0.0)) / jnp.maximum(count, 1.0), count
+
+
 def compute_translation_tangent_loss(
     eta: jax.Array,
     gxi_prediction: jax.Array,
