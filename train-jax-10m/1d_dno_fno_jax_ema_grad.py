@@ -246,6 +246,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.0,
         help="Fraction of the Hadamard microbatch probed along the model's own eta_t = G(eta)xi.",
     )
+    parser.add_argument(
+        "--hadamard_k_max",
+        type=float,
+        default=128.0,
+        help="Band limit of the Hadamard probe and residual. The k <= 128 labels break the identity near 128 on JONSWAP.",
+    )
     return parser
 
 
@@ -444,6 +450,7 @@ def build_loss_functions(
             k=k_grid_jax,
             dtype=jnp.float64,
             flow_fraction=args.hadamard_flow_fraction,
+            k_max=args.hadamard_k_max,
         )
 
     return compute_loss_components, hadamard_loss_on_subset
