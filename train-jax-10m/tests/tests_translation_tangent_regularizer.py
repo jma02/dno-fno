@@ -390,15 +390,16 @@ def test_phase_drift_matches_rigid_speed_and_dispersion_errors() -> None:
         eta_hat, xi_hat, omega, depth = _linear_wave_spectra(seed)
         k = np.arange(eta_hat.size, dtype=np.float64)
         norm = np.sqrt(np.sum(np.abs(eta_hat) ** 2))
-        # One-way wave (either direction), error 0.003 eta_x: the phase speed changes by 0.0015.
+        # One-way wave (either direction), error 0.003 eta_x: the phase speed changes by 0.0015. The fit's ridge
+        # shrinks the curve by ~1e-4.
         if seed % 2 == 0:
             expected = 200.0 * 0.0015 * np.sqrt(np.sum(k**2 * np.abs(eta_hat) ** 2)) / norm
-            np.testing.assert_allclose(_phase_drift(eta_hat, xi_hat, 0.003j * k * eta_hat, depth), expected, rtol=1e-9)
+            np.testing.assert_allclose(_phase_drift(eta_hat, xi_hat, 0.003j * k * eta_hat, depth), expected, rtol=1e-3)
         # Two-way field, relative operator error 0.004 in G: every part's frequency changes by 0.002 omega, which a
         # single eta_x projection cannot see when the two directions carry similar energy.
         expected = 200.0 * 0.002 * np.sqrt(np.sum(omega**2 * np.abs(eta_hat) ** 2)) / norm
         error_hat = 0.004 * k * np.tanh(k * depth) * xi_hat
-        np.testing.assert_allclose(_phase_drift(eta_hat, xi_hat, error_hat, depth), expected, rtol=1e-9)
+        np.testing.assert_allclose(_phase_drift(eta_hat, xi_hat, error_hat, depth), expected, rtol=1e-3)
 
 
 def test_phase_drift_ignores_amplitude_error() -> None:
@@ -406,10 +407,33 @@ def test_phase_drift_ignores_amplitude_error() -> None:
     assert _phase_drift(eta_hat, xi_hat, 0.01 * eta_hat, depth) < 1e-10
 
 
+def test_phase_drift_masked_and_flat_rows_have_zero_gradient() -> None:
+    n = 256
+    rows = [_linear_wave_spectra(seed, n) for seed in (1, 2, 3)]
+    eta, xi = (jnp.asarray(np.stack([np.fft.irfft(row[i], n=n) for row in rows])) for i in (0, 1))
+    eta, xi = eta.at[1].set(0.0), xi.at[1].set(0.0)
+    target = jnp.zeros_like(eta)
+    prediction = jnp.asarray(np.random.default_rng(0).normal(size=eta.shape)) * 1e-3
+    depth = jnp.asarray([row[3] for row in rows])
+    k = jnp.fft.fftfreq(n, d=1.0 / n)
+    evaluate = jax.jit(jax.value_and_grad(compute_phase_drift_loss, argnums=2, has_aux=True))
+    for dtype in (jnp.float32, jnp.float64):
+        inputs = (eta.astype(dtype), xi.astype(dtype), prediction.astype(dtype), target.astype(dtype),
+                  depth.astype(dtype), k.astype(dtype))
+        (loss, count), gradient = evaluate(*inputs, sample_mask=jnp.asarray([True, True, False]))
+        (single, _), single_gradient = evaluate(*(value[:1] if value.ndim else value for value in inputs[:5]), k)
+        np.testing.assert_array_equal(count, 1.0)
+        np.testing.assert_allclose(loss, single, rtol=1e-5 if dtype == jnp.float32 else 1e-12)
+        np.testing.assert_allclose(gradient[0], single_gradient[0], rtol=1e-4 if dtype == jnp.float32 else 1e-10,
+                                   atol=1e-6 * float(jnp.max(jnp.abs(single_gradient))))
+        np.testing.assert_array_equal(gradient[1:], 0.0)
+
+
 if __name__ == "__main__":
     tests = (
         test_phase_drift_matches_rigid_speed_and_dispersion_errors,
         test_phase_drift_ignores_amplitude_error,
+        test_phase_drift_masked_and_flat_rows_have_zero_gradient,
         test_exact_prediction_has_zero_loss,
         test_local_objective_detects_globally_cancelling_error,
         test_rigid_speed_error_matches_analytic_loss,
