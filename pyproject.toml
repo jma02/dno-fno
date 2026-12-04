@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 cuda = ["jax[cuda12]>=0.7; sys_platform == 'linux'"]
+tpu = ["jax[tpu]>=0.7; sys_platform == 'linux' and platform_machine == 'x86_64'"]
 hpo = ["carbs", "torch==2.10.0"]
 
 [dependency-groups]

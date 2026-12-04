@@ -474,6 +474,9 @@ hpo = [
     { name = "carbs" },
     { name = "torch" },
 ]
+tpu = [
+    { name = "jax", extra = ["tpu"], marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -488,6 +491,7 @@ requires-dist = [
     { name = "flax", specifier = ">=0.11" },
     { name = "jax", specifier = ">=0.7" },
     { name = "jax", extras = ["cuda12"], marker = "sys_platform == 'linux' and extra == 'cuda'", specifier = ">=0.7" },
+    { name = "jax", extras = ["tpu"], marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'tpu'", specifier = ">=0.7" },
     { name = "matplotlib", specifier = ">=3.9.4" },
     { name = "numpy", specifier = ">=2.0.2" },
     { name = "optax", specifier = ">=0.2.5" },
@@ -498,7 +502,7 @@ requires-dist = [
     { name = "torch", marker = "extra == 'hpo'", specifier = "==2.10.0" },
     { name = "tqdm", specifier = ">=4.67.3" },
 ]
-provides-extras = ["cuda", "hpo"]
+provides-extras = ["cuda", "tpu", "hpo"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -699,6 +703,11 @@ wheels = [
 cuda12 = [
     { name = "jax-cuda12-plugin", extra = ["with-cuda"], marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
     { name = "jaxlib", marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
+]
+tpu = [
+    { name = "jaxlib", marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
+    { name = "libtpu", marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
+    { name = "requests", marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
 ]
 
 [[package]]
@@ -906,6 +915,19 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/33/01/a8ea7c5ea32a9b45ceeaee051a04c8ed4320f5add3c51bfa20879b765b70/kiwisolver-1.4.9-pp311-pypy311_pp73-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:85b5352f94e490c028926ea567fc569c52ec79ce131dadb968d3853e809518c2", size = 80281, upload-time = "2025-08-10T21:27:45.369Z" },
     { url = "https://files.pythonhosted.org/packages/da/e3/dbd2ecdce306f1d07a1aaf324817ee993aab7aee9db47ceac757deabafbe/kiwisolver-1.4.9-pp311-pypy311_pp73-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:464415881e4801295659462c49461a24fb107c140de781d55518c4b80cb6790f", size = 78009, upload-time = "2025-08-10T21:27:46.376Z" },
     { url = "https://files.pythonhosted.org/packages/da/e9/0d4add7873a73e462aeb45c036a2dead2562b825aa46ba326727b3f31016/kiwisolver-1.4.9-pp311-pypy311_pp73-win_amd64.whl", hash = "sha256:fb940820c63a9590d31d88b815e7a3aa5915cad3ce735ab45f0c730b39547de1", size = 73929, upload-time = "2025-08-10T21:27:48.236Z" },
+]
+
+[[package]]
+name = "libtpu"
+version = "0.0.37"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/42/cc/0065c4865c11da8d729a3ba0d468ffb18a93b4d4d4ef6a174b5de61f0da1/libtpu-0.0.37-cp311-cp311-manylinux_2_31_x86_64.whl", hash = "sha256:7121cdb47cb4b421e718c32a2ba4cdb4abf9719cab377090e6b2565b7fb039da", size = 212954639, upload-time = "2026-03-05T01:05:52.767Z" },
+    { url = "https://files.pythonhosted.org/packages/32/e7/8b5dbfc977bcb498b06ff58f03c6234694b189a370e9dfeb92bd422d2c51/libtpu-0.0.37-cp312-cp312-manylinux_2_31_x86_64.whl", hash = "sha256:e82bcaf46a2311dffaa52a5ffe240b08d9bd8ceef11cb464225d1798d4470db9", size = 212954420, upload-time = "2026-03-05T01:05:01.115Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/70/e5724a00c15f18f90e964d1d60df58de94ddb76e3953b937a69892361005/libtpu-0.0.37-cp313-cp313-manylinux_2_31_x86_64.whl", hash = "sha256:1eeba282e09a7932b953ac14395447bcd4fea9239604aee2c73f4730ad84d38d", size = 212955198, upload-time = "2026-03-05T01:05:11.339Z" },
+    { url = "https://files.pythonhosted.org/packages/08/80/2e6bb53fd226a6d47d35914d86bf140a752e4b6bb92ee30033004cc87966/libtpu-0.0.37-cp313-cp313t-manylinux_2_31_x86_64.whl", hash = "sha256:2ca215b45e9e62b7029dbfe64ff65c237640a197e6bbd786f47693e2348adca9", size = 212955996, upload-time = "2026-03-05T01:05:31.411Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/4f/22ebd2cb3a7ac2199b4d92a947cac01618095d290d624da2c3f2e655deff/libtpu-0.0.37-cp314-cp314-manylinux_2_31_x86_64.whl", hash = "sha256:476850afbfb014c473e91295bea29752cfd038e94c13c3f339a5956680beccf7", size = 212954958, upload-time = "2026-03-05T01:05:21.463Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/88/d10f7a8429502759e72078d08213fd07eadc023091516b95717a8f506e61/libtpu-0.0.37-cp314-cp314t-manylinux_2_31_x86_64.whl", hash = "sha256:4d61b54e2c9a6be86a86436f55dffd89a47a299b46b20919a201e957b702b2ad", size = 212955761, upload-time = "2026-03-05T01:05:42.074Z" },
 ]
 
 [[package]]

@@ -24,8 +24,6 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import orbax.checkpoint as ocp
 from tqdm import tqdm
 
-jax.config.update("jax_enable_x64", True)
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FNO_DIR = REPO_ROOT / "models" / "fno-jax"
 DNO_DIR = REPO_ROOT / "models" / "dno-net"
@@ -328,6 +326,7 @@ def build_loss_functions(
     _, _k_grid = build_grid(nx, domain_length)
     k_grid_jax = jnp.asarray(_k_grid, dtype=training_dtype)
     k_rfft_jax = jnp.abs(k_grid_jax[: nx // 2 + 1])
+    norm_dtype = jax.dtypes.canonicalize_dtype(jnp.complex128)
 
     def compute_loss_components(
         current_params: FlatParams,
@@ -347,8 +346,8 @@ def build_loss_functions(
         )
         pred_hat = jnp.fft.rfft(predictions, axis=1)
         target_hat = jnp.fft.rfft(batch_targets, axis=1)
-        error_hat = (pred_hat - target_hat).astype(jnp.complex128)
-        target_hat_wide = target_hat.astype(jnp.complex128)
+        error_hat = (pred_hat - target_hat).astype(norm_dtype)
+        target_hat_wide = target_hat.astype(norm_dtype)
         squared_error = jnp.sum(jnp.abs(error_hat) ** 2, axis=(1, 2))
         zero_error = squared_error == 0.0
         error_norm = jnp.where(zero_error, 0.0, jnp.sqrt(jnp.where(zero_error, 1.0, squared_error)))
@@ -373,7 +372,7 @@ def build_loss_functions(
         if collect_family_metrics:
             baseline_hat = jnp.fft.rfft(baseline, axis=1)
             residual_squared = jnp.sum(
-                jnp.abs((target_hat - baseline_hat).astype(jnp.complex128)) ** 2, axis=(1, 2),
+                jnp.abs((target_hat - baseline_hat).astype(norm_dtype)) ** 2, axis=(1, 2),
             )
             residual_denominator = jnp.sqrt(residual_squared + (1e-6 * target_norm) ** 2)
             row_metrics = jnp.stack((
@@ -467,10 +466,17 @@ def main() -> None:
 
     training_dtype = jnp.float32
 
-    # Split batches across GPUs, but keep a full model/optimizer copy on each GPU.
     backend = jax.default_backend()
-    if backend != "gpu":
-        raise RuntimeError(f"JAX GPU backend is required. Found {backend!r}.")
+    if backend not in ("gpu", "tpu"):
+        raise RuntimeError(f"JAX GPU or TPU backend is required. Found {backend!r}.")
+    if backend == "tpu":
+        if jax.process_count() != 1:
+            parser.error("TPU training supports a single host")
+        if args.model != "fno" or args.hadamard_weight > 0 or args.rollout_training_weight > 0:
+            parser.error("TPU training supports FNO without the float64 Hadamard or rollout losses. "
+                         "Use a GPU for the G0+G1 models and the full paper recipe.")
+        jax.config.update("jax_default_matmul_precision", "highest")
+    jax.config.update("jax_enable_x64", backend != "tpu")
     devices = jax.local_devices()
     n_devices = len(devices)
     if args.rollout_training_weight > 0 and args.rollout_training_microbatch % n_devices:

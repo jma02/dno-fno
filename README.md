@@ -32,7 +32,8 @@ uv sync --locked --extra cuda
 
 The workflow below uses float32 networks and float64 reference computations
 and time integration. CPU execution is available for tests and small numerical
-checks; the training launcher selects a GPU.
+checks; the paper training launcher selects a GPU. For the float32 FNO baseline
+on a single-host Cloud TPU, see [the Compute Engine TPU guide](scripts/gcp_tpu.md).
 
 ## Generate data
 

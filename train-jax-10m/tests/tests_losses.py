@@ -9,6 +9,7 @@ from typing import Any, cast
 import jax
 import jax.numpy as jnp
 import numpy as np
+import optax
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
@@ -26,6 +27,30 @@ from translation_tangent_regularizer import (  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 trainer = import_module("1d_dno_fno_jax_ema_grad")
+
+
+def test_float32_fno_training_gradient() -> None:
+    """Dataset-free test of the TPU numerical path; runs on CPU in the normal suite."""
+    with jax.enable_x64(False), jax.default_matmul_precision("highest"):
+        nx = 1024
+        config = trainer.build_parser().parse_args(["--dataset", "unused", "--norm", "scale"])
+        model = trainer.FNO1d(modes=32, width=16, n_blocks=2, domain_length=2 * np.pi)
+        key, inputs_key = jax.random.split(jax.random.key(0))
+        fields = jax.random.normal(inputs_key, (2, nx, 3))
+        depth = jnp.zeros((2, 1))
+        params = model.init(key, fields[..., :2], depth)["params"]
+        components, _ = trainer.build_loss_functions(
+            config, trainer.build_apply_model(model), nx, model.domain_length,
+            {"feature_absmax": [1.0, 1.0], "target_absmax": 1.0}, jnp.float32, 1,
+        )
+
+        def objective(params: dict[str, Any], batch: jax.Array) -> jax.Array:
+            return components(params, batch[..., 0], batch[..., 1], batch[..., 2], depth, jnp.ones(2, jnp.int32))[0]
+
+        loss, gradients = jax.jit(jax.value_and_grad(objective))(params, fields)
+        norm = float(optax.global_norm(gradients))
+        assert loss.dtype == jnp.float32 and np.isfinite(float(loss))
+        assert np.isfinite(norm) and norm > 0
 
 
 def trainer_loss(
