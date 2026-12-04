@@ -192,9 +192,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--translation_tangent_weight",
         type=float,
         default=0.0,
-        help="Weight of the localized translation-tangent error on Tanaka rows. Projects "
-        "the DNO error onto eta_x in periodic windows and normalizes by sqrt(g*h).",
+        help="Weight of the localized translation-tangent error on --translation_tangent_families rows. "
+        "Projects the DNO error onto eta_x in periodic windows and normalizes by sqrt(g*h).",
     )
+    parser.add_argument("--translation_tangent_families", nargs="+", default=["tanaka"],
+                        choices=tuple(f.name.lower() for f in PhysicalFamilyId),
+                        help="Families whose rows enter the translation-tangent loss.")
+    parser.add_argument("--translation_tangent_window", type=float, default=1.0,
+                        help="Standard deviation of the translation-tangent Gaussian window, in units of depth.")
     parser.add_argument(
         "--mode_balanced_weight",
         type=float,
@@ -394,7 +399,10 @@ def build_loss_functions(
         if args.translation_tangent_weight > 0.0:
             tangent_loss, local_selected = compute_translation_tangent_loss(
                 eta, gxi_prediction, gxi, h_phys, k_grid_jax,
-                sample_mask=family == PhysicalFamilyId.TANAKA,
+                sample_mask=jnp.isin(family, jnp.array([
+                    int(PhysicalFamilyId[name.upper()]) for name in args.translation_tangent_families
+                ])),
+                smoothing_scale=args.translation_tangent_window,
             )
             # Weight each GPU's contribution by its number of selected nonflat samples.
             global_selected = jax.lax.psum(local_selected, axis_name="batch")
