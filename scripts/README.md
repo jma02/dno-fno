@@ -47,6 +47,65 @@ both EMA states; `best_val_ckpt/` contains the training state at the epoch
 selected by validation loss. Use `--checkpoint weight_ema` for EMA rollouts in
 `solver/evals/eval_suite.py`.
 
+## Google Compute Engine
+
+[`gcp_train.py`](gcp_train.py) targets an **existing** Compute Engine VM via
+`gcloud compute ssh`. It does not provision or stop VMs, change IAM or billing,
+or require a bucket. Use `gpu` for an NVIDIA GPU with a CUDA 12-compatible
+driver, or `tpu` for a single-host, Compute Engine-managed TPU on a TPU image.
+The latter supports the float32 FNO baseline, **not** the float64 CS-DNO/MLP,
+Hadamard, or online rollout-training paths. There is no CPU fallback.
+
+On the workstation, have `gcloud` authenticated, Git, Python 3 and `rsync`.
+On first use, connect once with `gcloud compute ssh` to finish SSH key setup
+before streaming the code or dataset.
+On the VM, have SSH access, Bash, `rsync` and `uv` (on PATH or in
+`~/.local/bin`), and enough writable disk for the arrays, environment and
+checkpoints. The default paper arrays alone are about 90 GiB. Use a dedicated
+`GCP_WORKDIR` on an attached persistent disk to retain data independently of
+the VM; otherwise the default is `dno-fno-cloud` under the remote user's home.
+
+From the checkout root, for a GPU:
+
+```bash
+export GCP_PROJECT=dno-fno GCP_ZONE=YOUR_ZONE GCP_VM=YOUR_GPU_VM
+# Optional: export GCP_WORKDIR=/mnt/persistent/dno-fno
+python3 scripts/gcp_train.py setup gpu
+python3 scripts/gcp_train.py upload-dataset outputs/paper_dataset/arrays paper
+python3 scripts/gcp_train.py train --detach gpu paper cs_gpu_01 -- --model cs_dno --batch_size 16
+python3 scripts/gcp_train.py status
+python3 scripts/gcp_train.py logs cs_gpu_01
+python3 scripts/gcp_train.py download-run cs_gpu_01
+```
+
+For a TPU, point `GCP_VM` and `GCP_ZONE` at the TPU host instead:
+
+```bash
+python3 scripts/gcp_train.py setup tpu
+# Skip the upload if this workspace already contains the staged dataset.
+python3 scripts/gcp_train.py upload-dataset outputs/paper_dataset/arrays paper
+python3 scripts/gcp_train.py train tpu paper fno_tpu_01 -- --model fno
+python3 scripts/gcp_train.py download-run fno_tpu_01
+```
+
+`setup` transfers the committed training source (`HEAD`) and installs the
+locked `cuda` or `tpu` extra into its own VM environment. Rerun it after
+committing trainer changes, not while jobs are using that workspace. Upload
+copies only top-level `*.npy` and optional `stats.json`; rerun an interrupted
+upload with the same source and name. Published datasets are not overwritten.
+
+`train BACKEND DATASET RUN -- ...` forwards native trainer flags; the harness
+sets `--dataset`, `--output_root`, and `--run_name`. By default
+it trains from scratch for one full epoch at `2e-5`; it refuses an existing
+run name. The GPU example selects the CS-DNO architecture, not the full paper
+recipe. Without `--detach`, logs stream and the trainer's exit code is returned.
+For detached runs, `status` reports the exit code (`0` is success); no exit
+code means the job hasn't reported completion, including if the VM died.
+Download after completion to a new `outputs/RUN` (or use `--target-dir`).
+Then run the [rollout evaluation](#evaluation) on CPU/GPU with `--checkpoint best`
+and the same dataset; use `weight_ema` only for a run that saved EMA weights.
+VM uptime and disk charges are managed separately from this harness.
+
 ## Dataset assembly
 
 Generate the requested number of accepted simulations for each chosen family.

@@ -59,6 +59,10 @@ sampling, acceptance checks, and storage.
 
 ## Train and evaluate
 
+For an existing Google Compute Engine GPU or single-host TPU VM, use the
+[remote training harness](scripts/README.md#google-compute-engine). It stages
+the dataset once per workspace and downloads runs with their checkpoints.
+
 Run the paper CS-DNO recipe with gradient EMA and weight EMA:
 
 ```bash
