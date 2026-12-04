@@ -23,6 +23,7 @@ def compute_phase_mechanism_loss(
     *,
     horizon: float = 1.0,
     charbonnier_eps: float = 1e-7,
+    sample_mask: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Match the momentum production of the target RHS, with a smooth absolute loss.
 
@@ -57,6 +58,8 @@ def compute_phase_mechanism_loss(
     )
     scale = jnp.sqrt(jnp.mean(eta**2, axis=-1) * jnp.mean(xi_x**2, axis=-1))
     selected = scale > 1e-30
+    if sample_mask is not None:
+        selected = selected & sample_mask
     residual = jnp.mean(xi_x * error - eta_x * rhs_error, axis=-1) / jnp.where(selected, scale, 1.0)
     residual = jnp.where(selected, horizon * residual, 0.0)
     squared = residual**2

@@ -185,7 +185,11 @@ def build_parser() -> argparse.ArgumentParser:
                         "--counter_propagating_weight; both are rescaled together to mean 1 over training rows.")
     # Additional losses; a zero weight disables each one.
     parser.add_argument("--phase_mechanism_weight", type=float, default=0.0,
-                        help="Weight of the momentum-production loss on every family.")
+                        help="Weight of the momentum-production loss on --phase_mechanism_families rows.")
+    parser.add_argument("--phase_mechanism_families", nargs="+",
+                        default=[f.name.lower() for f in PhysicalFamilyId],
+                        choices=tuple(f.name.lower() for f in PhysicalFamilyId),
+                        help="Families whose rows enter the momentum-production loss.")
     parser.add_argument(
         "--translation_tangent_weight",
         type=float,
@@ -422,6 +426,9 @@ def build_loss_functions(
         if args.phase_mechanism_weight > 0.0:
             mechanism_loss, mechanism_count = compute_phase_mechanism_loss(
                 eta, xi, gxi_prediction, gxi, k_grid_jax, horizon=200.0,
+                sample_mask=jnp.isin(family, jnp.array([
+                    int(PhysicalFamilyId[name.upper()]) for name in args.phase_mechanism_families
+                ])),
             )
             mechanism_loss *= mechanism_count / full_batch_size
         return data_loss, mode_loss, tangent_loss, mechanism_loss, local_selected / full_batch_size, full_l2_loss, family_metrics
