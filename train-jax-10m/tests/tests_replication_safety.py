@@ -31,7 +31,7 @@ from util import (  # noqa: E402
     get_batches,
     replicate_pytree_from_host,
 )
-from checkpoint_util import WeightEMATrainState, save_checkpoint  # noqa: E402
+from checkpoint_util import WeightEMATrainState, batched_muon, save_checkpoint  # noqa: E402
 
 
 def _replica_payloads(value: jax.Array) -> list[np.ndarray]:
@@ -63,10 +63,28 @@ def main() -> int:
     test_device_backed_pytree_is_broadcast_identically()
     test_remainder_batches_preserve_rows_and_losses()
     test_weight_ema_preserves_raw_updates_and_checkpoint_continuity()
+    test_batched_muon_matches_independent_matrix_updates()
     print(
         f"[PASS] replicated state, bounded remainder batches, and weight EMA across {len(jax.local_devices())} device(s)"
     )
     return 0
+
+
+def test_batched_muon_matches_independent_matrix_updates() -> None:
+    shapes = ((8, 8), (8, 8), (12, 3), (12, 3), (3, 5), (5,))
+    params = [jax.random.normal(jax.random.key(i), shape) for i, shape in enumerate(shapes)]
+    for mask in ([p.ndim == 2 for p in params], [False] * len(params)):
+        base, batched = (optax.masked(tx, mask) for tx in (optax.contrib.scale_by_muon(), batched_muon()))
+        base_state, batched_state = base.init(params), batched.init(params)
+        step_base, step_batched = jax.jit(base.update), jax.jit(batched.update)
+        for step in range(3):
+            grads = [jnp.sin(p + step) for p in params]
+            expected, base_state = step_base(grads, base_state)
+            actual, batched_state = step_batched(grads, batched_state)
+            jax.tree.map(
+                lambda a, b: np.testing.assert_allclose(a, b, rtol=3e-5, atol=2e-6),
+                (expected, base_state), (actual, batched_state),
+            )
 
 
 def test_remainder_batches_preserve_rows_and_losses() -> None:

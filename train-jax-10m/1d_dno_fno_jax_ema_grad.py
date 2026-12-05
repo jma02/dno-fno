@@ -56,7 +56,9 @@ from mode_balanced_regularizer import compute_mode_balanced_loss  # noqa: E402
 
 from dno_net_v2 import CraigSulemBlock, CraigSulemDNO, DepthAwareMultiplier  # noqa: E402
 from fno1d import FNO1d, MLP1d  # noqa: E402
-from checkpoint_util import CheckpointMetadata, WeightEMATrainState, save_checkpoint, training_counter_values  # noqa: E402
+from checkpoint_util import (  # noqa: E402
+    CheckpointMetadata, WeightEMATrainState, batched_muon, save_checkpoint, training_counter_values,
+)
 
 
 def subsample_family_indices(
@@ -265,6 +267,21 @@ def build_parser() -> argparse.ArgumentParser:
 DepthFilters = tuple[jax.Array, jax.Array | None]
 
 
+def pack_filter_rows(depth: np.ndarray, n_devices: int, h_clip_max: float | None) -> np.ndarray:
+    shards = n_devices if depth.size % n_devices == 0 else 1
+    local_batch = depth.size // shards
+    if h_clip_max is not None and local_batch >= 16:
+        clipped = np.minimum(depth.reshape(shards, local_batch), np.float32(np.log(h_clip_max)))
+        groups = [np.unique(d, return_index=True, return_inverse=True)[1:] for d in clipped]
+        slots = 3 * local_batch // 4
+        if all(index.size <= slots for index, _ in groups):
+            return np.stack([
+                np.concatenate((np.pad(index, (0, slots - index.size)), inverse))
+                for index, inverse in groups
+            ]).astype(np.int32)
+    return np.empty((shards, 0), dtype=np.int32)
+
+
 def depth_filters(
     model: CraigSulemDNO, params: dict[str, Any], depth: jax.Array, nx: int,
 ) -> DepthFilters:
@@ -360,11 +377,19 @@ def build_loss_functions(
         family: jax.Array,
         *,
         row_weight: jax.Array | None = None,
+        filter_rows: jax.Array | None = None,
         collect_family_metrics: bool = False,
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, tuple[jax.Array, ...]]:
         eta, xi, gxi, batch_depth = map(training_dtype, (eta, xi, gxi, batch_depth))
         batch_targets = norm_targets_jax(gxi)
-        predictions, baseline = apply_model(
+        predict = apply_model
+        if cs_model is not None and filter_rows is not None and filter_rows.shape[-1]:
+            # Each shard carries its representative row IDs followed by a lookup in original batch order.
+            rows = filter_rows[0]
+            representatives, inverse = rows[:-eta.shape[0]], rows[-eta.shape[0]:]
+            filters = depth_filters(cs_model, current_params, batch_depth[representatives], nx)
+            predict = partial(apply_model, prepared_filters=jax.tree.map(lambda x: x[inverse], filters))
+        predictions, baseline = predict(
             {"params": current_params}, norm_inputs_jax(eta, xi), batch_depth, return_baseline=True,
         )
         pred_hat = jnp.fft.rfft(predictions, axis=1)
@@ -673,7 +698,7 @@ def main() -> None:
     update = optax.adamw(learning_rate=lr_schedule, b1=args.adam_b1, b2=args.adam_b2, weight_decay=args.weight_decay)
     if args.muon_lr > 0:
         update = optax.partition(
-            {"muon": optax.chain(optax.contrib.scale_by_muon(),
+            {"muon": optax.chain(batched_muon(),
                                  optax.scale_by_learning_rate(lambda step: lr_schedule(step) * args.muon_lr / args.lr)),
              "adamw": update},
             lambda tree: jax.tree.map(lambda x: "muon" if x.ndim == 2 else "adamw", tree),
@@ -730,6 +755,7 @@ def main() -> None:
         batch_depth: jax.Array,
         family: jax.Array,
         row_weight: jax.Array,
+        filter_rows: jax.Array,
         *,
         rollout_scheduled: bool,
         hadamard_scheduled: bool,
@@ -796,7 +822,7 @@ def main() -> None:
             current_params: FlatParams,
         ) -> tuple[jax.Array, dict[str, jax.Array]]:
             data_loss, mode_loss, tangent_loss, mechanism_loss, tangent_fraction, full_l2_loss, _ = compute_loss_components(
-                current_params, eta, xi, gxi, batch_depth, family, row_weight=row_weight,
+                current_params, eta, xi, gxi, batch_depth, family, row_weight=row_weight, filter_rows=filter_rows,
             )
             physics_loss = jnp.asarray(0.0, dtype=training_dtype)
             mode_weight = args.mode_balanced_weight * jnp.minimum(
@@ -886,7 +912,7 @@ def main() -> None:
             shard_map(
                 partial(train_step, rollout_scheduled=rollout_scheduled, hadamard_scheduled=hadamard_scheduled),
                 mesh=mesh,
-                in_specs=(P(), P(), partition, partition, partition, partition, partition, partition),
+                in_specs=(P(), P(), partition, partition, partition, partition, partition, partition, partition),
                 out_specs=(P(), P(), P()),
                 check_rep=False,
             )
@@ -985,10 +1011,10 @@ def main() -> None:
     )
     assert_pytree_replicated(training_state, name="training startup state")
 
-    def prefetch_batches(
+    def host_batches(
         indices: np.ndarray, rng: np.random.Generator | None
-    ) -> Iterator[tuple[jax.Array, ...]]:
-        batches = get_batches(
+    ) -> Iterator[tuple[np.ndarray, ...]]:
+        for eta, xi, gxi, depth, rows in get_batches(
             dataset["eta"],
             dataset["xi"],
             dataset["gxi"],
@@ -997,11 +1023,13 @@ def main() -> None:
             args.batch_size,
             rng,
             device_count=n_devices,
-        )
-        return device_prefetch(
-            ((*batch[:4], family_ids[batch[4]], row_weights[batch[4]]) for batch in batches),
-            sharding=data_sharding,
-        )
+        ):
+            batch = (eta, xi, gxi, depth, family_ids[rows], row_weights[rows])
+            if rng is None:
+                yield batch
+                continue
+            clip = model.h_clip_max if isinstance(model, CraigSulemDNO) and model.mult_layers > 1 else None
+            yield (*batch, pack_filter_rows(depth, n_devices, clip))
 
     seed_seq = np.random.SeedSequence(args.seed)
     epoch_seeds = seed_seq.spawn(args.epochs)
@@ -1015,7 +1043,7 @@ def main() -> None:
         val_batch_sizes: list[int] = []
         pending_val_losses: list[jax.Array] = []
         for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b, _) in enumerate(
-            prefetch_batches(val_indices, None)
+            device_prefetch(host_batches(val_indices, None), sharding=data_sharding)
         ):
             val_batch_sizes.append(int(eta_b.shape[0]))
             compiled_eval_step = eval_steps[
@@ -1116,12 +1144,12 @@ def main() -> None:
         hadamard_batch_evaluation_count = 0.0
         pending_train_metrics: list[tuple[jax.Array, dict[str, jax.Array], int]] = []
         train_bar = tqdm(
-            prefetch_batches(train_indices, epoch_rng),
+            device_prefetch(host_batches(train_indices, epoch_rng), sharding=data_sharding),
             total=train_steps_per_epoch,
             desc=f"Train {epoch:03d}",
             leave=False,
         )
-        for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b, weight_b) in enumerate(train_bar, 1):
+        for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b, weight_b, filter_rows) in enumerate(train_bar, 1):
             batch_size = int(eta_b.shape[0])
             step = epoch_start_step + batch_index - 1
             compiled_train_step = train_steps[
@@ -1132,7 +1160,7 @@ def main() -> None:
                 args.hadamard_weight > 0.0 and step % args.hadamard_interval == 0,
             ]
             training_state, batch_loss, batch_metrics = compiled_train_step(
-                training_state, train_rng, eta_b, xi_b, gxi_b, depth_b, family_b, weight_b,
+                training_state, train_rng, eta_b, xi_b, gxi_b, depth_b, family_b, weight_b, filter_rows,
             )
             pending_train_metrics.append((batch_loss, batch_metrics, batch_size))
             if len(pending_train_metrics) < args.metric_interval and batch_index < train_steps_per_epoch:

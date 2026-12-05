@@ -1,16 +1,51 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import optax
 from flax import struct
 from flax.training import checkpoints
 from flax.training import train_state
 import orbax.checkpoint as ocp
+
+
+def batched_muon() -> optax.GradientTransformation:
+    """Apply Optax Muon to equally shaped matrices together, with one norm per matrix."""
+    muon = optax.contrib.scale_by_muon()
+    matrix_update = cast(Callable[[jax.Array, Any], tuple[jax.Array, Any]], muon.update)
+
+    def update(updates: optax.Updates, state: Any, params: optax.Params | None = None) -> tuple[optax.Updates, Any]:
+        gradients, tree = jax.tree.flatten(updates)
+        if not gradients:
+            return muon.update(updates, state, params)
+        momenta = jax.tree.leaves(state.mu)
+        groups = defaultdict(list)
+        for i, grad in enumerate(gradients):
+            groups[grad.shape, grad.dtype].append(i)
+        axes = state._replace(count=None, mu=0, ns_coeffs=None)
+        grouped_update = jax.vmap(matrix_update, in_axes=(0, axes), out_axes=(0, axes))
+        next_state = state
+        for indices in groups.values():
+            if len(indices) == 1:
+                i = indices[0]
+                gradients[i], next_state = matrix_update(gradients[i], state._replace(mu=momenta[i]))
+                momenta[i] = next_state.mu
+            else:
+                group_grads = jnp.stack([gradients[i] for i in indices])
+                group_state = state._replace(mu=jnp.stack([momenta[i] for i in indices]))
+                group_updates, next_state = grouped_update(group_grads, group_state)
+                for i, delta, mu in zip(indices, group_updates, next_state.mu):
+                    gradients[i], momenta[i] = delta, mu
+        return tree.unflatten(gradients), next_state._replace(mu=tree.unflatten(momenta))
+
+    return optax.GradientTransformation(muon.init, update)
 
 
 class CheckpointMetadata(TypedDict):

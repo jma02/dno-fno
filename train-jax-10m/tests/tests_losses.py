@@ -286,6 +286,35 @@ def test_momentum_loss_is_universal() -> None:
     np.testing.assert_array_equal(jax.grad(lambda p: component(p, *relabeled)[3])(params), gradient)
 
 
+def test_duplicate_filter_depths_preserve_predictions_and_parameter_gradients() -> None:
+    nx = 32
+    model = CraigSulemDNO(width=8, n_blocks=2, nested_blocks=1, latent=2, mult_hidden=4,
+                          mult_layers=2, h_clip_max=0.5, surface_feature_scales=(1.,) * 7)
+    inputs = 0.03 * jax.random.normal(jax.random.key(45), (16, nx, 2), dtype=jnp.float32)
+    depth = jnp.log(jnp.asarray([0.2, 3.0, 0.4, 0.6] * 4, dtype=jnp.float32))[:, None]
+    packed = jnp.asarray(trainer.pack_filter_rows(np.asarray(depth), 1, model.h_clip_max))
+    assert packed.shape == (1, 12 + 16)
+    params = cast(dict[str, Any], model.init(jax.random.key(0), inputs, depth)["params"])
+    params["cs_block_0"]["phi_proj"]["kernel"] += 0.1
+    params["cs_block_1"]["gamma"] += 0.1
+    predict = trainer.build_apply_model(model)
+    ref = predict({"params": params}, inputs, depth)[..., 0]
+    args = trainer.build_parser().parse_args(["--dataset", "unused", "--norm", "scale"])
+    component, _ = trainer.build_loss_functions(
+        args, predict, nx, model.domain_length, {"feature_absmax": [1., 1.], "target_absmax": 1.},
+        jnp.float32, 1, cs_model=model,
+    )
+
+    def loss(p: dict[str, Any], targets: jax.Array, rows: jax.Array | None) -> jax.Array:
+        return component(p, inputs[..., 0], inputs[..., 1], targets, depth, jnp.ones(16), filter_rows=rows)[0]
+
+    assert loss(params, ref, packed) < 1e-6
+    evaluate = jax.jit(jax.value_and_grad(loss))
+    full, packed_result = [evaluate(params, ref + 0.1 * inputs[..., 1], rows) for rows in (None, packed)]
+    for a, b in zip(jax.tree.leaves(full), jax.tree.leaves(packed_result), strict=True):
+        np.testing.assert_allclose(a, b, rtol=2e-4, atol=2e-7)
+
+
 def test_packed_branches_preserve_native_values_and_gradients() -> None:
     nx, branches = 32, 2
     inputs = 0.05 * jax.random.normal(jax.random.PRNGKey(41), (2, nx, 2), dtype=jnp.float32)
