@@ -47,7 +47,7 @@ from solver.solvers.dno_series_jax import build_grid  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
 from solver.gen_data.pipeline.dno_target import compute_dno_target  # noqa: E402
 from solver.gen_data.pipeline.types import PhysicalFamilyId  # noqa: E402
-from solver.evals.model_rollout import rollout_surrogate  # noqa: E402
+from scripts.benchmark_surrogate_rhs import rollout_if_trial  # noqa: E402
 from hadamard_shape_regularizer import compute_hadamard_loss  # noqa: E402
 from translation_tangent_regularizer import (  # noqa: E402
     compute_phase_drift_loss, compute_phase_mechanism_loss, compute_translation_tangent_loss,
@@ -99,6 +99,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Hidden layers of the depth-aware Fourier-multiplier MLP.")
     parser.add_argument("--cs_mult_residual", action="store_true",
                         help="Residual connections between the multiplier MLP's hidden layers.")
+    parser.add_argument("--sparse_multiplier_grad", action="store_true",
+                        help="On ordinary updates, interpolate multiplier gradients every 8 modes above mode 192. "
+                             "Compute all forward filter values.")
     parser.add_argument("--cs_mult_scaled_inputs", action="store_true",
                         help="Feed the multiplier MLP log1p(k), log h, tanh(kh) and log1p(k tanh(kh)), each of order one, "
                         "instead of raw k, h, tanh(kh) and k tanh(kh).")
@@ -283,7 +286,7 @@ def pack_filter_rows(depth: np.ndarray, n_devices: int, h_clip_max: float | None
 
 
 def depth_filters(
-    model: CraigSulemDNO, params: dict[str, Any], depth: jax.Array, nx: int,
+    model: CraigSulemDNO, params: dict[str, Any], depth: jax.Array, nx: int, *, sparse_grad: bool = False,
 ) -> DepthFilters:
     multiplier = DepthAwareMultiplier(
         model.latent, model.domain_length, model.h_clip_max, model.mult_hidden, model.mult_layers,
@@ -293,10 +296,25 @@ def depth_filters(
     n_freq = nx // 2 + 1
 
     def filters(name: str, start: int) -> jax.Array:
-        return jnp.concatenate([
-            cast(jax.Array, multiplier.apply({"params": params[f"cs_block_{i}"][name]}, log_depth, n_freq))
-            for i in range(start, model.n_blocks)
-        ], axis=-1)
+        def evaluate(modes: jax.Array | None) -> jax.Array:
+            return jnp.concatenate([
+                cast(jax.Array, multiplier.apply({"params": params[f"cs_block_{i}"][name]}, log_depth, n_freq, modes))
+                for i in range(start, model.n_blocks)
+            ], axis=-1)
+
+        if not sparse_grad or n_freq <= 194:
+            return evaluate(None)
+        modes = np.arange(n_freq, dtype=np.int32)
+        keep = (modes <= 192) | (modes % 8 == 0) | (modes == n_freq - 1)
+        knots, between = modes[keep], modes[~keep]
+        sampled = evaluate(jnp.asarray(knots))
+        exact = jax.lax.stop_gradient(evaluate(jnp.asarray(between)))
+        right = np.searchsorted(knots, between)
+        alpha = jnp.asarray((between - knots[right - 1]) / (knots[right] - knots[right - 1]), sampled.dtype)
+        interp = sampled[:, right - 1] + alpha[None, :, None] * (sampled[:, right] - sampled[:, right - 1])
+        # Use the exact value at each frequency and interpolate its parameter derivative between knots.
+        exact = exact + (interp - jax.lax.stop_gradient(interp))
+        return jnp.concatenate((sampled, exact), axis=1)[:, np.argsort(np.r_[knots, between])]
 
     return (filters("m_shared", 0),
             filters("m_inner", model.n_blocks - model.nested_blocks) if model.nested_blocks else None)
@@ -378,6 +396,7 @@ def build_loss_functions(
         *,
         row_weight: jax.Array | None = None,
         filter_rows: jax.Array | None = None,
+        sparse_multiplier_grad: bool = False,
         collect_family_metrics: bool = False,
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, tuple[jax.Array, ...]]:
         eta, xi, gxi, batch_depth = map(training_dtype, (eta, xi, gxi, batch_depth))
@@ -387,8 +406,10 @@ def build_loss_functions(
             # Each shard carries its representative row IDs followed by a lookup in original batch order.
             rows = filter_rows[0]
             representatives, inverse = rows[:-eta.shape[0]], rows[-eta.shape[0]:]
-            filters = depth_filters(cs_model, current_params, batch_depth[representatives], nx)
+            filters = depth_filters(cs_model, current_params, batch_depth[representatives], nx, sparse_grad=sparse_multiplier_grad)
             predict = partial(apply_model, prepared_filters=jax.tree.map(lambda x: x[inverse], filters))
+        elif cs_model is not None and sparse_multiplier_grad:
+            predict = partial(apply_model, prepared_filters=depth_filters(cs_model, current_params, batch_depth, nx, sparse_grad=True))
         predictions, baseline = predict(
             {"params": current_params}, norm_inputs_jax(eta, xi), batch_depth, return_baseline=True,
         )
@@ -769,24 +790,29 @@ def main() -> None:
             def generate_rollout_batch(_: None) -> tuple[jax.Array, ...]:
                 frozen_params = jax.tree_util.tree_map(jax.lax.stop_gradient, current_state.params)
                 depth = jnp.exp(rollout_depth.astype(jnp.float64))
+                frozen_filters = (
+                    depth_filters(model, frozen_params, training_dtype(rollout_depth), nx)
+                    if isinstance(model, CraigSulemDNO) else None
+                )
 
                 def predict_frozen(eta_phys: jax.Array, xi_phys: jax.Array) -> jax.Array:
                     prediction = apply_model(
                         {"params": frozen_params},
                         norm_inputs_jax(training_dtype(eta_phys), training_dtype(xi_phys)),
-                        training_dtype(rollout_depth),
+                        training_dtype(rollout_depth), prepared_filters=frozen_filters,
                     )
                     physical = denorm_targets_jax(prediction)[..., 0].astype(jnp.float64)
                     return physical - jnp.mean(physical, axis=-1, keepdims=True)
 
-                trajectory = rollout_surrogate(
+                trajectory = rollout_if_trial(
                     ti.State(*map(lambda value: jax.lax.stop_gradient(value.astype(jnp.float64)), source_fields[:2])),
                     jnp.array([0.0, 0.01 * args.rollout_training_steps], dtype=jnp.float64),
-                    ti.make_solver_params(
+                    params=ti.make_solver_params(
                         nx, domain_length, depth,
                         filter_fraction=min(1.0, 128.0 * domain_length / (jnp.pi * nx)),
                     ),
-                    predict_frozen, substeps=args.rollout_training_steps,
+                    predict_gxi=predict_frozen, substeps=args.rollout_training_steps,
+                    carry_spectral=True, half_spectrum=True, local_if=True,
                 )
                 eta_new, xi_new = map(jax.lax.stop_gradient, (trajectory["eta"][-1], trajectory["xi"][-1]))
                 valid = jnp.all(jnp.isfinite(eta_new) & jnp.isfinite(xi_new) & (eta_new + depth > 0), axis=-1)
@@ -823,6 +849,7 @@ def main() -> None:
         ) -> tuple[jax.Array, dict[str, jax.Array]]:
             data_loss, mode_loss, tangent_loss, mechanism_loss, tangent_fraction, full_l2_loss, _ = compute_loss_components(
                 current_params, eta, xi, gxi, batch_depth, family, row_weight=row_weight, filter_rows=filter_rows,
+                sparse_multiplier_grad=args.sparse_multiplier_grad and not (rollout_scheduled or hadamard_scheduled),
             )
             physics_loss = jnp.asarray(0.0, dtype=training_dtype)
             mode_weight = args.mode_balanced_weight * jnp.minimum(

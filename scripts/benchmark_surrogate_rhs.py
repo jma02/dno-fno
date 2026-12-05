@@ -1,4 +1,4 @@
-"""Benchmark-only spectral adapter and shared FFT-packing trials."""
+"""Spectral Gauss–Legendre rollouts for benchmarking, evaluation and training targets."""
 
 from functools import partial
 from typing import Literal, cast

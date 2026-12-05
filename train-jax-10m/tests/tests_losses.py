@@ -29,6 +29,33 @@ jax.config.update("jax_enable_x64", True)
 trainer = import_module("1d_dno_fno_jax_ema_grad")
 
 
+def test_spectral_rollout_matches_training_endpoints_and_m6_targets() -> None:
+    from solver.evals.model_rollout import rollout_surrogate
+
+    nx, length = 64, 2 * np.pi
+    depth = jnp.array([[0.2], [2.0]])
+    # The noise excites the Nyquist mode and modes on both sides of the cutoff.
+    eta, xi = 0.005 * jax.random.normal(jax.random.key(45), (2, 2, nx), dtype=jnp.float64)
+    initial = trainer.ti.State(eta, xi + 0.3)
+    times = jnp.array([0.0, 0.1])
+    for fraction in (0.25, 1.0):
+        params = trainer.ti.make_solver_params(nx, length, depth, filter_fraction=fraction)
+
+        def predict(eta: jax.Array, xi: jax.Array) -> jax.Array:
+            return trainer.ti.linear_dno_action(xi, params.g0) + eta * xi
+
+        old = rollout_surrogate(initial, times, params, predict, substeps=10)
+        new = trainer.rollout_if_trial(initial, times, params=params, predict_gxi=predict, substeps=10,
+                                       carry_spectral=True, half_spectrum=True, local_if=True)
+        labels = []
+        for run in (old, new):
+            eta_end, xi_end = run["eta"][-1], run["xi"][-1]
+            labels.append(trainer.compute_dno_target(eta_end, xi_end, depth, nx=nx, length=length,
+                          dno_order=6, pad_factor=2, maximum_wavenumber=fraction * nx / 2)[-1])
+        for a, b in ((old["eta"], new["eta"]), (old["xi"], new["xi"]), tuple(labels)):
+            np.testing.assert_allclose(a, b, rtol=2e-12, atol=2e-14)
+
+
 def test_float32_fno_training_gradient() -> None:
     """Dataset-free test of the TPU numerical path; runs on CPU in the normal suite."""
     with jax.enable_x64(False), jax.default_matmul_precision("highest"):
@@ -313,6 +340,28 @@ def test_duplicate_filter_depths_preserve_predictions_and_parameter_gradients() 
     full, packed_result = [evaluate(params, ref + 0.1 * inputs[..., 1], rows) for rows in (None, packed)]
     for a, b in zip(jax.tree.leaves(full), jax.tree.leaves(packed_result), strict=True):
         np.testing.assert_allclose(a, b, rtol=2e-4, atol=2e-7)
+
+
+def test_sparse_multiplier_grad_preserves_values_and_interpolates_parameter_derivatives() -> None:
+    nx = 408  # The last interpolation interval runs from mode 200 to 204.
+    model = CraigSulemDNO(width=8, n_blocks=2, nested_blocks=1, latent=2, mult_hidden=4,
+                          mult_layers=2, mult_scaled_inputs=True, surface_feature_scales=(1.,) * 7)
+    depth = jnp.log(jnp.array([[0.3], [6.]], dtype=jnp.float32))
+    params = model.init(jax.random.key(4), jnp.zeros((2, nx, 2), jnp.float32), depth)["params"]
+    full = trainer.depth_filters(model, params, depth, nx)
+    sparse = trainer.depth_filters(model, params, depth, nx, sparse_grad=True)
+    for a, b in zip(jax.tree.leaves(full), jax.tree.leaves(sparse), strict=True):
+        np.testing.assert_allclose(a, b, rtol=2e-6, atol=2e-7)
+
+    def probe(p: dict[str, Any], sparse_grad: bool) -> jax.Array:
+        fields = jax.tree.leaves(trainer.depth_filters(model, p, depth, nx, sparse_grad=sparse_grad))
+        responses = jnp.concatenate(fields, axis=-1)
+        high = responses[:, 201] if sparse_grad else 0.75 * responses[:, 200] + 0.25 * responses[:, 204]
+        return jnp.sum(responses[:, 192] + high)
+
+    expected, actual = (jax.grad(probe)(params, sparse_grad) for sparse_grad in (False, True))
+    for a, b in zip(jax.tree.leaves(expected), jax.tree.leaves(actual), strict=True):
+        np.testing.assert_allclose(a, b, rtol=3e-5, atol=2e-6)
 
 
 def test_packed_branches_preserve_native_values_and_gradients() -> None:
