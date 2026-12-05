@@ -99,7 +99,6 @@ def compute_hadamard_loss(
     eta = eta_phys.astype(dtype)
     xi = xi_phys.astype(dtype)
     k_typed = k.astype(dtype)
-    depth = batch_depth_local.astype(dtype)
     batch_size = eta.shape[0]
     key_probe, key_eps = jax.random.split(rng)
 
@@ -115,7 +114,7 @@ def compute_hadamard_loss(
     def operator(eta: Array, xi: Array) -> Array:
         """Evaluate in physical units and subtract the output's spatial mean."""
         inputs = norm_inputs_fn(eta, xi)
-        predictions = apply_fn({"params": model_params}, inputs, depth)
+        predictions = apply_fn({"params": model_params}, inputs, batch_depth_local)
         gxi = denorm_targets_fn(predictions)[..., 0].astype(dtype)
         return gxi - jnp.mean(gxi, axis=-1, keepdims=True)
 

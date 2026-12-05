@@ -461,7 +461,7 @@ def build_loss_functions(
             model_params=current_params,
             eta_phys=eta.astype(training_dtype)[sample_indices],
             xi_phys=xi.astype(training_dtype)[sample_indices],
-            batch_depth_local=batch_depth.astype(training_dtype)[sample_indices].astype(jnp.float64),
+            batch_depth_local=batch_depth.astype(training_dtype)[sample_indices],
             norm_inputs_fn=norm_inputs_jax,
             denorm_targets_fn=denorm_targets_jax,
             k=k_grid_jax,
