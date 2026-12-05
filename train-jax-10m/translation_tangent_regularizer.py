@@ -5,7 +5,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from solver.solvers.time_integrator import _spectral_truncate_real, _spectral_upsample_real
+from solver.solvers.time_integrator import _spectral_upsample_real
 
 
 def _centered_error(prediction: jax.Array, target: jax.Array) -> tuple[jax.Array, jax.Array]:
@@ -38,25 +38,17 @@ def compute_phase_mechanism_loss(
     """
     nx, dtype = eta.shape[-1], eta.dtype
     error, target = _centered_error(gxi_prediction, gxi_target)
-    eta_hat, xi_hat = (
-        jnp.fft.rfft(field, axis=-1, norm="forward").at[..., -1].set(0)
-        for field in (eta, xi)
-    )
-    k_abs = jnp.abs(k[:nx // 2 + 1]).astype(dtype)
-    eta_x, xi_x = (
-        jnp.fft.irfft(1j * k_abs * spectrum, n=nx, norm="forward")
-        for spectrum in (eta_hat, xi_hat)
-    )
-    # Cancellation-free difference of the two dealiased xi equations, on the doubled grid.
-    padded = _spectral_upsample_real(jnp.stack((eta_x, xi_x, target, error), axis=1), 2 * nx)
-    eta_x_padded, xi_x_padded, target_padded, error_padded = (
-        padded[:, index] for index in range(4)
-    )
-    rhs_error = _spectral_truncate_real(
-        error_padded * (target_padded + eta_x_padded * xi_x_padded + 0.5 * error_padded)
-        / (1.0 + eta_x_padded**2), nx,
-    )
-    scale = jnp.sqrt(jnp.mean(eta**2, axis=-1) * jnp.mean(xi_x**2, axis=-1))
+    fields = jnp.stack((eta, xi, target), axis=0)
+    spectrum = jnp.fft.rfft(fields, axis=-1).at[..., -1].set(0)
+    ik = 1j * jnp.abs(k[:nx // 2 + 1]).astype(dtype)
+    padded_spectrum = jnp.concatenate((ik * spectrum[:2], spectrum[2:]), axis=0)
+    eta_x, xi_x, target = 2 * jnp.fft.irfft(padded_spectrum, n=2 * nx, axis=-1)
+    # Only the prediction error needs a backward FFT during training.
+    error = _spectral_upsample_real(error, 2 * nx)
+    # Both derivatives occupy only coarse-grid modes. Their inner products on the
+    # doubled grid implicitly project the other factor onto those same modes.
+    rhs_error = error * (target + eta_x * xi_x + 0.5 * error) / (1.0 + eta_x**2)
+    scale = jnp.sqrt(jnp.mean(eta**2, axis=-1) * jnp.mean(xi_x[:, ::2]**2, axis=-1))
     selected = scale > 1e-30
     if sample_mask is not None:
         selected = selected & sample_mask

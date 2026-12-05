@@ -262,28 +262,49 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+DepthFilters = tuple[jax.Array, jax.Array | None]
+
+
+def depth_filters(
+    model: CraigSulemDNO, params: dict[str, Any], depth: jax.Array, nx: int,
+) -> DepthFilters:
+    multiplier = DepthAwareMultiplier(
+        model.latent, model.domain_length, model.h_clip_max, model.mult_hidden, model.mult_layers,
+        model.mult_residual, model.mult_scaled_inputs, model.mult_depth_film,
+    )
+    log_depth = jnp.minimum(depth, jnp.log(model.h_clip_max))
+    n_freq = nx // 2 + 1
+
+    def filters(name: str, start: int) -> jax.Array:
+        return jnp.concatenate([
+            cast(jax.Array, multiplier.apply({"params": params[f"cs_block_{i}"][name]}, log_depth, n_freq))
+            for i in range(start, model.n_blocks)
+        ], axis=-1)
+
+    return (filters("m_shared", 0),
+            filters("m_inner", model.n_blocks - model.nested_blocks) if model.nested_blocks else None)
+
+
 def build_apply_model(
     model: CraigSulemDNO | FNO1d | MLP1d,
 ) -> Callable[..., Any]:
     def apply_model(variables: dict[str, Any], inputs: jax.Array, depth: jax.Array,
-                    *, return_baseline: bool = False) -> Any:
+                    *, return_baseline: bool = False, prepared_filters: DepthFilters | None = None) -> Any:
         if isinstance(model, MLP1d):
             return model.apply(variables, inputs, depth, return_baseline=return_baseline)
         if not isinstance(model, CraigSulemDNO):
             prediction = cast(jax.Array, model.apply(variables, inputs, depth))
             return (prediction, jnp.zeros_like(prediction)) if return_baseline else prediction
         nx = inputs.shape[1]
-        n_freq = nx // 2 + 1
-        multiplier_model = DepthAwareMultiplier(
-            model.latent, model.domain_length, model.h_clip_max, model.mult_hidden, model.mult_layers,
-            model.mult_residual, model.mult_scaled_inputs, model.mult_depth_film,
+        filters, inner_filters = (
+            depth_filters(model, variables["params"], depth, nx) if prepared_filters is None else prepared_filters
         )
 
         # Pack all branch groups into the last block's transforms.
         def intercept(next_fun: Any, call_args: tuple[Any, ...], call_kwargs: dict[str, Any],
                       context: nn.module.InterceptorContext) -> Any:
             if isinstance(context.module, CraigSulemBlock) and context.method_name == "__call__":
-                eta_features, xi_phys, log_depth = call_args
+                eta_features, xi_phys, _ = call_args
                 if context.module.name != f"cs_block_{model.n_blocks - 1}":
                     return jnp.zeros_like(xi_phys)
                 groups = [variables["params"][f"cs_block_{i}"] for i in range(model.n_blocks)]
@@ -292,19 +313,11 @@ def build_apply_model(
                 head_kernels = [group["phi_proj"]["kernel"] for group in groups[:ordinary_groups]]
                 weights = (eta_features @ jnp.concatenate(head_kernels, axis=-1)
                            if ordinary_groups else jnp.zeros((*eta_features.shape[:2], 0), dtype=eta_features.dtype))
-                filters = jnp.concatenate([
-                    cast(jax.Array, multiplier_model.apply({"params": group["m_shared"]}, log_depth, n_freq))
-                    for group in groups
-                ], axis=-1)
                 xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward")
                 filtered = jnp.fft.irfft(filters * xi_hat[..., None], n=nx, axis=1, norm="forward")
                 weighted = weights * filtered[..., :ordinary_branches]
-                if model.nested_blocks:
+                if inner_filters is not None:
                     nested_eta = call_kwargs["eta_norm"][..., None]
-                    inner_filters = jnp.concatenate([
-                        cast(jax.Array, multiplier_model.apply({"params": group["m_inner"]}, log_depth, n_freq))
-                        for group in groups[ordinary_groups:]
-                    ], axis=-1)
                     inner = jnp.fft.irfft(
                         inner_filters * jnp.fft.rfft(nested_eta * filtered[..., ordinary_branches:], axis=1, norm="forward"),
                         n=nx, axis=1, norm="forward",
@@ -325,6 +338,7 @@ def build_apply_model(
 def build_loss_functions(
     args: argparse.Namespace, apply_model: Callable[..., Any],
     nx: int, domain_length: float, stats: StatsDict, training_dtype: Any, n_devices: int,
+    *, cs_model: CraigSulemDNO | None = None,
 ) -> tuple[Callable[..., Any], Callable[..., jax.Array]]:
     norm_inputs_jax, norm_targets_jax, denorm_targets_jax = make_normalizers(
         stats, args.norm, dtype=np.dtype(training_dtype),
@@ -435,11 +449,11 @@ def build_loss_functions(
             tangent_loss = tangent_loss * shard_weight
         mechanism_loss = jnp.float32(0.0)
         if args.phase_mechanism_weight > 0.0:
+            families = {PhysicalFamilyId[name.upper()] for name in args.phase_mechanism_families}
+            mask = None if families == set(PhysicalFamilyId) else jnp.isin(family, jnp.array(sorted(families)))
             mechanism_loss, mechanism_count = compute_phase_mechanism_loss(
                 eta, xi, gxi_prediction, gxi, k_grid_jax, horizon=200.0,
-                sample_mask=jnp.isin(family, jnp.array([
-                    int(PhysicalFamilyId[name.upper()]) for name in args.phase_mechanism_families
-                ])),
+                sample_mask=mask,
             )
             mechanism_loss *= mechanism_count / full_batch_size
         return data_loss, mode_loss, tangent_loss, mechanism_loss, local_selected / full_batch_size, full_l2_loss, family_metrics
@@ -455,13 +469,19 @@ def build_loss_functions(
         sample_indices = jax.random.permutation(rng_perm, eta.shape[0])[
             :hadamard_microbatch_local
         ]
+        depth = batch_depth.astype(training_dtype)[sample_indices]
+        # All three applications share depth, so their filter gradients can be summed before the multiplier backward pass.
+        hadamard_apply = apply_model if cs_model is None else partial(
+            apply_model, prepared_filters=depth_filters(cs_model, current_params, depth, nx),
+        )
         return compute_hadamard_loss(
             rng=rng_probe,
-            apply_fn=apply_model,
+            apply_fn=hadamard_apply,
             model_params=current_params,
             eta_phys=eta.astype(training_dtype)[sample_indices],
             xi_phys=xi.astype(training_dtype)[sample_indices],
-            batch_depth_local=batch_depth.astype(training_dtype)[sample_indices],
+            # The analytic baseline uses FP64 depth. The learned filters above use training precision.
+            batch_depth_local=depth.astype(jnp.float64) if cs_model is not None else depth,
             norm_inputs_fn=norm_inputs_jax,
             denorm_targets_fn=denorm_targets_jax,
             k=k_grid_jax,
@@ -698,6 +718,7 @@ def main() -> None:
     )
     compute_loss_components, hadamard_loss_on_subset = build_loss_functions(
         args, apply_model, nx, domain_length, stats, training_dtype, n_devices,
+        cs_model=model if isinstance(model, CraigSulemDNO) else None,
     )
 
     def train_step(
@@ -709,13 +730,12 @@ def main() -> None:
         batch_depth: jax.Array,
         family: jax.Array,
         row_weight: jax.Array,
+        *,
+        rollout_scheduled: bool,
+        hadamard_scheduled: bool,
     ) -> tuple[WeightEMATrainState, jax.Array, dict[str, jax.Array]]:
         rollout_batch = None
         if args.rollout_training_weight > 0:
-            rollout_scheduled = (
-                (current_state.step >= (args.rollout_training_start_epoch - 1) * train_steps_per_epoch)
-                & (current_state.step % args.rollout_training_interval == 0)
-            )
             n_rollout = min(args.rollout_training_microbatch // n_devices, eta.shape[0])
             rollout_depth = batch_depth[:n_rollout]
             source_fields = (eta[:n_rollout], xi[:n_rollout], gxi[:n_rollout])
@@ -748,7 +768,8 @@ def main() -> None:
                 eta_new, xi_new, target_new = compute_dno_target(
                     jnp.where(valid[:, None], eta_new, source_fields[0]),
                     jnp.where(valid[:, None], xi_new, source_fields[1]), depth,
-                    nx=nx, length=domain_length, dno_order=6, pad_factor=8,
+                    # The recurrence truncates after every binary product, so 2x padding resolves each product.
+                    nx=nx, length=domain_length, dno_order=6, pad_factor=2,
                     maximum_wavenumber=128.0,
                 )
                 generated_fields = tuple(
@@ -826,8 +847,6 @@ def main() -> None:
                 metrics["phase_mechanism_loss"] = mechanism_loss
             if args.hadamard_weight > 0.0:
                 # Evaluate Hadamard on a small random subset, only on scheduled steps.
-                hadamard_scheduled = current_state.step % args.hadamard_interval == 0
-
                 rng_hadamard = jax.random.fold_in(
                     jax.random.fold_in(rng_key, jax.lax.axis_index("batch") * 53 + 127),
                     current_state.step,
@@ -863,9 +882,9 @@ def main() -> None:
 
     # Split divisible batches across GPUs; replicate tiny remainder batches instead.
     train_steps = {
-        partition: jax.jit(
+        (partition, rollout_scheduled, hadamard_scheduled): jax.jit(
             shard_map(
-                train_step,
+                partial(train_step, rollout_scheduled=rollout_scheduled, hadamard_scheduled=hadamard_scheduled),
                 mesh=mesh,
                 in_specs=(P(), P(), partition, partition, partition, partition, partition, partition),
                 out_specs=(P(), P(), P()),
@@ -873,6 +892,8 @@ def main() -> None:
             )
         )
         for partition in (P("batch"), P())
+        for rollout_scheduled in (False, True)
+        for hadamard_scheduled in (False, True)
     }
 
     # Validation uses fixed Hadamard samples/probes and takes no parameter gradients.
@@ -887,7 +908,7 @@ def main() -> None:
         family: jax.Array,
         *,
         run_hadamard: bool,
-    ) -> tuple[jax.Array, ...]:
+    ) -> jax.Array:
         hadamard_loss = jnp.float32(0.0)
         if args.hadamard_weight > 0.0 and run_hadamard:
             hadamard_loss = training_dtype(hadamard_loss_on_subset(
@@ -897,10 +918,10 @@ def main() -> None:
         data_loss, mode_loss, tangent_loss, mechanism_loss, tangent_fraction, full_l2_loss, family_metrics = compute_loss_components(
             current_params, eta, xi, gxi, batch_depth, family, collect_family_metrics=True,
         )
-        return jax.lax.pmean(
+        return jnp.stack(jax.lax.pmean(
             (data_loss, mode_loss, tangent_loss, hadamard_loss, tangent_fraction, full_l2_loss, mechanism_loss, *family_metrics),
             axis_name="batch",
-        )
+        ))
 
     eval_steps = {
         (partition, run_hadamard): jax.jit(
@@ -908,7 +929,7 @@ def main() -> None:
                 partial(eval_step, run_hadamard=run_hadamard),
                 mesh=mesh,
                 in_specs=(P(), P(), P(), partition, partition, partition, partition, partition),
-                out_specs=(P(),) * (7 + 5 * len(PhysicalFamilyId)),
+                out_specs=P(),
                 check_rep=False,
             )
         )
@@ -990,9 +1011,9 @@ def main() -> None:
 
     def evaluate_validation(current_params: FlatParams) -> dict[str, float]:
         # Full validation, fixed probes, and the same buffered metric reads as training.
-        val_batch_losses: list[tuple[float, ...]] = []
+        val_batch_losses: list[np.ndarray] = []
         val_batch_sizes: list[int] = []
-        pending_val_losses: list[tuple[jax.Array, ...]] = []
+        pending_val_losses: list[jax.Array] = []
         for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b, _) in enumerate(
             prefetch_batches(val_indices, None)
         ):
@@ -1007,12 +1028,12 @@ def main() -> None:
             )
             pending_val_losses.append(batch_val_losses)
             if len(pending_val_losses) == args.metric_interval:
-                val_batch_losses.extend(tuple(map(float, losses)) for losses in jax.device_get(pending_val_losses))
+                val_batch_losses.extend(jax.device_get(pending_val_losses))
                 pending_val_losses.clear()
         if pending_val_losses:
-            val_batch_losses.extend(tuple(map(float, losses)) for losses in jax.device_get(pending_val_losses))
+            val_batch_losses.extend(jax.device_get(pending_val_losses))
 
-        losses = np.asarray(val_batch_losses)
+        losses = np.asarray(val_batch_losses, dtype=np.float64)
         means = np.average(losses[:, :4], axis=0, weights=val_batch_sizes)
         tangent_counts = losses[:, 4] * val_batch_sizes
         means[2] = np.dot(losses[:, 2], tangent_counts) / max(tangent_counts.sum(), 1.0)
@@ -1102,7 +1123,14 @@ def main() -> None:
         )
         for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b, weight_b) in enumerate(train_bar, 1):
             batch_size = int(eta_b.shape[0])
-            compiled_train_step = train_steps[P("batch") if batch_size % n_devices == 0 else P()]
+            step = epoch_start_step + batch_index - 1
+            compiled_train_step = train_steps[
+                P("batch") if batch_size % n_devices == 0 else P(),
+                args.rollout_training_weight > 0.0
+                and step >= (args.rollout_training_start_epoch - 1) * train_steps_per_epoch
+                and step % args.rollout_training_interval == 0,
+                args.hadamard_weight > 0.0 and step % args.hadamard_interval == 0,
+            ]
             training_state, batch_loss, batch_metrics = compiled_train_step(
                 training_state, train_rng, eta_b, xi_b, gxi_b, depth_b, family_b, weight_b,
             )
