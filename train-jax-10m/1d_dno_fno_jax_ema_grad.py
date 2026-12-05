@@ -493,7 +493,9 @@ def main() -> None:
         if args.model != "fno" or args.hadamard_weight > 0 or args.rollout_training_weight > 0:
             parser.error("TPU training supports FNO without the float64 Hadamard or rollout losses. "
                          "Use a GPU for the G0+G1 models and the full paper recipe.")
-        jax.config.update("jax_default_matmul_precision", "highest")
+    # Full-precision matmuls on every backend: by the end of an epoch TF32 rounding in the network is as large as the
+    # data residual, and the TF32 gradient decorrelates from the exact one (experiments-2026-12-05.md, 00:10).
+    jax.config.update("jax_default_matmul_precision", "highest")
     jax.config.update("jax_enable_x64", backend != "tpu")
     devices = jax.local_devices()
     n_devices = len(devices)
