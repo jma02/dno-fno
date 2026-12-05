@@ -99,17 +99,20 @@ def hero_network(loaded: Any, log_depth: jax.Array) -> tuple[jax.Array, ...]:
     multiplier = DepthAwareMultiplier(model.latent, model.domain_length, model.h_clip_max, model.mult_hidden, model.mult_layers,
                                       model.mult_residual, model.mult_scaled_inputs, model.mult_depth_film)
     ordinary = model.n_blocks - model.nested_blocks
-    filters = jnp.concatenate([multiplier.apply({"params": params[f"cs_block_{i}"]["m_shared"]}, log_h, nx // 2 + 1)
-                               for i in range(model.n_blocks)], axis=-1)[0].T
-    inner = jnp.concatenate([multiplier.apply({"params": params[f"cs_block_{i}"]["m_inner"]}, log_h, nx // 2 + 1)
-                             for i in range(ordinary, model.n_blocks)], axis=-1)[0].T
+    # The depth tables are computed once per case, so full-precision GEMMs cost nothing per step; XLA's default TF32
+    # GEMMs put errors into the multipliers as large as the model's own Tanaka error (experiments-2026-12-04.md, 23:04).
+    with jax.default_matmul_precision("highest"):
+        filters = jnp.concatenate([multiplier.apply({"params": params[f"cs_block_{i}"]["m_shared"]}, log_h,
+                                                    nx // 2 + 1) for i in range(model.n_blocks)], axis=-1)[0].T
+        inner = jnp.concatenate([multiplier.apply({"params": params[f"cs_block_{i}"]["m_inner"]}, log_h, nx // 2 + 1)
+                                 for i in range(ordinary, model.n_blocks)], axis=-1)[0].T
+        context_k, context_log_h = jnp.broadcast_arrays(k[None, :], log_h)
+        conditioning = jnp.stack((jnp.log1p(context_k), context_log_h, jnp.tanh(jnp.exp(context_log_h) * context_k)),
+                                 axis=-1)
+        hidden = nn.tanh(conditioning @ params["eta_context_hidden"]["kernel"] + params["eta_context_hidden"]["bias"])
+        context = 0.1 * nn.tanh(hidden @ params["eta_context_out"]["kernel"] + params["eta_context_out"]["bias"])
     # Depth-free weights concatenate on the host, so the function traces in log_depth (jit per depth).
     gamma = np.concatenate([params[f"cs_block_{i}"]["gamma"] for i in range(ordinary, model.n_blocks)])
-    context_k, context_log_h = jnp.broadcast_arrays(k[None, :], log_h)
-    conditioning = jnp.stack((jnp.log1p(context_k), context_log_h, jnp.tanh(jnp.exp(context_log_h) * context_k)),
-                             axis=-1)
-    hidden = nn.tanh(conditioning @ params["eta_context_hidden"]["kernel"] + params["eta_context_hidden"]["bias"])
-    context = 0.1 * nn.tanh(hidden @ params["eta_context_out"]["kernel"] + params["eta_context_out"]["bias"])
     head = np.concatenate([params[f"cs_block_{i}"]["phi_proj"]["kernel"] for i in range(ordinary)], axis=-1)
     mix16, head16, (mix_scale, head_scale) = pack_tail_weights(params["eta_feat_mix"]["kernel"], head)
     scales = np.asarray(loaded.stats["feature_absmax"], dtype=np.float32)

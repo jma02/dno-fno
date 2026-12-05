@@ -14,7 +14,8 @@
 // their own grid barrier (inverse field FFTs, trunk head, context/nested filters, trunk tail and branch weights,
 // branch forward FFTs) while the solver CTAs form the analytic M1 term, which then adds the per-pair branch
 // spectra before its Bernoulli transform. The trunk arithmetic follows scripts/dno_trunk_head.cu (TF32 MMA with
-// XLA's GELU); the FP32 FFTs are radix-4 Stockham transforms, so the result is not bit-identical.
+// XLA's GELU), except that the feature projection, context projection and context expansion use 3xTF32 (FP32
+// accuracy); the FP32 FFTs are radix-4 Stockham transforms, so the result is not bit-identical.
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cstdint>
@@ -514,6 +515,18 @@ __device__ __forceinline__ void mma_tf32(float (&d)[4], const uint32_t (&a)[4], 
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
 
+// FP32-accurate products on TF32 tensor cores: x = hi + lo with both parts TF32, and
+// d += a_lo b_hi + a_hi b_lo + a_hi b_hi (the dropped a_lo b_lo is ~2^-22 relative). Plain TF32 here let the
+// rounding error reach the size of the model's own Tanaka error (experiments-2026-12-04.md, 22:32 and 23:04).
+__device__ __forceinline__ uint32_t tf32_lo(float x, uint32_t hi) { return tf32(__fsub_rn(x, __uint_as_float(hi))); }
+
+__device__ __forceinline__ void mma_tf32x3(float (&d)[4], const uint32_t (&ah)[4], const uint32_t (&al)[4],
+                                           uint32_t bh0, uint32_t bh1, uint32_t bl0, uint32_t bl1) {
+    mma_tf32(d, al, bh0, bh1);
+    mma_tf32(d, ah, bl0, bl1);
+    mma_tf32(d, ah, bh0, bh1);
+}
+
 // XLA's fast F32 tanh, as emitted inside its GELU fusions (scripts/dno_trunk_head.cu).
 // The denominator lies in [0.0049, 1], where div.approx (n * rcp(d)) equals XLA's div.full bit for bit.
 // An A100 or H100 uses the hardware tanh.approx instead: 3.3 (A100) and 2.4 (H100) us per right-hand side faster,
@@ -571,9 +584,9 @@ __device__ __forceinline__ void ldmatrix_x4(uint32_t (&a)[4], const uint32_t* ad
                  : "r"(static_cast<uint32_t>(__cvta_generic_to_shared(address))));
 }
 
-// TF32 A fragment of the scaled surface features of 16 points of a stage: rows g, g+8; columns t, t+4.
+// TF32 hi and lo A fragments of the scaled surface features of 16 points of a stage: rows g, g+8; columns t, t+4.
 __device__ __forceinline__ void feature_fragment(const Params& P, const NetShared& sn, int s, int x0,
-                                                 uint32_t (&a)[4]) {
+                                                 uint32_t (&a)[4], uint32_t (&al)[4]) {
     const int lane = threadIdx.x % 32, g = lane / 4, t = lane % 4;
     for (int i = 0; i < 4; ++i) {
         const int x = x0 + g + 8 * (i % 2), k = t + 4 * (i / 2);
@@ -589,6 +602,7 @@ __device__ __forceinline__ void feature_fragment(const Params& P, const NetShare
             value = __fmul_rn(value, sn.consts[2 + k]);
         }
         a[i] = tf32(value);
+        al[i] = tf32_lo(value, a[i]);
     }
 }
 
@@ -709,19 +723,28 @@ __device__ void network(const Params& P, NetShared& sn) {
     }
     // Optimized per-warp weight fragments: mix tiles warp and warp + 10, head tile warp % 4 (warps 0-7).
     uint4 mix_raw[2][5], head_raw[5];
-    uint32_t wp[2][2], we[2][2], wc[4][2];
+    uint32_t wp[2][2], we[2][2], wc[4][2], wpl[2][2], wel[2][2], wcl[4][2];  // TF32 hi and lo parts
     for (int tt = 0; tt < 2; ++tt) {
         const int tile = warp + 10 * tt, n = 8 * tile + gi;
         for (int c = 0; c < 5; ++c) mix_raw[tt][c] = __ldg(P.mix16 + (tile * 5 + c) * 32 + lane);
-        wp[tt][0] = tf32(__ldg(P.wproj + t * WIDTH + n));
-        wp[tt][1] = tf32(t + 4 < NFEAT ? __ldg(P.wproj + (t + 4) * WIDTH + n) : 0.0f);
-        we[tt][0] = tf32(__ldg(P.wexp + t * WIDTH + n));
-        we[tt][1] = tf32(__ldg(P.wexp + (t + 4) * WIDTH + n));
+        const float p0 = __ldg(P.wproj + t * WIDTH + n), p1 = t + 4 < NFEAT ? __ldg(P.wproj + (t + 4) * WIDTH + n) : 0.0f;
+        const float e0 = __ldg(P.wexp + t * WIDTH + n), e1 = __ldg(P.wexp + (t + 4) * WIDTH + n);
+        wp[tt][0] = tf32(p0);
+        wp[tt][1] = tf32(p1);
+        we[tt][0] = tf32(e0);
+        we[tt][1] = tf32(e1);
+        wpl[tt][0] = tf32_lo(p0, wp[tt][0]);
+        wpl[tt][1] = tf32_lo(p1, wp[tt][1]);
+        wel[tt][0] = tf32_lo(e0, we[tt][0]);
+        wel[tt][1] = tf32_lo(e1, we[tt][1]);
     }
     for (int st = 0; st < 4; ++st) {
         const int k = 32 * (warp % 5) + 8 * st;
-        wc[st][0] = tf32(__ldg(P.wcin + (k + t) * NCTX + gi));
-        wc[st][1] = tf32(__ldg(P.wcin + (k + t + 4) * NCTX + gi));
+        const float c0 = __ldg(P.wcin + (k + t) * NCTX + gi), c1 = __ldg(P.wcin + (k + t + 4) * NCTX + gi);
+        wc[st][0] = tf32(c0);
+        wc[st][1] = tf32(c1);
+        wcl[st][0] = tf32_lo(c0, wc[st][0]);
+        wcl[st][1] = tf32_lo(c1, wc[st][1]);
     }
     if (warp < 8)
         for (int c = 0; c < 5; ++c) head_raw[c] = __ldg(P.head16 + (warp % 4 * 5 + c) * 32 + lane);
@@ -793,11 +816,11 @@ __device__ void network(const Params& P, NetShared& sn) {
             }
             __syncthreads();
             for (int s = 0; s < 2; ++s) {
-                uint32_t a[4];
-                feature_fragment(P, sn, s, x0, a);
+                uint32_t a[4], al[4];
+                feature_fragment(P, sn, s, x0, a, al);
                 for (int tt = 0; tt < 2; ++tt) {
                     float d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                    mma_tf32(d, a, wp[tt][0], wp[tt][1]);
+                    mma_tf32x3(d, a, al, wp[tt][0], wp[tt][1], wpl[tt][0], wpl[tt][1]);
                     const int c0 = 8 * (warp + 10 * tt) + 2 * t;
                     for (int i = 0; i < 4; ++i) {
                         h1[s][tt][i] = xla_gelu(d[i]);
@@ -812,10 +835,14 @@ __device__ void network(const Params& P, NetShared& sn) {
                 float context[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 #pragma unroll
                 for (int st = 0; st < 4; ++st) {
-                    uint32_t ah[4];
+                    uint32_t ah[4], al[4];
                     ldmatrix_x4(ah, &sn.h2[s][lr][32 * kc + 8 * st + lc]);
-                    for (int i = 0; i < 4; ++i) ah[i] = tf32(__uint_as_float(ah[i]));
-                    mma_tf32(context, ah, wc[st][0], wc[st][1]);
+                    for (int i = 0; i < 4; ++i) {
+                        const float value = __uint_as_float(ah[i]);
+                        ah[i] = tf32(value);
+                        al[i] = tf32_lo(value, ah[i]);
+                    }
+                    mma_tf32x3(context, ah, al, wc[st][0], wc[st][1], wcl[st][0], wcl[st][1]);
                 }
                 for (int i = 0; i < 4; ++i) sn.part[warp][i][lane] = context[i];
             }
@@ -892,14 +919,17 @@ __device__ void network(const Params& P, NetShared& sn) {
                     if (column < NORD) fv[i] = __ldcg(P.fld + ((warp / 4) * NORD + column) * NPTS + x0 + gi + 8 * (i / 2));
                 }
             for (int s = 0; s < 2; ++s) {
-                uint32_t ac[4];
-                for (int i = 0; i < 4; ++i)
-                    ac[i] = tf32(__fmul_rn(__ldcg(P.ctxout + (s * NCTX + t + 4 * (i / 2)) * NPTS + x0 + gi + 8 * (i % 2)),
-                                           1.0f / NPTS));
+                uint32_t ac[4], acl[4];
+                for (int i = 0; i < 4; ++i) {
+                    const float value = __fmul_rn(
+                        __ldcg(P.ctxout + (s * NCTX + t + 4 * (i / 2)) * NPTS + x0 + gi + 8 * (i % 2)), 1.0f / NPTS);
+                    ac[i] = tf32(value);
+                    acl[i] = tf32_lo(value, ac[i]);
+                }
                 for (int tt = 0; tt < 2; ++tt) {
                     const int c0 = 8 * (warp + 10 * tt) + 2 * t;
                     float de[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                    mma_tf32(de, ac, we[tt][0], we[tt][1]);
+                    mma_tf32x3(de, ac, acl, we[tt][0], we[tt][1], wel[tt][0], wel[tt][1]);
                     for (int i = 0; i < 4; ++i)
                         sn.a16[s][gi + 8 * (i / 2)][kslot(c0 + i % 2)] =
                             __float2half_rn(__uint_as_float(tf32(__fadd_rn(h1[s][tt][i], de[i]))));
