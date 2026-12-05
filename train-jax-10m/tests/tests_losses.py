@@ -342,28 +342,6 @@ def test_duplicate_filter_depths_preserve_predictions_and_parameter_gradients() 
         np.testing.assert_allclose(a, b, rtol=2e-4, atol=2e-7)
 
 
-def test_sparse_multiplier_grad_preserves_values_and_interpolates_parameter_derivatives() -> None:
-    nx = 408  # The last interpolation interval runs from mode 200 to 204.
-    model = CraigSulemDNO(width=8, n_blocks=2, nested_blocks=1, latent=2, mult_hidden=4,
-                          mult_layers=2, mult_scaled_inputs=True, surface_feature_scales=(1.,) * 7)
-    depth = jnp.log(jnp.array([[0.3], [6.]], dtype=jnp.float32))
-    params = model.init(jax.random.key(4), jnp.zeros((2, nx, 2), jnp.float32), depth)["params"]
-    full = trainer.depth_filters(model, params, depth, nx)
-    sparse = trainer.depth_filters(model, params, depth, nx, sparse_grad=True)
-    for a, b in zip(jax.tree.leaves(full), jax.tree.leaves(sparse), strict=True):
-        np.testing.assert_allclose(a, b, rtol=2e-6, atol=2e-7)
-
-    def probe(p: dict[str, Any], sparse_grad: bool) -> jax.Array:
-        fields = jax.tree.leaves(trainer.depth_filters(model, p, depth, nx, sparse_grad=sparse_grad))
-        responses = jnp.concatenate(fields, axis=-1)
-        high = responses[:, 201] if sparse_grad else 0.75 * responses[:, 200] + 0.25 * responses[:, 204]
-        return jnp.sum(responses[:, 192] + high)
-
-    expected, actual = (jax.grad(probe)(params, sparse_grad) for sparse_grad in (False, True))
-    for a, b in zip(jax.tree.leaves(expected), jax.tree.leaves(actual), strict=True):
-        np.testing.assert_allclose(a, b, rtol=3e-5, atol=2e-6)
-
-
 def test_packed_branches_preserve_native_values_and_gradients() -> None:
     nx, branches = 32, 2
     inputs = 0.05 * jax.random.normal(jax.random.PRNGKey(41), (2, nx, 2), dtype=jnp.float32)

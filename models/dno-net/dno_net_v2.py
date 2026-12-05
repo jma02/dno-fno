@@ -34,10 +34,10 @@ class DepthAwareMultiplier(nn.Module):
     depth_film: bool = False
 
     @nn.compact
-    def __call__(self, depth: jnp.ndarray, n_freq: int, modes: jnp.ndarray | None = None) -> jnp.ndarray:
+    def __call__(self, depth: jnp.ndarray, n_freq: int) -> jnp.ndarray:
         log_h = jnp.minimum(depth, jnp.log(self.h_clip_max))
         h = jnp.exp(log_h)
-        k = (2.0 * jnp.pi / self.domain_length) * (jnp.arange(n_freq) if modes is None else modes)
+        k = (2.0 * jnp.pi / self.domain_length) * jnp.arange(n_freq)
         k, h = jnp.broadcast_arrays(k[None, :], h)
         kh = h * k
         if self.scaled_inputs:
