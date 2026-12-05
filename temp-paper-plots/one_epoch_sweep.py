@@ -60,6 +60,11 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     timing = json.loads((ROOT / f"outputs/final_paper_timing_ada_T200_lag/ada_{family}.json").read_text())
     seconds = {("model" if name.startswith("fourier") else name.split("_")[0]): float(np.median(record["seconds"]))
                for name, record in timing["families"][family]["methods"].items()}
+    # carbs_045's hero kernel on 380a7f1 (full-precision depth tables, 3xTF32 head), as a multiple of M3 timed with it.
+    kernel = {("M3" if name.startswith("M3") else "model"): float(np.median(record["seconds"])) for name, record in
+              json.loads((ROOT / f"outputs/s004_c45_had0_timing_ada_T200_380a7f1/ada_{family}.json").read_text())
+              ["families"][family]["methods"].items()}
+    seconds["model"] = seconds["M3"] * kernel["model"] / kernel["M3"]
     sweep = PANEL / f"classical/{family}.json"
     m3 = errors(sweep, "3")
     classical = {order: (seconds[f"M{order}"], geomean_ratio(errors(sweep, str(order)), m3)) for order in ORDERS}
