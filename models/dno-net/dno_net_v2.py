@@ -15,6 +15,19 @@ LOG_DEPTH_SCALE = 5.0  # log h runs from about -4.8 (shallowest JONSWAP/TMA dept
 FILM_EMBED = 32  # Width of the depth embedding behind the multiplier networks' FiLM layers.
 
 
+def multiplier_features(log_h: jnp.ndarray, n_freq: int, domain_length: float, scaled_inputs: bool) -> jnp.ndarray:
+    """Inputs of the multiplier networks at every wavenumber: (batch, frequency, 4) from clipped log depth (batch, 1)."""
+    h = jnp.exp(log_h)
+    k = (2.0 * jnp.pi / domain_length) * jnp.arange(n_freq)
+    k, h = jnp.broadcast_arrays(k[None, :], h)
+    kh = h * k
+    if scaled_inputs:
+        log_k_max = jnp.log1p(2.0 * jnp.pi / domain_length * (n_freq - 1))
+        return jnp.stack([jnp.log1p(k) / log_k_max, jnp.log(h) / LOG_DEPTH_SCALE, jnp.tanh(kh),
+                          jnp.log1p(k * jnp.tanh(kh)) / log_k_max], axis=-1)
+    return jnp.stack([k, h, jnp.tanh(kh), k * jnp.tanh(kh)], axis=-1)
+
+
 class DepthAwareMultiplier(nn.Module):
     """Learn a real Fourier multiplier for each wavenumber and branch.
 
@@ -36,16 +49,7 @@ class DepthAwareMultiplier(nn.Module):
     @nn.compact
     def __call__(self, depth: jnp.ndarray, n_freq: int) -> jnp.ndarray:
         log_h = jnp.minimum(depth, jnp.log(self.h_clip_max))
-        h = jnp.exp(log_h)
-        k = (2.0 * jnp.pi / self.domain_length) * jnp.arange(n_freq)
-        k, h = jnp.broadcast_arrays(k[None, :], h)
-        kh = h * k
-        if self.scaled_inputs:
-            log_k_max = jnp.log1p(2.0 * jnp.pi / self.domain_length * (n_freq - 1))
-            features = jnp.stack([jnp.log1p(k) / log_k_max, jnp.log(h) / LOG_DEPTH_SCALE, jnp.tanh(kh),
-                                  jnp.log1p(k * jnp.tanh(kh)) / log_k_max], axis=-1)
-        else:
-            features = jnp.stack([k, h, jnp.tanh(kh), k * jnp.tanh(kh)], axis=-1)
+        features = multiplier_features(log_h, n_freq, self.domain_length, self.scaled_inputs)
         # Random biases spread the embedding's tanh units over the depth range; zero biases would make every unit odd
         # in log h about h = 1.
         embedding = nn.tanh(nn.Dense(FILM_EMBED, name="film_embed", bias_init=nn.initializers.normal(1.0))(

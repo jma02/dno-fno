@@ -54,8 +54,9 @@ from translation_tangent_regularizer import (  # noqa: E402
 )
 from mode_balanced_regularizer import compute_mode_balanced_loss  # noqa: E402
 
-from dno_net_v2 import CraigSulemBlock, CraigSulemDNO, DepthAwareMultiplier  # noqa: E402
+from dno_net_v2 import CraigSulemBlock, CraigSulemDNO, DepthAwareMultiplier, multiplier_features  # noqa: E402
 from fno1d import FNO1d, MLP1d  # noqa: E402
+from fused_multiplier import fused_multipliers, register as register_fused_multiplier  # noqa: E402
 from checkpoint_util import (  # noqa: E402
     CheckpointMetadata, WeightEMATrainState, batched_muon, save_checkpoint, training_counter_values,
 )
@@ -105,6 +106,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cs_mult_depth_film", action="store_true",
                         help="Depth FiLM in the multiplier MLP: a log-h embedding scales and shifts every hidden "
                         "layer's pre-activation (zero-initialized).")
+    parser.add_argument("--cs_fused_multiplier", action="store_true",
+                        help="Run the multiplier MLPs through the fused CUDA kernels in fused_multiplier.cu "
+                        "(residual, width 320, 4 branches, no FiLM).")
     parser.add_argument("--cs_context_hidden", type=int, default=None,
                         help="Hidden size of the depth-conditioned context-filter MLP (once per depth at inference); defaults to --cs_surface_context_width.")
     parser.add_argument("--norm", choices=("minmax", "scale"), default="minmax")
@@ -283,14 +287,22 @@ def pack_filter_rows(depth: np.ndarray, n_devices: int, h_clip_max: float | None
 
 
 def depth_filters(
-    model: CraigSulemDNO, params: dict[str, Any], depth: jax.Array, nx: int,
+    model: CraigSulemDNO, params: dict[str, Any], depth: jax.Array, nx: int, *, fused: bool = False,
 ) -> DepthFilters:
+    log_depth = jnp.minimum(depth, jnp.log(model.h_clip_max))
+    n_freq = nx // 2 + 1
+    if fused:
+        features = multiplier_features(log_depth, n_freq, model.domain_length, model.mult_scaled_inputs)
+        mlps = ([params[f"cs_block_{i}"]["m_shared"] for i in range(model.n_blocks)]
+                + [params[f"cs_block_{i}"]["m_inner"] for i in range(model.n_blocks - model.nested_blocks, model.n_blocks)])
+        stacked = fused_multipliers(mlps, features.reshape(-1, features.shape[-1]).astype(jnp.float32))
+        stacked = stacked.reshape(*features.shape[:2], -1)
+        shared = model.n_blocks * model.latent
+        return stacked[..., :shared], stacked[..., shared:] if model.nested_blocks else None
     multiplier = DepthAwareMultiplier(
         model.latent, model.domain_length, model.h_clip_max, model.mult_hidden, model.mult_layers,
         model.mult_residual, model.mult_scaled_inputs, model.mult_depth_film,
     )
-    log_depth = jnp.minimum(depth, jnp.log(model.h_clip_max))
-    n_freq = nx // 2 + 1
 
     def filters(name: str, start: int) -> jax.Array:
         return jnp.concatenate([
@@ -303,7 +315,7 @@ def depth_filters(
 
 
 def build_apply_model(
-    model: CraigSulemDNO | FNO1d | MLP1d,
+    model: CraigSulemDNO | FNO1d | MLP1d, fused_multiplier: bool = False,
 ) -> Callable[..., Any]:
     def apply_model(variables: dict[str, Any], inputs: jax.Array, depth: jax.Array,
                     *, return_baseline: bool = False, prepared_filters: DepthFilters | None = None) -> Any:
@@ -314,7 +326,8 @@ def build_apply_model(
             return (prediction, jnp.zeros_like(prediction)) if return_baseline else prediction
         nx = inputs.shape[1]
         filters, inner_filters = (
-            depth_filters(model, variables["params"], depth, nx) if prepared_filters is None else prepared_filters
+            depth_filters(model, variables["params"], depth, nx, fused=fused_multiplier)
+            if prepared_filters is None else prepared_filters
         )
 
         # Pack all branch groups into the last block's transforms.
@@ -387,7 +400,8 @@ def build_loss_functions(
             # Each shard carries its representative row IDs followed by a lookup in original batch order.
             rows = filter_rows[0]
             representatives, inverse = rows[:-eta.shape[0]], rows[-eta.shape[0]:]
-            filters = depth_filters(cs_model, current_params, batch_depth[representatives], nx)
+            filters = depth_filters(cs_model, current_params, batch_depth[representatives], nx,
+                                    fused=args.cs_fused_multiplier)
             predict = partial(apply_model, prepared_filters=jax.tree.map(lambda x: x[inverse], filters))
         predictions, baseline = predict(
             {"params": current_params}, norm_inputs_jax(eta, xi), batch_depth, return_baseline=True,
@@ -497,7 +511,8 @@ def build_loss_functions(
         depth = batch_depth.astype(training_dtype)[sample_indices]
         # All three applications share depth, so their filter gradients can be summed before the multiplier backward pass.
         hadamard_apply = apply_model if cs_model is None else partial(
-            apply_model, prepared_filters=depth_filters(cs_model, current_params, depth, nx),
+            apply_model, prepared_filters=depth_filters(cs_model, current_params, depth, nx,
+                                                        fused=args.cs_fused_multiplier),
         )
         return compute_hadamard_loss(
             rng=rng_probe,
@@ -538,6 +553,12 @@ def main() -> None:
         if args.model != "fno" or args.hadamard_weight > 0 or args.rollout_training_weight > 0:
             parser.error("TPU training supports FNO without the float64 Hadamard or rollout losses. "
                          "Use a GPU for the G0+G1 models and the full paper recipe.")
+    if args.cs_fused_multiplier:
+        if (backend != "gpu" or args.model != "cs_dno" or not args.cs_mult_residual or args.cs_mult_depth_film
+                or args.cs_mult_hidden != 320 or args.latent != 4 or args.cs_mult_layers < 2):
+            parser.error("--cs_fused_multiplier needs a GPU, cs_dno, --cs_mult_residual without FiLM, "
+                         "--cs_mult_hidden 320, --latent 4 and --cs_mult_layers >= 2")
+        register_fused_multiplier()
     # Full-precision matmuls on every backend: by the end of an epoch TF32 rounding in the network is as large as the
     # data residual, and the TF32 gradient decorrelates from the exact one (experiments-2026-12-05.md, 00:10).
     jax.config.update("jax_default_matmul_precision", "highest")
@@ -670,7 +691,7 @@ def main() -> None:
             jnp.zeros((1, 1), dtype=training_dtype),
         )["params"]
 
-    apply_model = build_apply_model(model)
+    apply_model = build_apply_model(model, args.cs_fused_multiplier)
 
     schedule_steps = schedule_epochs * train_steps_per_epoch
     if args.lr_warmup_steps > 0:
@@ -770,7 +791,8 @@ def main() -> None:
                 frozen_params = jax.tree_util.tree_map(jax.lax.stop_gradient, current_state.params)
                 depth = jnp.exp(rollout_depth.astype(jnp.float64))
                 frozen_filters = (
-                    depth_filters(model, frozen_params, training_dtype(rollout_depth), nx)
+                    depth_filters(model, frozen_params, training_dtype(rollout_depth), nx,
+                                  fused=args.cs_fused_multiplier)
                     if isinstance(model, CraigSulemDNO) else None
                 )
 
