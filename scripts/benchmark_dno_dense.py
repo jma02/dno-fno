@@ -258,6 +258,9 @@ def pack_tail_weights(w_mix: jax.Array, w_head: jax.Array) -> tuple[np.ndarray, 
     def pack(weights: np.ndarray, tiles: int) -> tuple[np.ndarray, float]:
         bits = np.asarray(weights, np.float32).view(np.uint32)
         rounded = ((bits + np.uint32(0x1000)) & np.uint32(0xFFFFE000)).view(np.float32)
+        # Entries under 2^-24 of the largest sit below float32 resolution of the sums they enter; zeroing them keeps
+        # the rest inside FP16's exponent range (NorMuon left two mix weights near 1e-10 beside 0.47).
+        rounded = np.where(np.abs(rounded) < np.abs(rounded).max() * np.float32(2.0 ** -24), np.float32(0), rounded)
         rounded = np.pad(rounded, ((0, 0), (0, 8 * tiles - rounded.shape[1])))
         shift = next((shift for shift in range(-24, 25) if np.array_equal(
             (rounded * np.float32(2.0 ** shift)).astype(np.float16).astype(np.float32), rounded * np.float32(2.0 ** shift),
