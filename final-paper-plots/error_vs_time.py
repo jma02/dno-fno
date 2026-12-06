@@ -109,7 +109,7 @@ from matplotlib.ticker import FixedLocator, LogLocator, NullLocator  # noqa: E40
 
 # The first frame is the initial condition, where every error and drift is zero.
 times = data["times"][1:]
-GRAYS = ("#c6c4bb", "#a3a199", "#7c7a73", "#55544f", "#262624")  # M = 1 ... 5, light to dark
+ORANGES = ("#f39762", "#e07937", "#c46016", "#9b4e1a", "#703a17")  # M = 1 ... 5, light to dark (OKLCH hue 50)
 DASHED = (0, (2.6, 1.8))
 halo = [patheffects.withStroke(linewidth=3.2, foreground="white")]
 for name, suffix, ylabel, reference in (
@@ -119,7 +119,7 @@ for name, suffix, ylabel, reference in (
     fig.subplots_adjust(left=0.085, right=0.925, top=0.875, bottom=0.095, hspace=0.34, wspace=0.3)
     for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
         curves = [(str(order), data[f"{family}_{order}{suffix}"], dict(color=color, lw=0.9))
-                  for order, color in zip(range(1, 6), GRAYS, strict=True)]
+                  for order, color in zip(range(1, 6), ORANGES, strict=True)]
         if reference:
             curves.append(("exact", data[f"{family}_reference_energy"], dict(color=MUTED, lw=0.9, ls=DASHED)))
         curves.append((r"$G_\theta$", data[f"{family}_{PAPER}{suffix}"],
@@ -156,7 +156,7 @@ for name, suffix, ylabel, reference in (
                         arrowprops=dict(arrowstyle="-", color="#b9b8b0", lw=0.45, shrinkA=1, shrinkB=1.5))
     fig.supxlabel("$t$", fontsize=8.5, y=0.015)
     fig.supylabel(ylabel, fontsize=8.5, x=0.012)
-    handles = [plt.Line2D([], [], color=BLUE, lw=1.7), tuple(plt.Line2D([], [], color=c, lw=1.4) for c in GRAYS)]
+    handles = [plt.Line2D([], [], color=BLUE, lw=1.7), tuple(plt.Line2D([], [], color=c, lw=1.4) for c in ORANGES)]
     labels = [r"learned surrogate $G_\theta$", r"Craig–Sulem series of order $M$"]
     if reference:
         handles.append(plt.Line2D([], [], color=MUTED, lw=0.9, ls=DASHED))
