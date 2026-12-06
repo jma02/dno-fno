@@ -123,9 +123,15 @@ def batched_soap(b1: float = 0.95, b2: float = 0.95, eps: float = 1e-8, refresh:
                     nu_sorted = jnp.take_along_axis(nu_sorted, order[:, None, :], axis=2)
                     q_left, q_right = (jnp.flip(jnp.linalg.eigh(factor)[1], -1) for factor in (left, right))
                     mu_new = q_left.mT @ (s["q_left"] @ mu @ s["q_right"].mT) @ q_right
-                    # float32 eigh now and then returns NaN eigenvectors (the reference retries those in float64); such
-                    # a matrix keeps its previous bases and moments until the next refresh.
-                    ok = (jnp.isfinite(q_left).all((1, 2)) & jnp.isfinite(q_right).all((1, 2)))[:, None, None]
+                    # float32 eigh now and then returns NaN eigenvectors for finite factors (seen on the 4x320 kernels
+                    # at ~5000 updates; the reference retries in float64); such a matrix keeps its previous bases and
+                    # moments until the next refresh.
+                    left_ok, right_ok = (jnp.isfinite(q).all((1, 2)) for q in (q_left, q_right))
+                    jax.lax.cond((left_ok & right_ok).all(), lambda: None, lambda: jax.debug.print(
+                        f"SOAP: float32 eigh returned NaN at update {{c}} for {g.shape[0]} x {g.shape[1:]} kernels "
+                        "(left factor failed in {l}, right in {r}); those keep their previous bases",
+                        c=count, l=(~left_ok).sum(), r=(~right_ok).sum()))
+                    ok = (left_ok & right_ok)[:, None, None]
                     pairs = ((mu_new, mu), (nu_sorted, nu), (q_left, s["q_left"]), (q_right, s["q_right"]))
                     return tuple(cast(jax.Array, jnp.where(ok, new, old)) for new, old in pairs)
 
