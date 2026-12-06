@@ -48,6 +48,23 @@ def batched_muon() -> optax.GradientTransformation:
     return optax.GradientTransformation(muon.init, update)
 
 
+def scale_by_neuron_norm(beta: float = 0.95, eps: float = 1e-8) -> optax.GradientTransformation:
+    """NorMuon's neuron-wise step (Li et al. 2025) after Muon: divide each output column of an (in, out) update by the
+    root of its running mean square over inputs, then restore the update's Frobenius norm so the Muon learning rate
+    keeps its meaning (a uniform start-up bias in the running mean cancels in that rescale)."""
+
+    def init(params: optax.Params) -> Any:
+        return jax.tree.map(lambda p: jnp.zeros(p.shape[-1], p.dtype), params)
+
+    def update(updates: optax.Updates, state: Any, params: optax.Params | None = None) -> tuple[optax.Updates, Any]:
+        del params
+        second = jax.tree.map(lambda u, v: beta * v + (1 - beta) * jnp.mean(u * u, axis=-2), updates, state)
+        scaled = jax.tree.map(lambda u, v: u / (jnp.sqrt(v) + eps), updates, second)
+        return jax.tree.map(lambda n, u: n * (jnp.linalg.norm(u) / (jnp.linalg.norm(n) + eps)), scaled, updates), second
+
+    return optax.GradientTransformation(init, update)
+
+
 class CheckpointMetadata(TypedDict):
     epoch: int
     train_loss: float

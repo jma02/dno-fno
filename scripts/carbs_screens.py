@@ -8,7 +8,7 @@ loss on Tanaka rows) with
 a tuning-panel score is an observation, so hand-run screens seed the search and a restarted driver picks up where it
 left off. Each suggestion runs through scripts/one_epoch_screen.sh as tag carbs_NNN_f32; its cost is its training
 steps per epoch, so another user's job sharing the GPU cannot change it.
-Objective (minimized): mean of log Tanaka and log JONSWAP geomean/M3. A screen with Stokes, BF or one-way JONSWAP over
+Batch size is fixed at 48. Objective (minimized): mean of log Tanaka and log JONSWAP geomean/M3. A screen with Stokes, BF or one-way JONSWAP over
 1x M3 counts as failed: CARBS keeps failures off its Pareto front and steers away from them.
 Usage: uv run --no-sync python scripts/carbs_screens.py --gpus 0 1 --wait_pids PID0 PID1
 """
@@ -32,9 +32,9 @@ SCORES = ROOT / "outputs/tuning_panel_s004_32_T200/one_epoch_scores.log"
 LIMITS = {"stokes": 1.0, "benjamin_feir": 1.0, "one_way": 1.0}
 # The fused multiplier kernel needs hidden 320 and latent 4; the optimized scoring kernel takes carbs_045's trunk.
 FIXED = {"width": 256, "latent": 4, "cs_mult_hidden": 320, "cs_mult_layers": 7, "cs_context_hidden": 56,
-         "hadamard_weight": 0.0}
-SPACE = [  # centred on carbs_045 (batch 48)
-    Param("batch_size", LogSpace(min=48, max=256, is_integer=True, rounding_factor=16), 48),
+         "hadamard_weight": 0.0, "batch_size": 48}
+NORMUON = False  # set from the s004_c45_had0_normuon_f32 vs s004_c45_had0_f32 screen
+SPACE = [  # centred on carbs_045
     Param("lr", LogSpace(min=1e-4, max=2e-3), 4.89e-4),
     Param("muon_lr", LogSpace(min=3e-4, max=3e-3), 9.86e-4),
     Param("counter_propagating_weight", LogSpace(min=1, max=40), 9.59),
@@ -82,7 +82,7 @@ class Driver:
 
     def observe(self, tag: str, inputs: dict, row: dict[str, float]) -> None:
         output, failed = objective(row)
-        cost = TRAIN_ROWS // inputs["batch_size"]
+        cost = TRAIN_ROWS // FIXED["batch_size"]
         self.carbs.observe(ObservationInParam(input=inputs, output=output, cost=cost, is_failure=failed))
         self.seen.add(tag)
         print(f"{time.strftime('%H:%M')} observed {tag}: objective {output:.3f}{' (failed)' if failed else ''} "
@@ -99,6 +99,7 @@ class Driver:
             inputs = {p.name: config.get(p.name, 0.0) for p in SPACE}
             if (tag.endswith("_f32") and config["dataset"] == DATASET and config["seed"] == 0
                     and all(config.get(name) == value for name, value in FIXED.items())
+                    and config.get("normuon", False) == NORMUON
                     and config.get("translation_tangent_families") == ["tanaka"]
                     and config.get("translation_tangent_form", "window") == "window"
                     and config.get("hadamard_flow_fraction", 0) == 0
@@ -122,7 +123,7 @@ class Driver:
             print(f"{time.strftime('%H:%M')} GPU {gpu} start {tag} {' '.join(flags)}", flush=True)
             subprocess.run([ROOT / "scripts/one_epoch_screen.sh", DATASET, tag, str(gpu), *flags,
                             *(f"--{name}={value}" for name, value in FIXED.items()), "--cs_mult_residual",
-                            "--cs_fused_multiplier"], check=False)
+                            "--cs_fused_multiplier", *(["--normuon"] if NORMUON else [])], check=False)
             with self.lock:
                 table, _ = scores()
                 self.observe(tag, suggestion, table.get(tag, {}))
