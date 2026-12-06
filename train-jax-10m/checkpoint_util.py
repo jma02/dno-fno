@@ -123,7 +123,11 @@ def batched_soap(b1: float = 0.95, b2: float = 0.95, eps: float = 1e-8, refresh:
                     nu_sorted = jnp.take_along_axis(nu_sorted, order[:, None, :], axis=2)
                     q_left, q_right = (jnp.flip(jnp.linalg.eigh(factor)[1], -1) for factor in (left, right))
                     mu_new = q_left.mT @ (s["q_left"] @ mu @ s["q_right"].mT) @ q_right
-                    return mu_new, nu_sorted, q_left, q_right
+                    # float32 eigh now and then returns NaN eigenvectors (the reference retries those in float64); such
+                    # a matrix keeps its previous bases and moments until the next refresh.
+                    ok = (jnp.isfinite(q_left).all((1, 2)) & jnp.isfinite(q_right).all((1, 2)))[:, None, None]
+                    pairs = ((mu_new, mu), (nu_sorted, nu), (q_left, s["q_left"]), (q_right, s["q_right"]))
+                    return tuple(cast(jax.Array, jnp.where(ok, new, old)) for new, old in pairs)
 
                 return step, *jax.lax.cond((count - 1) % refresh == 0, refreshed,
                                            lambda: (mu, nu, s["q_left"], s["q_right"]))
