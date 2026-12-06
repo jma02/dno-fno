@@ -33,7 +33,7 @@ LIMITS = {"stokes": 1.0, "benjamin_feir": 1.0, "one_way": 1.0}
 # The fused multiplier kernel needs hidden 320 and latent 4; the optimized scoring kernel takes carbs_045's trunk.
 FIXED = {"width": 256, "latent": 4, "cs_mult_hidden": 320, "cs_mult_layers": 7, "cs_context_hidden": 56,
          "hadamard_weight": 0.0, "batch_size": 48}
-NORMUON = False  # set from the s004_c45_had0_normuon_f32 vs s004_c45_had0_f32 screen
+NORMUON = True  # s004_c45_had0_normuon_f32 beat s004_c45_had0_f32 on Tanaka and JONSWAP on both panels
 SPACE = [  # centred on carbs_045
     Param("lr", LogSpace(min=1e-4, max=2e-3), 4.89e-4),
     Param("muon_lr", LogSpace(min=3e-4, max=3e-3), 9.86e-4),
