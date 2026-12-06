@@ -61,63 +61,6 @@ def compute_phase_mechanism_loss(
     return jnp.sum(per_sample) / jnp.maximum(count, 1.0), count
 
 
-def compute_phase_drift_loss(
-    eta: jax.Array,
-    xi: jax.Array,
-    gxi_prediction: jax.Array,
-    gxi_target: jax.Array,
-    depth: jax.Array,
-    k: jax.Array,
-    *,
-    horizon: float = 1.0,
-    k_max: float = 128.0,
-    sample_mask: jax.Array | None = None,
-    gravity: float = 1.0,
-) -> tuple[jax.Array, jax.Array]:
-    """Relative terminal elevation error from a smooth phase-speed error curve per direction, fitted to the DNO error.
-
-    Each mode splits linearly into right- and left-going parts A_R, A_L = (eta_hat +- i (omega/g) xi_hat) / 2 with
-    omega = sqrt(g k tanh(k h)). An error delta in eta_t (xi_t exact) forces both parts with delta_hat / 2, so
-    delta_hat = 2 i r_d(k) A_d turns part d at the phase rate r_d(k). Per row, r_d(k) = a_d0 k + omega (a_d1 + a_d2
-    k / k_max) (rigid translation, uniform and linearly varying relative G error) is least-squares fitted to
-    delta_hat on 1 <= k <= k_max; a direction with < 5% of the band energy is not fitted (the absent side of a one-way
-    wave holds only the linear split of bound harmonics). Per-mode phase errors flip sign from frame to frame; the
-    smooth curve keeps the part that accumulates. Over the horizon T, per row:
-        T sqrt(sum_{1 <= k <= k_max} sum_d |A_d|^2 r_d(k)^2) / ||eta - mean||
-    Unsquared, so its gradient keeps its size as the error falls. Returns the mean over selected rows and their count.
-    """
-    nx, dtype = eta.shape[-1], eta.dtype
-    error, _ = _centered_error(gxi_prediction, gxi_target)
-    k_abs = jnp.abs(k[: nx // 2 + 1]).astype(dtype)
-    eta_hat, xi_hat, error_hat = (jnp.fft.rfft(field, axis=-1, norm="forward") for field in (eta, xi, error))
-    band = (k_abs >= 1.0) & (k_abs <= k_max)
-    omega = jnp.sqrt(gravity * k_abs * jnp.tanh(k_abs * depth[:, None]))
-    parts = jnp.stack([jnp.where(band, eta_hat + sign * 1j * (omega / gravity) * xi_hat, 0.0) / 2
-                       for sign in (1.0, -1.0)], axis=1)  # (B, 2, nk)
-    share = jnp.sum(jnp.abs(parts) ** 2, axis=-1)
-    fitted = share > 0.05 * jnp.sum(share, axis=-1, keepdims=True)
-    basis = jnp.stack(jnp.broadcast_arrays(k_abs, omega, omega * k_abs / k_max), axis=1)  # (B, 3, nk)
-    columns = jnp.where(fitted[:, :, None, None], 2j * basis[:, None] * parts[:, :, None], 0.0)
-    columns = columns.reshape(eta.shape[0], 6, -1)
-    gram = jnp.real(jnp.einsum("bik,bjk->bij", jnp.conj(columns), columns))
-    rhs = jnp.real(jnp.einsum("bik,bk->bi", jnp.conj(columns), error_hat))
-    # Column-normalized ridge; an unfitted direction's coefficients solve to zero.
-    unfitted = ~jnp.repeat(fitted, 3, axis=-1)
-    scale = 1.0 / jnp.sqrt(jnp.diagonal(gram, axis1=1, axis2=2) + unfitted.astype(dtype))
-    normalized = scale[:, :, None] * gram * scale[:, None, :] + jnp.eye(6, dtype=dtype) * jnp.where(
-        unfitted, 1.0, 1e-4)[:, None, :]
-    coefficients = scale * jnp.linalg.solve(normalized, (scale * rhs)[..., None])[..., 0]
-    rates = jnp.einsum("bdj,bjk->bdk", coefficients.reshape(-1, 2, 3), basis)
-    drift = jnp.sum(jnp.abs(parts) ** 2 * rates**2, axis=(1, 2))
-    eta_energy = jnp.sum(jnp.where(k_abs >= 1.0, jnp.abs(eta_hat) ** 2, 0.0), axis=-1)
-    selected = eta_energy > 1e-20
-    if sample_mask is not None:
-        selected = selected & sample_mask
-    per_sample = horizon * jnp.sqrt(drift / jnp.where(selected, eta_energy, 1.0) + 1e-30)
-    count = jnp.sum(selected.astype(dtype))
-    return jnp.sum(jnp.where(selected, per_sample, 0.0)) / jnp.maximum(count, 1.0), count
-
-
 def compute_translation_tangent_loss(
     eta: jax.Array,
     gxi_prediction: jax.Array,
