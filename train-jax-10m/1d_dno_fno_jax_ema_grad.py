@@ -1191,10 +1191,13 @@ def main() -> None:
             pending_train_metrics.append((batch_loss, batch_metrics, batch_size))
             if len(pending_train_metrics) < args.metric_interval and batch_index < train_steps_per_epoch:
                 continue
-            for batch_loss, batch_metrics, buffered_size in jax.device_get(pending_train_metrics):
+            first_buffered = batch_index - len(pending_train_metrics) + 1
+            for offset, (batch_loss, batch_metrics, buffered_size) in enumerate(jax.device_get(pending_train_metrics)):
                 batch_loss_value = float(batch_loss)
                 if not np.isfinite(batch_loss_value):
-                    raise FloatingPointError(f"Non-finite training loss at epoch {epoch}, batch {batch_index}")
+                    bad = [name for name, value in batch_metrics.items() if not np.isfinite(value)]
+                    raise FloatingPointError(f"Non-finite training loss at epoch {epoch}, batch {first_buffered + offset}; "
+                                             f"non-finite terms: {', '.join(bad) or 'none'}")
                 batch_losses.append(batch_loss_value)
                 train_batch_sizes.append(buffered_size)
                 # Skipped Hadamard batches add zero loss and zero to the evaluation count.
