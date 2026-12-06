@@ -286,6 +286,7 @@ def pack_filter_rows(depth: np.ndarray, n_devices: int, h_clip_max: float | None
 
 def depth_filters(
     model: CraigSulemDNO, params: dict[str, Any], depth: jax.Array, nx: int, *, fused: bool = False,
+    valid_depths: jax.Array | None = None,
 ) -> DepthFilters:
     log_depth = jnp.minimum(depth, jnp.log(model.h_clip_max))
     n_freq = nx // 2 + 1
@@ -293,7 +294,8 @@ def depth_filters(
         features = multiplier_features(log_depth, n_freq, model.domain_length, model.mult_scaled_inputs)
         mlps = ([params[f"cs_block_{i}"]["m_shared"] for i in range(model.n_blocks)]
                 + [params[f"cs_block_{i}"]["m_inner"] for i in range(model.n_blocks - model.nested_blocks, model.n_blocks)])
-        stacked = fused_multipliers(mlps, features.reshape(-1, features.shape[-1]).astype(jnp.float32))
+        stacked = fused_multipliers(mlps, features.reshape(-1, features.shape[-1]).astype(jnp.float32),
+                                    None if valid_depths is None else valid_depths * n_freq)
         stacked = stacked.reshape(*features.shape[:2], -1)
         shared = model.n_blocks * model.latent
         return stacked[..., :shared], stacked[..., shared:] if model.nested_blocks else None
@@ -398,8 +400,9 @@ def build_loss_functions(
             # Each shard carries its representative row IDs followed by a lookup in original batch order.
             rows = filter_rows[0]
             representatives, inverse = rows[:-eta.shape[0]], rows[-eta.shape[0]:]
+            # The fused kernels skip the padded representative slots past the batch's distinct depths.
             filters = depth_filters(cs_model, current_params, batch_depth[representatives], nx,
-                                    fused=args.cs_fused_multiplier)
+                                    fused=args.cs_fused_multiplier, valid_depths=jnp.max(inverse) + 1)
             predict = partial(apply_model, prepared_filters=jax.tree.map(lambda x: x[inverse], filters))
         predictions, baseline = predict(
             {"params": current_params}, norm_inputs_jax(eta, xi), batch_depth, return_baseline=True,

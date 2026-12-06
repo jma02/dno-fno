@@ -1,7 +1,9 @@
 // Fused passes of CraigSulemDNO's stacked depth-multiplier MLPs (4 features -> tanh 320 -> residual tanh 320 layers
 // -> 4 branches), in float32 FMA. The forward and reverse-chain kernels run one 64-row tile of one MLP through every
 // layer: the tile's activations (forward) or gradients (backward) stay in shared memory, k-major and padded, and each
-// thread keeps its 8 x 10 slice in registers. A split-K kernel forms the residual layers' weight gradients.
+// thread keeps its 8 x 10 slice in registers. A split-K kernel forms the residual layers' weight and bias gradients.
+// Every kernel reads valid (a device scalar): rows at or past it are padding with zero cotangent, so tiles that lie
+// wholly past it only zero the outputs that XLA reduces over (out, h_last, dz_first, dx) and skip the math.
 #include <cuda_pipeline.h>
 #include <cuda_runtime.h>
 
@@ -98,12 +100,22 @@ template <bool SAVE>
 __global__ __launch_bounds__(THREADS, 1) void forward_kernel(
     const float* __restrict__ x, const float* __restrict__ w0, const float* __restrict__ b0,
     const float* __restrict__ w, const float* __restrict__ b, const float* __restrict__ wo,
-    const float* __restrict__ bo, float* __restrict__ out, float* __restrict__ h_in, float* __restrict__ h_last,
-    float* __restrict__ saved_t, int rows, int mlps, int layers) {
+    const float* __restrict__ bo, const int* __restrict__ valid, float* __restrict__ out, float* __restrict__ h_in,
+    float* __restrict__ h_last, float* __restrict__ saved_t, int rows, int mlps, int layers) {
     extern __shared__ float4 shared[];
     float* tile = reinterpret_cast<float*>(shared);
     const int m = blockIdx.y, warp = threadIdx.x / 32, lane = threadIdx.x % 32;
     const int r0 = warp * ROWS_PER_THREAD, row0 = blockIdx.x * ROWS + r0;
+    if (blockIdx.x * ROWS >= *valid) {
+        const float zeros[COLS] = {};
+#pragma unroll
+        for (int i = 0; i < ROWS_PER_THREAD; ++i) {
+            if (row0 + i >= rows) continue;
+            if (SAVE) store_row(h_last + (size_t(m) * rows + row0 + i) * HIDDEN, lane, zeros);
+            if (lane < OUTPUTS) out[((row0 + i) * mlps + m) * OUTPUTS + lane] = 0.0f;
+        }
+        return;
+    }
 
     Slice h, t;
     {
@@ -178,11 +190,22 @@ __global__ __launch_bounds__(THREADS, 1) void forward_kernel(
 __global__ __launch_bounds__(THREADS, 1) void backward_kernel(
     const float* __restrict__ gout, const float* __restrict__ w0, const float* __restrict__ wt,
     const float* __restrict__ wo, const float* __restrict__ h_in, const float* __restrict__ saved_t,
-    float* __restrict__ dz_res, float* __restrict__ dz_first, float* __restrict__ dx, int rows, int mlps, int layers) {
+    const int* __restrict__ valid, float* __restrict__ dz_res, float* __restrict__ dz_first, float* __restrict__ dx,
+    int rows, int mlps, int layers) {
     extern __shared__ float4 shared[];
     float* tile = reinterpret_cast<float*>(shared);
     const int m = blockIdx.y, warp = threadIdx.x / 32, lane = threadIdx.x % 32;
     const int r0 = warp * ROWS_PER_THREAD, row0 = blockIdx.x * ROWS + r0;
+    if (blockIdx.x * ROWS >= *valid) {
+        const float zeros[COLS] = {};
+#pragma unroll
+        for (int i = 0; i < ROWS_PER_THREAD; ++i) {
+            if (row0 + i >= rows) continue;
+            store_row(dz_first + (size_t(m) * rows + row0 + i) * HIDDEN, lane, zeros);
+            if (lane < FEATURES) dx[(size_t(m) * rows + row0 + i) * FEATURES + lane] = 0.0f;
+        }
+        return;
+    }
 
     Slice g, d;
     {
@@ -251,19 +274,22 @@ __global__ __launch_bounds__(THREADS, 1) void backward_kernel(
 
 
 // Weight gradient of every residual layer: partial[split, pair] = h_in[pair, chunk rows]^T @ dz_res[pair, chunk rows],
-// pair = layer * mlps + m. A block owns 64 input units (an i tile) of one pair and one chunk of rows; the 64 x KC slices
-// of h_in are staged through shared memory with async copies while dz rows are read through L1.
+// pair = layer * mlps + m, over the valid rows split into gridDim.y chunks. A block owns 64 input units (an i tile) of
+// one pair and one chunk of rows; the 64 x KC slices of h_in are staged through shared memory with async copies while
+// dz rows are read through L1. The i tile 0 blocks also sum their chunk of dz rows into bias_partial[split, pair].
 constexpr int KC = 32, I_TILES = HIDDEN / ROWS;
 constexpr size_t WGRAD_SMEM = sizeof(float) * 2 * KC * STRIDE;
 
 __global__ __launch_bounds__(THREADS, 1) void wgrad_kernel(
-    const float* __restrict__ h_in, const float* __restrict__ dz, float* __restrict__ partial, int rows, int pairs,
-    int chunk) {
+    const float* __restrict__ h_in, const float* __restrict__ dz, const int* __restrict__ valid,
+    float* __restrict__ partial, float* __restrict__ bias_partial, int rows, int pairs) {
     extern __shared__ float4 shared[];
     float* stages = reinterpret_cast<float*>(shared);
     const int i0 = blockIdx.x * ROWS, split = blockIdx.y, pair = blockIdx.z;
     const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, r0 = warp * ROWS_PER_THREAD;
-    const int r_begin = split * chunk, r_end = min(rows, r_begin + chunk);
+    const int n = min(rows, *valid), chunk = ((n + gridDim.y - 1) / gridDim.y + KC - 1) / KC * KC;
+    const int r_begin = split * chunk, r_end = min(n, r_begin + chunk);
+    const bool bias_block = blockIdx.x == 0;
     const float* a = h_in + size_t(pair) * rows * HIDDEN + i0;
     const float* bmat = dz + size_t(pair) * rows * HIDDEN;
     const int load_row = threadIdx.x / 16, load_col = (threadIdx.x % 16) * 4;
@@ -280,6 +306,7 @@ __global__ __launch_bounds__(THREADS, 1) void wgrad_kernel(
     };
 
     Slice acc;
+    float bias[COLS] = {};
 #pragma unroll
     for (int i = 0; i < ROWS_PER_THREAD; ++i)
 #pragma unroll
@@ -293,11 +320,29 @@ __global__ __launch_bounds__(THREADS, 1) void wgrad_kernel(
         const int count = min(KC, r_end - start);
 #pragma unroll 4
         for (int k = 0; k < count; ++k) rank1(tile + k * STRIDE + r0, bmat + size_t(start + k) * HIDDEN, lane, acc);
+        if (bias_block)  // each warp sums every eighth dz row, already in L1
+            for (int k = warp; k < count; k += THREADS / 32)
+#pragma unroll
+                for (int j = 0; j < COLS / 2; ++j) {
+                    const float2 p = pair_of(bmat + size_t(start + k) * HIDDEN, lane, j);
+                    bias[2 * j] += p.x;
+                    bias[2 * j + 1] += p.y;
+                }
         __syncthreads();
     }
     float* out = partial + ((size_t(split) * pairs + pair) * HIDDEN + i0 + r0) * HIDDEN;
 #pragma unroll
     for (int i = 0; i < ROWS_PER_THREAD; ++i) store_row(out + i * HIDDEN, lane, acc[i]);
+    if (bias_block) {  // the warps' sums meet in the free staging buffer
+        store_row(stages + warp * HIDDEN, lane, bias);
+        __syncthreads();
+        for (int u = threadIdx.x; u < HIDDEN; u += THREADS) {
+            float sum = 0.0f;
+#pragma unroll
+            for (int w = 0; w < THREADS / 32; ++w) sum += stages[w * HIDDEN + u];
+            bias_partial[(size_t(split) * pairs + pair) * HIDDEN + u] = sum;
+        }
+    }
 }
 
 static ffi::Error launched() {
@@ -308,8 +353,8 @@ static ffi::Error launched() {
 template <bool SAVE>
 ffi::Error forward(cudaStream_t stream, ffi::Buffer<ffi::F32> x, ffi::Buffer<ffi::F32> w0, ffi::Buffer<ffi::F32> b0,
                    ffi::Buffer<ffi::F32> w, ffi::Buffer<ffi::F32> b, ffi::Buffer<ffi::F32> wo,
-                   ffi::Buffer<ffi::F32> bo, ffi::Result<ffi::Buffer<ffi::F32>> out, float* h_in, float* h_last,
-                   float* saved_t) {
+                   ffi::Buffer<ffi::F32> bo, ffi::Buffer<ffi::S32> valid, ffi::Result<ffi::Buffer<ffi::F32>> out,
+                   float* h_in, float* h_last, float* saved_t) {
     const auto wd = w.dimensions();
     if (x.dimensions().back() != FEATURES || wd.size() != 4 || wd[2] != HIDDEN || wd[3] != HIDDEN)
         return ffi::Error::InvalidArgument("fused multiplier expects 4 features and width 320");
@@ -318,62 +363,65 @@ ffi::Error forward(cudaStream_t stream, ffi::Buffer<ffi::F32> x, ffi::Buffer<ffi
     cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM);
     kernel<<<dim3((rows + ROWS - 1) / ROWS, mlps), THREADS, SMEM, stream>>>(
         x.typed_data(), w0.typed_data(), b0.typed_data(), w.typed_data(), b.typed_data(), wo.typed_data(),
-        bo.typed_data(), out->typed_data(), h_in, h_last, saved_t, rows, mlps, layers);
+        bo.typed_data(), valid.typed_data(), out->typed_data(), h_in, h_last, saved_t, rows, mlps, layers);
     return launched();
 }
 
 ffi::Error forward_only(cudaStream_t stream, ffi::Buffer<ffi::F32> x, ffi::Buffer<ffi::F32> w0,
                         ffi::Buffer<ffi::F32> b0, ffi::Buffer<ffi::F32> w, ffi::Buffer<ffi::F32> b,
-                        ffi::Buffer<ffi::F32> wo, ffi::Buffer<ffi::F32> bo, ffi::Result<ffi::Buffer<ffi::F32>> out) {
-    return forward<false>(stream, x, w0, b0, w, b, wo, bo, out, nullptr, nullptr, nullptr);
+                        ffi::Buffer<ffi::F32> wo, ffi::Buffer<ffi::F32> bo, ffi::Buffer<ffi::S32> valid,
+                        ffi::Result<ffi::Buffer<ffi::F32>> out) {
+    return forward<false>(stream, x, w0, b0, w, b, wo, bo, valid, out, nullptr, nullptr, nullptr);
 }
 
 ffi::Error forward_saving(cudaStream_t stream, ffi::Buffer<ffi::F32> x, ffi::Buffer<ffi::F32> w0,
                           ffi::Buffer<ffi::F32> b0, ffi::Buffer<ffi::F32> w, ffi::Buffer<ffi::F32> b,
-                          ffi::Buffer<ffi::F32> wo, ffi::Buffer<ffi::F32> bo, ffi::Result<ffi::Buffer<ffi::F32>> out,
-                          ffi::Result<ffi::Buffer<ffi::F32>> h_in, ffi::Result<ffi::Buffer<ffi::F32>> h_last,
-                          ffi::Result<ffi::Buffer<ffi::F32>> saved_t) {
-    return forward<true>(stream, x, w0, b0, w, b, wo, bo, out, h_in->typed_data(), h_last->typed_data(),
+                          ffi::Buffer<ffi::F32> wo, ffi::Buffer<ffi::F32> bo, ffi::Buffer<ffi::S32> valid,
+                          ffi::Result<ffi::Buffer<ffi::F32>> out, ffi::Result<ffi::Buffer<ffi::F32>> h_in,
+                          ffi::Result<ffi::Buffer<ffi::F32>> h_last, ffi::Result<ffi::Buffer<ffi::F32>> saved_t) {
+    return forward<true>(stream, x, w0, b0, w, b, wo, bo, valid, out, h_in->typed_data(), h_last->typed_data(),
                          saved_t->typed_data());
 }
 
 ffi::Error backward(cudaStream_t stream, ffi::Buffer<ffi::F32> gout, ffi::Buffer<ffi::F32> w0,
                     ffi::Buffer<ffi::F32> wt, ffi::Buffer<ffi::F32> wo, ffi::Buffer<ffi::F32> h_in,
-                    ffi::Buffer<ffi::F32> saved_t, ffi::Result<ffi::Buffer<ffi::F32>> dz_res,
-                    ffi::Result<ffi::Buffer<ffi::F32>> dz_first, ffi::Result<ffi::Buffer<ffi::F32>> dx) {
+                    ffi::Buffer<ffi::F32> saved_t, ffi::Buffer<ffi::S32> valid,
+                    ffi::Result<ffi::Buffer<ffi::F32>> dz_res, ffi::Result<ffi::Buffer<ffi::F32>> dz_first,
+                    ffi::Result<ffi::Buffer<ffi::F32>> dx) {
     const auto wd = wt.dimensions();
     const int rows = gout.dimensions()[0], layers = wd[0], mlps = wd[1];
     cudaFuncSetAttribute(backward_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM);
     backward_kernel<<<dim3((rows + ROWS - 1) / ROWS, mlps), THREADS, SMEM, stream>>>(
         gout.typed_data(), w0.typed_data(), wt.typed_data(), wo.typed_data(), h_in.typed_data(),
-        saved_t.typed_data(), dz_res->typed_data(), dz_first->typed_data(), dx->typed_data(), rows, mlps, layers);
+        saved_t.typed_data(), valid.typed_data(), dz_res->typed_data(), dz_first->typed_data(), dx->typed_data(),
+        rows, mlps, layers);
     return launched();
 }
 
 
 ffi::Error wgrad(cudaStream_t stream, ffi::Buffer<ffi::F32> h_in, ffi::Buffer<ffi::F32> dz,
-                 ffi::Result<ffi::Buffer<ffi::F32>> partial) {
-    const auto hd = h_in.dimensions(), pd = partial->dimensions();
-    const int pairs = hd[0] * hd[1], rows = hd[2], splits = pd[0];
-    const int chunk = ((rows + splits - 1) / splits + KC - 1) / KC * KC;
+                 ffi::Buffer<ffi::S32> valid, ffi::Result<ffi::Buffer<ffi::F32>> partial,
+                 ffi::Result<ffi::Buffer<ffi::F32>> bias_partial) {
+    const auto hd = h_in.dimensions();
+    const int pairs = hd[0] * hd[1], rows = hd[2], splits = partial->dimensions()[0];
     cudaFuncSetAttribute(wgrad_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, WGRAD_SMEM);
     wgrad_kernel<<<dim3(I_TILES, splits, pairs), THREADS, WGRAD_SMEM, stream>>>(
-        h_in.typed_data(), dz.typed_data(), partial->typed_data(), rows, pairs, chunk);
+        h_in.typed_data(), dz.typed_data(), valid.typed_data(), partial->typed_data(), bias_partial->typed_data(),
+        rows, pairs);
     return launched();
 }
 
 #define F32_ARG Arg<ffi::Buffer<ffi::F32>>()
+#define S32_ARG Arg<ffi::Buffer<ffi::S32>>()
 #define F32_RET Ret<ffi::Buffer<ffi::F32>>()
-#define FORWARD_ARGS \
-    ffi::Ffi::Bind().Ctx<ffi::PlatformStream<cudaStream_t>>().F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_RET
+#define BIND ffi::Ffi::Bind().Ctx<ffi::PlatformStream<cudaStream_t>>()
+#define FORWARD_ARGS BIND.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.S32_ARG.F32_RET
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(dno_mlp_forward, forward_only, FORWARD_ARGS, {ffi::Traits::kCmdBufferCompatible});
 XLA_FFI_DEFINE_HANDLER_SYMBOL(dno_mlp_forward_saving, forward_saving, FORWARD_ARGS.F32_RET.F32_RET.F32_RET,
                               {ffi::Traits::kCmdBufferCompatible});
 XLA_FFI_DEFINE_HANDLER_SYMBOL(dno_mlp_backward, backward,
-                              ffi::Ffi::Bind().Ctx<ffi::PlatformStream<cudaStream_t>>()
-                                  .F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_RET.F32_RET.F32_RET,
+                              BIND.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.S32_ARG.F32_RET.F32_RET.F32_RET,
                               {ffi::Traits::kCmdBufferCompatible});
-XLA_FFI_DEFINE_HANDLER_SYMBOL(dno_mlp_wgrad, wgrad,
-                              ffi::Ffi::Bind().Ctx<ffi::PlatformStream<cudaStream_t>>().F32_ARG.F32_ARG.F32_RET,
+XLA_FFI_DEFINE_HANDLER_SYMBOL(dno_mlp_wgrad, wgrad, BIND.F32_ARG.F32_ARG.S32_ARG.F32_RET.F32_RET,
                               {ffi::Traits::kCmdBufferCompatible});

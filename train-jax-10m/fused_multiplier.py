@@ -44,45 +44,49 @@ def _sizes(x: jax.Array, w: jax.Array) -> tuple[int, int, int]:
 
 
 @jax.custom_vjp
-def _fused(x: jax.Array, params: Stacked) -> jax.Array:
+def _fused(x: jax.Array, params: Stacked, valid: jax.Array) -> jax.Array:
     rows, mlps, _ = _sizes(x, params[2])
-    return jax.ffi.ffi_call("dno_mlp_forward", jax.ShapeDtypeStruct((rows, mlps, OUTPUTS), jnp.float32))(x, *params)
+    return jax.ffi.ffi_call("dno_mlp_forward", jax.ShapeDtypeStruct((rows, mlps, OUTPUTS), jnp.float32))(
+        x, *params, valid)
 
 
-def _forward(x: jax.Array, params: Stacked) -> tuple[jax.Array, tuple[Any, ...]]:
+def _forward(x: jax.Array, params: Stacked, valid: jax.Array) -> tuple[jax.Array, tuple[Any, ...]]:
     rows, mlps, layers = _sizes(x, params[2])
     activations = jax.ShapeDtypeStruct((layers, mlps, rows, HIDDEN), jnp.float32)
     out, h_in, h_last, t = jax.ffi.ffi_call("dno_mlp_forward_saving", (
         jax.ShapeDtypeStruct((rows, mlps, OUTPUTS), jnp.float32), activations,
         jax.ShapeDtypeStruct((mlps, rows, HIDDEN), jnp.float32), activations,
-    ))(x, *params)
-    return out, (x, params, h_in, h_last, t)
+    ))(x, *params, valid)
+    return out, (x, params, valid, h_in, h_last, t)
 
 
-def _backward(residuals: tuple[Any, ...], gout: jax.Array) -> tuple[jax.Array, Stacked]:
-    x, (w0, _, w, _, wo, _), h_in, h_last, t = residuals
+def _backward(residuals: tuple[Any, ...], gout: jax.Array) -> tuple[jax.Array, Stacked, None]:
+    x, (w0, _, w, _, wo, _), valid, h_in, h_last, t = residuals
     rows, mlps, layers = _sizes(x, w)
     dz_res, dz_first, dx = jax.ffi.ffi_call("dno_mlp_backward", (
         jax.ShapeDtypeStruct((layers, mlps, rows, HIDDEN), jnp.float32),
         jax.ShapeDtypeStruct((mlps, rows, HIDDEN), jnp.float32),
         jax.ShapeDtypeStruct((mlps, rows, FEATURES), jnp.float32),
-    ))(gout, w0, jnp.swapaxes(w, -1, -2), wo, h_in, t)
-    dw = jax.ffi.ffi_call("dno_mlp_wgrad", jax.ShapeDtypeStruct((WGRAD_SPLITS, layers, mlps, HIDDEN, HIDDEN),
-                                                                jnp.float32))(h_in, dz_res)
+    ))(gout, w0, jnp.swapaxes(w, -1, -2), wo, h_in, t, valid)
+    dw, db = jax.ffi.ffi_call("dno_mlp_wgrad", (
+        jax.ShapeDtypeStruct((WGRAD_SPLITS, layers, mlps, HIDDEN, HIDDEN), jnp.float32),
+        jax.ShapeDtypeStruct((WGRAD_SPLITS, layers, mlps, HIDDEN), jnp.float32),
+    ))(h_in, dz_res, valid)
     highest = jax.lax.Precision.HIGHEST
     return dx.sum(axis=0), (
         jnp.einsum("rf,mrn->mfn", x, dz_first, precision=highest), dz_first.sum(axis=1),
-        dw.sum(axis=0), dz_res.sum(axis=2),
+        dw.sum(axis=0), db.sum(axis=0),
         jnp.einsum("mrk,rmo->mko", h_last, gout, precision=highest), gout.sum(axis=0),
-    )
+    ), None
 
 
 _fused.defvjp(_forward, _backward)
 
 
-def fused_multipliers(mlps: list[dict[str, Any]], features: jax.Array) -> jax.Array:
+def fused_multipliers(mlps: list[dict[str, Any]], features: jax.Array, valid_rows: jax.Array | None = None) -> jax.Array:
     """Evaluate DepthAwareMultiplier parameter sets (residual, no FiLM, width 320, 4 branches) on float32 features
-    [rows, 4]; returns [rows, len(mlps) * 4] with each MLP's 4 branches in order."""
+    [rows, 4]; returns [rows, len(mlps) * 4] with each MLP's 4 branches in order. Rows at or past valid_rows (a traced
+    count, default all) are padding: whole 64-row tiles of them are skipped, so their outputs must go unused."""
     hidden = sorted((name for name in mlps[0] if name.startswith("hidden_")), key=lambda name: int(name[7:]))
     params = (
         jnp.stack([p["hidden"]["kernel"] for p in mlps]), jnp.stack([p["hidden"]["bias"] for p in mlps]),
@@ -90,4 +94,5 @@ def fused_multipliers(mlps: list[dict[str, Any]], features: jax.Array) -> jax.Ar
         jnp.stack([jnp.stack([p[name]["bias"] for p in mlps]) for name in hidden]),
         jnp.stack([p["out"]["kernel"] for p in mlps]), jnp.stack([p["out"]["bias"] for p in mlps]),
     )
-    return _fused(features, params).reshape(features.shape[0], -1)
+    valid = jnp.reshape(features.shape[0] if valid_rows is None else valid_rows, (1,)).astype(jnp.int32)
+    return _fused(features, params, valid).reshape(features.shape[0], -1)
