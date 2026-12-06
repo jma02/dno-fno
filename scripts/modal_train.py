@@ -53,7 +53,8 @@ class _ModalTrainingFunction(Protocol):
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 image = (
-    modal.Image.debian_slim(python_version="3.11")
+    # CUDA devel base: fused_multiplier.py compiles its kernels with nvcc for the worker's GPU at first use.
+    modal.Image.from_registry("nvidia/cuda:12.9.1-devel-ubuntu22.04", add_python="3.11")
     .apt_install("git")
     .pip_install(
         "numpy==2.4.2",
@@ -65,10 +66,11 @@ image = (
         "orbax-checkpoint==0.11.33",
         "jax[cuda12]==0.9.2",
     )
-    .add_local_dir(REPO_ROOT / "train-jax-10m", remote_path="/repo/train-jax-10m")
+    .add_local_dir(REPO_ROOT / "train-jax-10m", remote_path="/repo/train-jax-10m", ignore=["build", "**/__pycache__"])
     .add_local_dir(REPO_ROOT / "models" / "fno-jax", remote_path="/repo/models/fno-jax")
     .add_local_dir(REPO_ROOT / "models" / "dno-net", remote_path="/repo/models/dno-net")
     .add_local_dir(REPO_ROOT / "solver", remote_path="/repo/solver")
+    .add_local_dir(REPO_ROOT / "scripts", remote_path="/repo/scripts", ignore=["tests", "**/__pycache__"])
 )
 
 app = modal.App(APP_NAME, image=image)
