@@ -56,7 +56,7 @@ from dno_net_v2 import CraigSulemBlock, CraigSulemDNO, DepthAwareMultiplier, mul
 from fno1d import FNO1d, MLP1d  # noqa: E402
 from fused_multiplier import fused_multipliers, register as register_fused_multiplier  # noqa: E402
 from checkpoint_util import (  # noqa: E402
-    CheckpointMetadata, WeightEMATrainState, batched_muon, save_checkpoint, scale_by_neuron_norm,
+    CheckpointMetadata, WeightEMATrainState, batched_muon, batched_soap, save_checkpoint, scale_by_neuron_norm,
     training_counter_values,
 )
 
@@ -174,6 +174,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "other parameters); 0 uses AdamW everywhere.")
     parser.add_argument("--normuon", action="store_true",
                         help="NorMuon: after Muon, normalize each output neuron by its running RMS, Frobenius norm kept.")
+    parser.add_argument("--soap", action="store_true",
+                        help="SOAP in place of Muon on the 2-D kernels (Adam in the Shampoo eigenbasis, refreshed every "
+                        "10 updates), each update rescaled to Muon's norm so --muon_lr keeps its meaning.")
     parser.add_argument("--weight_ema_decay", type=float, default=0.0,
                         help="Inference-only EMA of post-update parameters; 0 disables it.")
     parser.add_argument("--weight_ema_start_fraction", type=float, default=0.8,
@@ -714,12 +717,13 @@ def main() -> None:
     update = optax.adamw(learning_rate=lr_schedule, b1=args.adam_b1, b2=args.adam_b2, weight_decay=args.weight_decay)
     if args.muon_lr > 0:
         update = optax.partition(
-            {"muon": optax.chain(batched_muon(), *([scale_by_neuron_norm()] if args.normuon else []),
+            {"muon": optax.chain(batched_soap() if args.soap else batched_muon(),
+                                 *([scale_by_neuron_norm()] if args.normuon else []),
                                  optax.scale_by_learning_rate(lambda step: lr_schedule(step) * args.muon_lr / args.lr)),
              "adamw": update},
             lambda tree: jax.tree.map(lambda x: "muon" if x.ndim == 2 else "adamw", tree),
         )
-        print(f"{'NorMuon' if args.normuon else 'Muon'} on 2-D kernels: peak lr {args.muon_lr}")
+        print(f"{'SOAP' if args.soap else 'NorMuon' if args.normuon else 'Muon'} on 2-D kernels: peak lr {args.muon_lr}")
     optimizer = optax.chain(optax.ema(args.gradient_ema_decay, debias=True), update)
     print(f"gradient EMA before AdamW: decay={args.gradient_ema_decay}, debias=True; "
           f"AdamW b1={args.adam_b1}, b2={args.adam_b2}")
