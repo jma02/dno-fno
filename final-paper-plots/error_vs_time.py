@@ -102,35 +102,67 @@ if not args.plot_only:
             data["times"] = times
             np.savez_compressed(cache, **data)
 
-from style import AXIS, BLUE, INK, MUTED, TEXT_WIDTH, plt  # noqa: E402
-from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
+from style import BLUE, GRID, INK, INK_2, MUTED, TEXT_WIDTH, plt  # noqa: E402
+from matplotlib import patheffects  # noqa: E402
+from matplotlib.legend_handler import HandlerTuple  # noqa: E402
+from matplotlib.ticker import FixedLocator, LogLocator, NullLocator  # noqa: E402
 
 # The first frame is the initial condition, where every error and drift is zero.
 times = data["times"][1:]
-grays = LinearSegmentedColormap.from_list("orders", (AXIS, INK))(np.linspace(0, 1, 5))
+GRAYS = ("#c6c4bb", "#a3a199", "#7c7a73", "#55544f", "#262624")  # M = 1 ... 5, light to dark
+DASHED = (0, (2.6, 1.8))
+halo = [patheffects.withStroke(linewidth=3.2, foreground="white")]
 for name, suffix, ylabel, reference in (
-        ("error-vs-time", "", r"mean relative error of $\eta$ over 32 cases (%)", False),
-        ("hamiltonian-drift", "_energy", r"mean of $|H(t) - H(0)| / H(0)$ over 32 cases (%)", True)):
-    fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 4.2), sharex=True)
-    fig.subplots_adjust(left=0.08, right=0.985, top=0.89, bottom=0.1, hspace=0.3, wspace=0.2)
+        ("error-vs-time", "", r"mean relative error of $\eta$ (%)", False),
+        ("hamiltonian-drift", "_energy", r"mean $|H(t) - H(0)|\,/\,H(0)$ (%)", True)):
+    fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 4.3), sharex=True)
+    fig.subplots_adjust(left=0.085, right=0.925, top=0.875, bottom=0.095, hspace=0.34, wspace=0.3)
     for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
-        for order, color in zip(range(1, 6), grays, strict=True):
-            ax.plot(times, 100 * np.abs(data[f"{family}_{order}{suffix}"][1:]).mean(axis=1), color=color, lw=1)
+        curves = [(str(order), data[f"{family}_{order}{suffix}"], dict(color=color, lw=0.9))
+                  for order, color in zip(range(1, 6), GRAYS, strict=True)]
         if reference:
-            ax.plot(times, 100 * np.abs(data[f"{family}_reference_energy"][1:]).mean(axis=1), color=MUTED, lw=1,
-                    ls=(0, (3, 2)))
-        ax.plot(times, 100 * np.abs(data[f"{family}_{PAPER}{suffix}"][1:]).mean(axis=1), color=BLUE, lw=1.6)
-        ax.set_title(title, loc="left", pad=3)
-        ax.set(xlim=(0, times[-1]), yscale="log")
+            curves.append(("exact", data[f"{family}_reference_energy"], dict(color=MUTED, lw=0.9, ls=DASHED)))
+        curves.append((r"$G_\theta$", data[f"{family}_{PAPER}{suffix}"],
+                       dict(color=BLUE, lw=1.7, path_effects=halo, zorder=4)))
+        curves = [(label, 100 * np.abs(values[1:]).mean(axis=1), style) for label, values, style in curves]
+        for _, mean, style in curves:
+            ax.plot(times, mean, solid_capstyle="butt", **style)
+        low, high = np.log10([min(mean[mean > 0].min() for _, mean, _ in curves),
+                              max(mean.max() for _, mean, _ in curves)])
+        ax.set(xlim=(0, times[-1]), yscale="log", ylim=(10 ** (low - 0.06 * (high - low)), 10 ** (high + 0.06 * (high - low))))
+        ax.yaxis.set_major_locator(LogLocator(base=10, numticks=6))
+        ax.yaxis.set_minor_locator(NullLocator())
+        ax.xaxis.set_major_locator(FixedLocator([0, 50, 100, 150, 200]))
+        ax.grid(axis="y", color=GRID, lw=0.5)
+        ax.set_axisbelow(True)
+        ax.set_title(title, loc="left", pad=4, fontsize=9.5, color=INK)
+        # Direct labels at the right edge, each at its curve's level over the last 5% of the run (the drift curves
+        # oscillate), pushed apart so that none overlap; a hairline leads from the curve's end to its label.
+        bottom, top = np.log10(ax.get_ylim())
+        gap = 0.1 * (top - bottom)
+        ends = sorted((float(np.mean(np.log10(mean[-len(mean) // 20:]))), i) for i, (_, mean, _) in enumerate(curves))
+        placed = [ends[0][0]]
+        for level, _ in ends[1:]:
+            placed.append(max(level, placed[-1] + gap))
+        overflow = placed[-1] - (top - 0.02 * (top - bottom))
+        placed = [y - max(overflow, 0) for y in placed]
+        for j in range(len(placed) - 2, -1, -1):
+            placed[j] = min(placed[j], placed[j + 1] - gap)
+        for (level, i), y in zip(ends, placed, strict=True):
+            label, _, style = curves[i]
+            ax.annotate(label, xy=(times[-1], 10 ** level), xytext=(1.04, 10 ** y),
+                        textcoords=("axes fraction", "data"), va="center", ha="left", fontsize=7,
+                        color=INK if style["color"] == BLUE else INK_2, annotation_clip=False,
+                        arrowprops=dict(arrowstyle="-", color="#b9b8b0", lw=0.45, shrinkA=1, shrinkB=1.5))
     fig.supxlabel("$t$", fontsize=8.5, y=0.015)
     fig.supylabel(ylabel, fontsize=8.5, x=0.012)
-    handles = [plt.Line2D([], [], color=BLUE, lw=1.6, label=r"learned surrogate $G_\theta$"),
-               *(plt.Line2D([], [], color=color, lw=1, label=f"$M = {order}$")
-                 for order, color in zip(range(1, 6), grays, strict=True))]
+    handles = [plt.Line2D([], [], color=BLUE, lw=1.7), tuple(plt.Line2D([], [], color=c, lw=1.4) for c in GRAYS)]
+    labels = [r"learned surrogate $G_\theta$", r"Craig–Sulem series of order $M$"]
     if reference:
-        handles.append(plt.Line2D([], [], color=MUTED, lw=1, ls=(0, (3, 2)), label="reference"))
-    fig.legend(handles=handles, loc="upper center", ncol=len(handles), handlelength=1.5, columnspacing=1.2,
-               bbox_to_anchor=(0.5, 0.995))
+        handles.append(plt.Line2D([], [], color=MUTED, lw=0.9, ls=DASHED))
+        labels.append("exact trajectories")
+    fig.legend(handles, labels, loc="upper center", ncol=len(handles), handlelength=2.4, columnspacing=1.8,
+               bbox_to_anchor=(0.5, 0.99), handler_map={tuple: HandlerTuple(ndivide=None, pad=0)})
     for extension in ("pdf", "png"):
         fig.savefig(Path(__file__).resolve().parent / f"{name}.{extension}")
     for family, _ in FAMILIES:
