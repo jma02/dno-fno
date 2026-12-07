@@ -101,7 +101,7 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     print(f"{family}: " + ", ".join(f"{label} {error:.2f}x" for error, label, _ in scored))
 fig.suptitle(TITLE, x=0.08, y=0.965, ha="left", fontsize=18)
 fig.text(0.08, 0.92, "RTX 6000 Ada · 32 test cases per family (JONSWAP ~89% two-way) · M2–M5 gray line, M3 dashed"
-         + (" · gray dots: carbs_045 single-loss ablations" if context else ""),
+         + (" · gray dots: single-change ablations" if context else ""),
          color="#59616a", fontsize=10.5)
 fig.supxlabel("Single-rollout runtime (seconds)", y=0.02, fontsize=12)
 fig.supylabel("Final surface error vs M3, geometric mean over cases (× M3)", x=0.01, fontsize=12)
