@@ -186,6 +186,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run_name", default=None)
     parser.add_argument("--data_k_max", type=float, default=128.0,
                         help="Physical-wavenumber cutoff for the target-relative data loss; full L2 metrics stay unfiltered.")
+    parser.add_argument("--label_k_max", type=float, default=128.0,
+                        help="Output band of the generated rollout labels; match the stored labels (384 for full-band data).")
     parser.add_argument("--metric_interval", type=int, default=16,
                         help="Copy metrics to the host every N training or validation batches.")
     parser.add_argument("--counter_propagating_weight", type=float, default=1.0,
@@ -820,10 +822,15 @@ def main() -> None:
                 eta_new, xi_new, target_new = compute_dno_target(
                     jnp.where(valid[:, None], eta_new, source_fields[0]),
                     jnp.where(valid[:, None], xi_new, source_fields[1]), depth,
-                    # The recurrence truncates after every binary product, so 2x padding resolves each product.
-                    nx=nx, length=domain_length, dno_order=6, pad_factor=2,
-                    maximum_wavenumber=128.0,
+                    # Pad 8 as the stored labels: pad 2 misses up to 17% of the band above 128 on some rows.
+                    nx=nx, length=domain_length, dno_order=6, pad_factor=8,
+                    maximum_wavenumber=128.0, project_output=False,
                 )
+                # Inputs stay on |k| <= 128; the label keeps the operator's output up to --label_k_max.
+                label_k = jnp.arange(nx // 2 + 1) * (2.0 * jnp.pi / domain_length)
+                target_new = jnp.fft.irfft(jnp.where(
+                    (label_k > 0) & (label_k <= args.label_k_max),
+                    jnp.fft.rfft(target_new, axis=-1), 0.0), nx, axis=-1)
                 generated_fields = tuple(
                     generated.astype(original.dtype)
                     for generated, original in zip((eta_new, xi_new, target_new), source_fields)
