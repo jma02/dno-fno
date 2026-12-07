@@ -33,7 +33,8 @@ PANEL = ROOT / "outputs/test_panel_s004_32_T200"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"),
             ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP / TMA"))
 ORDERS = (2, 3, 4, 5)
-COLORS = ("#343b43", "#cf6327", "#008772", "#7855ad", "#007da6", "#ba3e75", "#9b761d", "#627b34", "#a4473b", "#4169a1")
+COLORS = ("#343b43", "#cf6327", "#008772", "#7855ad", "#007da6", "#ba3e75", "#9b761d", "#627b34", "#a4473b", "#4169a1",
+          "#d1232a", "#2a9d2a")
 
 
 def errors(path: Path, order: str) -> np.ndarray:
@@ -81,7 +82,8 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     for row, (error, label, color) in enumerate(scored):
         ax.scatter(seconds["model"], error, s=46, color=color, edgecolors="white", linewidths=0.6, zorder=5)
         ax.text(0.98, 0.95 - 0.055 * row, f"{label}  {error:.2f}× M3", transform=ax.transAxes,
-                ha="right", va="top", color=color, fontsize=9)
+                ha="right", va="top", color=color, fontsize=9,
+                bbox=dict(facecolor="white", edgecolor="none", pad=0.6))
     values = [y for _, y in classical.values()] + [error for error, _, _ in scored]
     log_low, log_high = np.log10([min(values), max(values)])
     span = log_high - log_low
