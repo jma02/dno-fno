@@ -1,8 +1,9 @@
 """Terminal error at T = 200 against single-rollout runtime: learned surrogate vs Craig-Sulem orders M1-M5.
 
 Errors are medians over the same 32 s004 test cases per family, relative to the FP64 pad-8 M6 reference.
-The Ada stars use the full-loss carbs_045 retrain. Their shared runtime is the median of six warm single rollouts
-with the original carbs_045 weights (three Tanaka and three Benjamin–Feir). All four families use the same kernel,
+The Ada stars use the carbs_045 network trained for three epochs on full-band labels with the data loss to k = 384
+(fb_d384). Their shared runtime is the median of six warm single rollouts of the same network with the original
+carbs_045 weights (three Tanaka and three Benjamin–Feir). All four families use the same kernel,
 grid and 20,000 steps. Classical runtimes are per-family medians of three warm runs with the unpadded kernel.
 
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py
@@ -31,6 +32,7 @@ ADA_TIMINGS = ROOT / "outputs/final_paper_timing_ada_T200_lag"
 TEST_PANEL = ROOT / "outputs/test_panel_s004_32_T200"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
 ORDERS = range(1, 6)
+MODEL = TEST_PANEL / "s004_c45_had0_normuon_fb_d384_e3_f32"
 
 
 def median_percent(record: dict) -> float:
@@ -43,14 +45,14 @@ parser.add_argument("--timings", type=Path, default=ADA_TIMINGS,
                     help="time_single_rollouts.py output, one <gpu>_<family>.json per family.")
 parser.add_argument("--classical", type=Path, default=TEST_PANEL / "classical",
                     help="Classical panel of the test cases, one <family>.json per family.")
-parser.add_argument("--model", type=Path, default=TEST_PANEL / "s004_c45",
+parser.add_argument("--model", type=Path, default=MODEL,
                     help="Panel of the model ('hero' order), one <family>.json per family.")
 parser.add_argument("--output", default="accuracy-vs-runtime", help="Name of the PDF and PNG next to this script.")
 parser.add_argument("--xlim", type=float, nargs=2, default=(0.8, 3.8), help="Runtime axis range in seconds.")
 args = parser.parse_args()
 
 carbs_seconds = []
-if args.timings.resolve() == ADA_TIMINGS and args.model.resolve() == TEST_PANEL / "s004_c45":
+if args.timings.resolve() == ADA_TIMINGS and args.model.resolve() == MODEL:
     for family in ("tanaka", "benjamin_feir"):
         path = ROOT / f"outputs/carbs045_timing_ada_T200_lag/ada_{family}.json"
         benchmark = json.loads(path.read_text())
