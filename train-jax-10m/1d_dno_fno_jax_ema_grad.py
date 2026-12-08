@@ -186,6 +186,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run_name", default=None)
     parser.add_argument("--data_k_max", type=float, default=128.0,
                         help="Physical-wavenumber cutoff for the target-relative data loss; full L2 metrics stay unfiltered.")
+    parser.add_argument("--data_k_max_families", nargs="+", default=[f.name.lower() for f in PhysicalFamilyId],
+                        choices=tuple(f.name.lower() for f in PhysicalFamilyId),
+                        help="Families whose data loss runs to --data_k_max; the others stop at k = 128.")
     parser.add_argument("--label_k_max", type=float, default=128.0,
                         help="Output band of the generated rollout labels; match the stored labels (384 for full-band data).")
     parser.add_argument("--metric_interval", type=int, default=16,
@@ -423,7 +426,8 @@ def build_loss_functions(
             jnp.sum(jnp.abs(target_hat_wide) ** 2, axis=(1, 2)), 1e-12,
         ))
         # The data loss is target-relative on |k| <= data_k_max; the full L2 metrics stay unfiltered.
-        data_mask = (k_rfft_jax <= args.data_k_max)[None, :, None]
+        wide = jnp.isin(family, jnp.array([int(PhysicalFamilyId[name.upper()]) for name in args.data_k_max_families]))
+        data_mask = ((k_rfft_jax <= 128.0) | (wide[:, None] & (k_rfft_jax <= args.data_k_max)))[:, :, None]
         data_squared_error = jnp.sum(jnp.abs(jnp.where(
             data_mask, error_hat, 0.0,
         )) ** 2, axis=(1, 2))
