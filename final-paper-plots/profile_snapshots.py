@@ -3,7 +3,8 @@ family (after Fig. 2 of Mohaghegh et al., Applied Ocean Research 117, 2021).
 
 Each family shows the s004 test case whose terminal error is the median of the paper model's 32 (the panel of
 accuracy_vs_runtime.py). The reference is the FP64 pad-8 M6 trajectory of that panel; the surrogate is the same
-rollout as the panel scorer (scripts/eval_classical_panel.py --hero-nnet 64), with every saved frame kept. The
+rollout as the panel scorer (scripts/eval_classical_panel.py --hero-nnet 64), with every saved frame kept. After
+t = 0, each panel carries a zoom on its largest pointwise gap, drawn from both profiles' Fourier interpolants. The
 surrogate trajectories are cached next to the panel; --plot-only redraws from the cache.
 
     uv run --no-sync final-paper-plots/profile_snapshots.py --gpu 1
@@ -19,7 +20,7 @@ import numpy as np
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
-from style import BLUE, GRID, INK, INK_2, TEXT_WIDTH, plt
+from style import AXIS, BLUE, GRID, INK, INK_2, MUTED, TEXT_WIDTH, plt
 
 ROOT = Path(__file__).resolve().parents[1]
 PANEL = ROOT / "outputs/test_panel_s004_32_T200"
@@ -73,6 +74,15 @@ if not args.plot_only:
 
 surrogate = dict(np.load(cache))
 x = 2 * np.pi * np.arange(1024) / 1024
+
+
+def interpolant(profile: np.ndarray, points: np.ndarray) -> np.ndarray:
+    """The band-limited (Fourier) interpolant of a periodic 1024-point profile at arbitrary points."""
+    coefficients = np.fft.rfft(profile) / profile.size
+    coefficients[1:-1] *= 2
+    return np.real(np.exp(1j * np.outer(points, np.arange(coefficients.size))) @ coefficients)
+
+
 for family, title in FAMILIES:
     case = cases[family]
     with np.load(PANEL / f"{family}_trajs.npz") as saved:
@@ -82,8 +92,8 @@ for family, title in FAMILIES:
     model = surrogate[family][frames]
     low, high = reference.min(), reference.max()
     span = high - low
-    fig, axes = plt.subplots(3, 2, figsize=(TEXT_WIDTH, 4.6), sharex=True, sharey=True)
-    fig.subplots_adjust(left=0.075, right=0.99, top=0.9, bottom=0.085, hspace=0.32, wspace=0.08)
+    fig, axes = plt.subplots(3, 2, figsize=(TEXT_WIDTH, 6.2), sharex=True, sharey=True)
+    fig.subplots_adjust(left=0.095, right=0.99, top=0.925, bottom=0.065, hspace=0.3, wspace=0.08)
     for ax, t, truth, predicted in zip(axes.flat, TIMES, reference, model, strict=True):
         ax.axhline(0, color=GRID, lw=0.6, zorder=0)
         ax.plot(x, truth, color=INK, lw=1.3, zorder=2)
@@ -92,10 +102,42 @@ for family, title in FAMILIES:
         error = np.linalg.norm(predicted - truth) / np.linalg.norm(truth)
         ax.text(1, 1.0, "initial state" if t == 0 else f"relative error {100 * error:.2g}%", transform=ax.transAxes,
                 ha="right", va="bottom", color=INK_2, fontsize=7.5)
-    axes[0, 0].set_ylim(low - 0.08 * span, high + 0.15 * span)
-    axes[0, 0].yaxis.set_major_locator(MaxNLocator(4, steps=[1, 2, 2.5, 5, 10]))
+        if t == 0:
+            continue
+        # Zoom on the largest pointwise gap, located on the band-limited interpolants within a grid cell of the
+        # worst grid point, in a window narrow enough that the reference varies by at most 3 gaps across it.
+        j = int(np.argmax(np.abs(predicted - truth)))
+        fine = x[j] + np.linspace(-1, 1, 401) * (x[1] - x[0])
+        gap = interpolant(predicted, fine) - interpolant(truth, fine)
+        centre, worst = fine[np.argmax(np.abs(gap))], float(np.abs(gap).max())
+        width = 8 * (x[1] - x[0])
+        while True:
+            window = centre + np.linspace(-0.5, 0.5, 200) * width
+            a, b = interpolant(truth, window), interpolant(predicted, window)
+            if np.ptp(a) <= 3 * worst:
+                break
+            width /= 2
+        inset = ax.inset_axes((float(np.clip(centre / (2 * np.pi) - 0.15, 0.02, 0.68)), 0.6, 0.3, 0.28))
+        inset.plot(window, a, color=INK, lw=1.3)
+        inset.plot(window, b, color=BLUE, lw=1.1, ls=(0, (3, 2)))
+        bottom, top = min(a.min(), b.min()), max(a.max(), b.max())
+        inset.set(xlim=(window[0], window[-1]), ylim=(bottom - 0.3 * (top - bottom), top + 0.3 * (top - bottom)),
+                  xticks=[], yticks=[])
+        for spine in inset.spines.values():
+            spine.set(visible=True, color=AXIS, linewidth=0.6)
+        mantissa, exponent = f"{worst:.1e}".split("e")
+        inset.text(0.5, 1.04, rf"max $|\Delta\eta| = {mantissa}\times10^{{{int(exponent)}}}$", transform=inset.transAxes,
+                   ha="center", va="bottom", color=INK_2, fontsize=6.5)
+        ax.indicate_inset_zoom(inset, edgecolor=MUTED, linewidth=0.6, alpha=1)
+        ax.plot(centre, interpolant(truth, np.array([centre]))[0], "o", ms=6, mfc="none", mec=MUTED, mew=0.8, zorder=4)
+    # Data in the lower 57% of each panel, the zooms above it.
+    axes[0, 0].set_ylim(low - 0.08 * span, low + 1.815 * span)
+    axes[0, 0].set_yticks([v for v in MaxNLocator(3, steps=[1, 2, 2.5, 5, 10]).tick_values(low, high)
+                           if low - 1e-12 <= v <= high + 1e-12])
+    for a in axes.flat:
+        a.spines["left"].set_bounds(low, high)
     for a in axes[:, 0]:
-        a.set_ylabel(r"$\eta$", labelpad=2)
+        a.set_ylabel(r"$\eta$", labelpad=2, y=0.58 / 1.895)  # centred on the data band
     for a in axes[-1]:
         a.set_xlim(0, 2 * np.pi)
         a.set_xticks(np.linspace(0, 2 * np.pi, 5), [r"$0$", r"$\pi/2$", r"$\pi$", r"$3\pi/2$", r"$2\pi$"])
