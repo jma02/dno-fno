@@ -50,8 +50,8 @@ __device__ __forceinline__ unsigned long long now_ns() {
 
 constexpr int THREADS = 320;  // launch bound: 256 for the classical solver, 320 (10 warps) with the network
 constexpr int JOBS = 32;
-// Hero network shapes.
-constexpr int NPTS = 1024, WIDTH = 160, NCTX = 8, NNEST = 4, NORD = 28, NBR = NORD + NNEST, NFEAT = 7;
+// Hero network shapes; the trunk width WIDTH (128 or 160 channels) is a template parameter of the network.
+constexpr int NPTS = 1024, NCTX = 8, NNEST = 4, NORD = 28, NBR = NORD + NNEST, NFEAT = 7;
 constexpr int NSURF = 4;  // surface operators of eta among the features
 constexpr int NESTED_CTAS = 2 * (NNEST / 2);        // one per stage and nested-branch pair
 // The network (or, for M >= 2, the helper CTAs' G_2 + ... + G_M) evaluates sweeps 0-3 of each step; sweep 0 waits
@@ -98,8 +98,8 @@ struct Params {
     const float* wproj;      // [NFEAT][WIDTH]
     const float* wcin;       // [WIDTH][NCTX]
     const float* wexp;       // [NCTX][WIDTH]
-    const uint4* mix16;      // pack_tail_weights fragments of the 160x160 mix
-    const uint4* head16;     // and of the 160x28 head
+    const uint4* mix16;      // pack_tail_weights fragments of the WIDTH x WIDTH mix
+    const uint4* head16;     // and of the WIDTH x 28 head
     const float* consts;     // eta/xi multipliers, 7 feature reciprocals, nested reciprocal, 4 gammas,
                              // mix/head scales, correction scale
     double2* R;              // [2 stage][2 field][513]
@@ -111,6 +111,7 @@ struct Params {
     float2* bs;              // [2][NORD/2][513] filtered branch-pair spectra
 };
 
+template <int WIDTH>
 struct NetShared {
     float2 tw[NPTS];         // exp(-2 pi i m / 1024)
     float2 bufA[NPTS + NPTS / 16], bufB[NPTS + NPTS / 16];  // padded for the intermediate FFT layouts
@@ -585,7 +586,8 @@ __device__ __forceinline__ void ldmatrix_x4(uint32_t (&a)[4], const uint32_t* ad
 }
 
 // TF32 hi and lo A fragments of the scaled surface features of 16 points of a stage: rows g, g+8; columns t, t+4.
-__device__ __forceinline__ void feature_fragment(const Params& P, const NetShared& sn, int s, int x0,
+template <class Net>
+__device__ __forceinline__ void feature_fragment(const Params& P, const Net& sn, int s, int x0,
                                                  uint32_t (&a)[4], uint32_t (&al)[4]) {
     const int lane = threadIdx.x % 32, g = lane / 4, t = lane % 4;
     for (int i = 0; i < 4; ++i) {
@@ -622,7 +624,8 @@ __device__ __forceinline__ void load_rows(float2* dst, const float* a, const flo
     }
 }
 
-__device__ void network(const Params& P, NetShared& sn) {
+template <int WIDTH>
+__device__ void network(const Params& P, NetShared<WIDTH>& sn) {
     const int tid = threadIdx.x, q = blockIdx.x - JOBS, warp = tid / 32, lane = tid % 32, gi = lane / 4, t = lane % 4;
     const int lr = lane % 8 + 8 * (lane / 8 % 2), lc = 4 * (lane / 16), lc16 = 8 * (lane / 16);
     for (int m = tid; m < NPTS; m += blockDim.x) {
@@ -721,12 +724,15 @@ __device__ void network(const Params& P, NetShared& sn) {
         }
         return;
     }
-    // Optimized per-warp weight fragments: mix tiles warp and warp + 10, head tile warp % 4 (warps 0-7).
-    uint4 mix_raw[2][5], head_raw[5];
+    // Optimized per-warp weight fragments: the first TILE_WARPS warps (all ten at 160 channels, eight at 128) own
+    // mix tiles warp and warp + TILE_WARPS, warps 0-7 head tile warp % 4. KC 32-channel chunks per stage.
+    constexpr int TILE_WARPS = WIDTH / 16, KC = WIDTH / 32;
+    const bool trunk = TILE_WARPS * 32 == THREADS || warp < TILE_WARPS;
+    uint4 mix_raw[2][KC], head_raw[KC];
     uint32_t wp[2][2], we[2][2], wc[4][2], wpl[2][2], wel[2][2], wcl[4][2];  // TF32 hi and lo parts
-    for (int tt = 0; tt < 2; ++tt) {
-        const int tile = warp + 10 * tt, n = 8 * tile + gi;
-        for (int c = 0; c < 5; ++c) mix_raw[tt][c] = __ldg(P.mix16 + (tile * 5 + c) * 32 + lane);
+    if (trunk) for (int tt = 0; tt < 2; ++tt) {
+        const int tile = warp + TILE_WARPS * tt, n = 8 * tile + gi;
+        for (int c = 0; c < KC; ++c) mix_raw[tt][c] = __ldg(P.mix16 + (tile * KC + c) * 32 + lane);
         const float p0 = __ldg(P.wproj + t * WIDTH + n), p1 = t + 4 < NFEAT ? __ldg(P.wproj + (t + 4) * WIDTH + n) : 0.0f;
         const float e0 = __ldg(P.wexp + t * WIDTH + n), e1 = __ldg(P.wexp + (t + 4) * WIDTH + n);
         wp[tt][0] = tf32(p0);
@@ -739,7 +745,7 @@ __device__ void network(const Params& P, NetShared& sn) {
         wel[tt][1] = tf32_lo(e1, we[tt][1]);
     }
     for (int st = 0; st < 4; ++st) {
-        const int k = 32 * (warp % 5) + 8 * st;
+        const int k = 32 * (warp % KC) + 8 * st;
         const float c0 = __ldg(P.wcin + (k + t) * NCTX + gi), c1 = __ldg(P.wcin + (k + t + 4) * NCTX + gi);
         wc[st][0] = tf32(c0);
         wc[st][1] = tf32(c1);
@@ -747,7 +753,7 @@ __device__ void network(const Params& P, NetShared& sn) {
         wcl[st][1] = tf32_lo(c1, wc[st][1]);
     }
     if (warp < 8)
-        for (int c = 0; c < 5; ++c) head_raw[c] = __ldg(P.head16 + (warp % 4 * 5 + c) * 32 + lane);
+        for (int c = 0; c < KC; ++c) head_raw[c] = __ldg(P.head16 + (warp % 4 * KC + c) * 32 + lane);
     __syncthreads();
     const uint32_t* mix_w0 = reinterpret_cast<const uint32_t*>(mix_raw[0]);
     const uint32_t* mix_w1 = reinterpret_cast<const uint32_t*>(mix_raw[1]);
@@ -815,13 +821,13 @@ __device__ void network(const Params& P, NetShared& sn) {
                 sn.feat[s][f][r] = __fmul_rn(sn.part[2 * f][0][2 * r + s] + sn.part[2 * f + 1][0][2 * r + s], eta_mult);
             }
             __syncthreads();
-            for (int s = 0; s < 2; ++s) {
+            if (trunk) for (int s = 0; s < 2; ++s) {
                 uint32_t a[4], al[4];
                 feature_fragment(P, sn, s, x0, a, al);
                 for (int tt = 0; tt < 2; ++tt) {
                     float d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                     mma_tf32x3(d, a, al, wp[tt][0], wp[tt][1], wpl[tt][0], wpl[tt][1]);
-                    const int c0 = 8 * (warp + 10 * tt) + 2 * t;
+                    const int c0 = 8 * (warp + TILE_WARPS * tt) + 2 * t;
                     for (int i = 0; i < 4; ++i) {
                         h1[s][tt][i] = xla_gelu(d[i]);
                         sn.h2[s][gi + 8 * (i / 2)][c0 + i % 2] = __float_as_uint(h1[s][tt][i]);
@@ -829,9 +835,9 @@ __device__ void network(const Params& P, NetShared& sn) {
                 }
             }
             __syncthreads();
-            {
-                // Context projection split over K: warp (stage warp / 5) sums channels [32 kc, 32 kc + 32).
-                const int s = warp / 5, kc = warp % 5;
+            if (2 * KC * 32 == THREADS || warp < 2 * KC) {
+                // Context projection split over K: warp (stage warp / KC) sums channels [32 kc, 32 kc + 32).
+                const int s = warp / KC, kc = warp % KC;
                 float context[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 #pragma unroll
                 for (int st = 0; st < 4; ++st) {
@@ -851,7 +857,7 @@ __device__ void network(const Params& P, NetShared& sn) {
                 const int s = tid / (16 * NCTX), row = tid / NCTX % 16, col = tid % NCTX;
                 const int i = 2 * (row / 8) + col % 2, l = 4 * (row % 8) + col / 2;
                 float context = 0.0f;
-                for (int kc = 0; kc < 5; ++kc) context += sn.part[5 * s + kc][i][l];
+                for (int kc = 0; kc < KC; ++kc) context += sn.part[KC * s + kc][i][l];
                 __stcg(P.hin + (s * NCTX + col) * NPTS + x0 + row, context);
             }
         }
@@ -918,7 +924,7 @@ __device__ void network(const Params& P, NetShared& sn) {
                     const int column = 8 * (warp % 4) + 2 * t + i % 2;
                     if (column < NORD) fv[i] = __ldcg(P.fld + ((warp / 4) * NORD + column) * NPTS + x0 + gi + 8 * (i / 2));
                 }
-            for (int s = 0; s < 2; ++s) {
+            if (trunk) for (int s = 0; s < 2; ++s) {
                 uint32_t ac[4], acl[4];
                 for (int i = 0; i < 4; ++i) {
                     const float value = __fmul_rn(
@@ -927,7 +933,7 @@ __device__ void network(const Params& P, NetShared& sn) {
                     acl[i] = tf32_lo(value, ac[i]);
                 }
                 for (int tt = 0; tt < 2; ++tt) {
-                    const int c0 = 8 * (warp + 10 * tt) + 2 * t;
+                    const int c0 = 8 * (warp + TILE_WARPS * tt) + 2 * t;
                     float de[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                     mma_tf32x3(de, ac, acl, we[tt][0], we[tt][1], wel[tt][0], wel[tt][1]);
                     for (int i = 0; i < 4; ++i)
@@ -937,18 +943,20 @@ __device__ void network(const Params& P, NetShared& sn) {
             }
             __syncthreads();
             float mix[2][2][4] = {};  // [stage][tile]
+            if (trunk) {
 #pragma unroll
-            for (int u = 0; u < WIDTH / 16; ++u)
-                for (int s = 0; s < 2; ++s) {
-                    uint32_t ah[4];
-                    ldmatrix_x4(ah, reinterpret_cast<const uint32_t*>(&sn.a16[s][lr][16 * u + lc16]));
-                    mma_f16(mix[s][0], ah, mix_w0[2 * u], mix_w0[2 * u + 1]);
-                    mma_f16(mix[s][1], ah, mix_w1[2 * u], mix_w1[2 * u + 1]);
-                }
+                for (int u = 0; u < WIDTH / 16; ++u)
+                    for (int s = 0; s < 2; ++s) {
+                        uint32_t ah[4];
+                        ldmatrix_x4(ah, reinterpret_cast<const uint32_t*>(&sn.a16[s][lr][16 * u + lc16]));
+                        mma_f16(mix[s][0], ah, mix_w0[2 * u], mix_w0[2 * u + 1]);
+                        mma_f16(mix[s][1], ah, mix_w1[2 * u], mix_w1[2 * u + 1]);
+                    }
+            }
             __syncthreads();
-            for (int s = 0; s < 2; ++s)
+            if (trunk) for (int s = 0; s < 2; ++s)
                 for (int tt = 0; tt < 2; ++tt) {
-                    const int c0 = 8 * (warp + 10 * tt) + 2 * t;
+                    const int c0 = 8 * (warp + TILE_WARPS * tt) + 2 * t;
                     for (int i = 0; i < 4; ++i)
                         sn.a16[s][gi + 8 * (i / 2)][kslot(c0 + i % 2)] = __float2half_rn(
                             __uint_as_float(tf32(xla_gelu_lift(__fmul_rn(mix[s][tt][i], mix_scale)))));
@@ -1004,10 +1012,11 @@ __device__ void rotate(const Shared& sm, int i, double c, double s, double2 eta,
     out_xi = csub(rmul(c, xi), rmul(s * 1.0, eta));
 }
 
+template <int WIDTH>
 __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
     extern __shared__ __align__(16) unsigned char smem_raw[];
     if (blockIdx.x >= JOBS && P.nnet) {
-        if (blockIdx.x < JOBS + P.nnet + NESTED_CTAS) network(P, *reinterpret_cast<NetShared*>(smem_raw));
+        if (blockIdx.x < JOBS + P.nnet + NESTED_CTAS) network(P, *reinterpret_cast<NetShared<WIDTH>*>(smem_raw));
         return;
     }
     Shared& sm = *reinterpret_cast<Shared*>(smem_raw);
@@ -1334,6 +1343,7 @@ size_t workspace_layout(Params& P, unsigned char* base, bool hero) {
     return offset;
 }
 
+template <int WIDTH>
 ffi::Error launch(cudaStream_t stream, Params& P, ffi::AnyBuffer sched, ffi::AnyBuffer dts,
                   ffi::Result<ffi::AnyBuffer>& workspace, int64_t substeps, int nnet) {
     P.nnet = nnet;
@@ -1342,24 +1352,24 @@ ffi::Error launch(cudaStream_t stream, Params& P, ffi::AnyBuffer sched, ffi::Any
     size_t needed = workspace_layout(P, static_cast<unsigned char*>(workspace->untyped_data()), nnet > 0);
     if (workspace->size_bytes() < needed || sched.element_count() != SCHED_SIZE)
         return ffi::Error::InvalidArgument("optimized rollout: bad workspace or schedule size");
-    int smem = sizeof(Shared) > sizeof(NetShared) ? sizeof(Shared) : sizeof(NetShared);
-    cudaError_t error = cudaFuncSetAttribute(rollout_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
+    int smem = sizeof(Shared) > sizeof(NetShared<WIDTH>) ? sizeof(Shared) : sizeof(NetShared<WIDTH>);
+    cudaError_t error = cudaFuncSetAttribute(rollout_kernel<WIDTH>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
     if (error == cudaSuccess) error = cudaMemsetAsync(P.counter, 0, 8 * sizeof(unsigned), stream);
     const int grid = JOBS + (nnet ? nnet + NESTED_CTAS : JOBS);
 #ifdef DNO_CLUSTER
     // Clusters of 16 CTAs, the grid rounded up to whole clusters (the spare network CTAs return at once).
-    if (error == cudaSuccess) error = cudaFuncSetAttribute(rollout_kernel, cudaFuncAttributeNonPortableClusterSizeAllowed, 1);
+    if (error == cudaSuccess) error = cudaFuncSetAttribute(rollout_kernel<WIDTH>, cudaFuncAttributeNonPortableClusterSizeAllowed, 1);
     cudaLaunchAttribute attributes[2];
     attributes[0].id = cudaLaunchAttributeClusterDimension;
     attributes[0].val.clusterDim.x = 16; attributes[0].val.clusterDim.y = 1; attributes[0].val.clusterDim.z = 1;
     attributes[1].id = cudaLaunchAttributeCooperative;
     attributes[1].val.cooperative = 1;
     cudaLaunchConfig_t config = {dim3((grid + 15) / 16 * 16), dim3(nnet ? THREADS : 256), size_t(smem), stream, attributes, 2};
-    if (error == cudaSuccess) error = cudaLaunchKernelEx(&config, rollout_kernel, P);
+    if (error == cudaSuccess) error = cudaLaunchKernelEx(&config, rollout_kernel<WIDTH>, P);
 #else
     void* args[] = {&P};
     if (error == cudaSuccess)
-        error = cudaLaunchCooperativeKernel(reinterpret_cast<void*>(rollout_kernel), dim3(grid), dim3(nnet ? THREADS : 256),
+        error = cudaLaunchCooperativeKernel(reinterpret_cast<void*>(rollout_kernel<WIDTH>), dim3(grid), dim3(nnet ? THREADS : 256),
                                             args, smem, stream);
 #endif
     return error == cudaSuccess ? ffi::Error::Success() : ffi::Error::Internal(cudaGetErrorString(error));
@@ -1390,7 +1400,7 @@ ffi::Error execute(cudaStream_t stream, ffi::AnyBuffer raw, ffi::AnyBuffer sym, 
                    ffi::Result<ffi::AnyBuffer> frames, ffi::Result<ffi::AnyBuffer> workspace, int64_t substeps) {
     Params P;
     solver_params(P, raw, sym, cosv, sinv, dts, g0, kk, mask, symbols, sched, weights, frames);
-    return launch(stream, P, sched, dts, workspace, substeps, 0);
+    return launch<160>(stream, P, sched, dts, workspace, substeps, 0);
 }
 
 ffi::Error execute_hero(cudaStream_t stream, ffi::AnyBuffer raw, ffi::AnyBuffer sym, ffi::AnyBuffer cosv,
@@ -1413,10 +1423,11 @@ ffi::Error execute_hero(cudaStream_t stream, ffi::AnyBuffer raw, ffi::AnyBuffer 
     P.mix16 = static_cast<const uint4*>(mix16.untyped_data());
     P.head16 = static_cast<const uint4*>(head16.untyped_data());
     P.consts = static_cast<const float*>(consts.untyped_data());
-    if (filters.element_count() != NBR * NH || mix16.element_count() != WIDTH * WIDTH
-            || head16.element_count() != WIDTH * 32 || consts.element_count() != 32 || nnet < NPTS / 16)
+    const int64_t width = head16.element_count() / 32;  // trunk channels
+    if (filters.element_count() != NBR * NH || (width != 128 && width != 160)
+            || mix16.element_count() != width * width || consts.element_count() != 32 || nnet < NPTS / 16)
         return ffi::Error::InvalidArgument("hero optimized rollout: unexpected network shapes");
-    return launch(stream, P, sched, dts, workspace, substeps, static_cast<int>(nnet));
+    return (width == 128 ? launch<128> : launch<160>)(stream, P, sched, dts, workspace, substeps, static_cast<int>(nnet));
 }
 
 }  // namespace

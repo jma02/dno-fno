@@ -70,19 +70,21 @@ def register() -> None:
 
 
 def pad_trunk(loaded: Any) -> Any:
-    """The same model at the kernels' width 320 (160 trunk channels): zero-padded trunk weights give identical outputs,
-    since every trunk layer is bias-free and GELU(0) = 0, so the padded channels stay zero."""
-    pad = 160 - loaded.params["eta_feat_mix"]["kernel"].shape[0]
+    """The same model at the kernels' nearest trunk width, 128 or 160 channels (model width 256 or 320): zero-padded
+    trunk weights give identical outputs, since every trunk layer is bias-free and GELU(0) = 0, so the padded channels
+    stay zero."""
+    channels = 128 if loaded.params["eta_feat_mix"]["kernel"].shape[0] <= 128 else 160
+    pad = channels - loaded.params["eta_feat_mix"]["kernel"].shape[0]
     rows, columns, both = ((0, pad), (0, 0)), ((0, 0), (0, pad)), ((0, pad), (0, pad))
     widths = {"eta_feat_proj": columns, "eta_context_in": rows, "eta_context_expand": columns, "eta_feat_mix": both}
     params = {name: ({"kernel": jnp.pad(value["kernel"], widths[name])} if name in widths else
                      {**value, "phi_proj": {"kernel": jnp.pad(value["phi_proj"]["kernel"], rows)}} if "phi_proj" in value else value)
               for name, value in loaded.params.items()}
-    return loaded._replace(model=loaded.model.clone(width=320), params=params)
+    return loaded._replace(model=loaded.model.clone(width=2 * channels), params=params)
 
 
 def hero_network(loaded: Any, log_depth: jax.Array) -> tuple[jax.Array, ...]:
-    """Depth-dependent filters and packed trunk weights of a width-320, 8x4-branch, 1-nested hero (batch one).
+    """Depth-dependent filters and packed trunk weights of a width-256 or 320, 8x4-branch, 1-nested hero (batch one).
 
     Mirrors scripts/benchmark_dno_fusion.build_variant: FP32 wavenumbers, clipped log depth for the learned
     multipliers, TF32-exact FP16 mix/head fragments (pack_tail_weights) and the CUDA trunk's reciprocals.
