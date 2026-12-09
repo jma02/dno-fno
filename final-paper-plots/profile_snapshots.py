@@ -100,7 +100,7 @@ for family, title in FAMILIES:
         ax.plot(x, predicted, color=BLUE, lw=1.1, ls=(0, (3, 2)), zorder=3)
         ax.set_title(rf"$t = {t}$", loc="left", pad=3)
         error = np.linalg.norm(predicted - truth) / np.linalg.norm(truth)
-        ax.text(1, 1.0, "initial state" if t == 0 else f"relative error {100 * error:.2g}%", transform=ax.transAxes,
+        ax.text(1, 1.0, "initial state" if t == 0 else rf"$e_\theta = {100 * error:.2g}\%$", transform=ax.transAxes,
                 ha="right", va="bottom", color=INK_2, fontsize=7.5)
         if t == 0:
             continue
@@ -126,7 +126,7 @@ for family, title in FAMILIES:
         for spine in inset.spines.values():
             spine.set(visible=True, color=AXIS, linewidth=0.6)
         mantissa, exponent = f"{worst:.1e}".split("e")
-        inset.text(0.5, 1.04, rf"max $|\Delta\eta| = {mantissa}\times10^{{{int(exponent)}}}$", transform=inset.transAxes,
+        inset.text(0.5, 1.04, rf"$\|\eta_\theta - \eta\|_\infty ={mantissa}\times10^{{{int(exponent)}}}$", transform=inset.transAxes,
                    ha="center", va="bottom", color=INK_2, fontsize=6.5)
         ax.indicate_inset_zoom(inset, edgecolor=MUTED, linewidth=0.6, alpha=1)
         ax.plot(centre, interpolant(truth, np.array([centre]))[0], "o", ms=6, mfc="none", mec=MUTED, mew=0.8, zorder=4)
@@ -143,8 +143,8 @@ for family, title in FAMILIES:
         a.set_xticks(np.linspace(0, 2 * np.pi, 5), [r"$0$", r"$\pi/2$", r"$\pi$", r"$3\pi/2$", r"$2\pi$"])
         a.set_xlabel(r"$x$", labelpad=1)
     fig.legend(handles=[
-        Line2D([], [], color=INK, lw=1.3, label="Craig–Sulem reference ($M = 6$)"),
-        Line2D([], [], color=BLUE, lw=1.1, ls=(0, (3, 2)), label=r"learned surrogate $G_\theta$"),
+        Line2D([], [], color=INK, lw=1.3, label=r"Craig–Sulem reference $\eta$ ($M = 6$)"),
+        Line2D([], [], color=BLUE, lw=1.1, ls=(0, (3, 2)), label=r"learned surrogate $\eta_\theta$"),
     ], loc="upper left", ncol=2, bbox_to_anchor=(0.065, 0.995))
     fig.text(0.99, 0.975, f"{title}, test case of median error, $h = {depth:.3g}$", ha="right", va="center",
              color=INK_2, fontsize=7.5)
