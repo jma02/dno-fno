@@ -1,0 +1,112 @@
+"""Surface profiles of the Craig-Sulem reference and the learned surrogate superimposed at six times, one figure per
+family (after Fig. 2 of Mohaghegh et al., Applied Ocean Research 117, 2021).
+
+Each family shows the s004 test case whose terminal error is the median of the paper model's 32 (the panel of
+accuracy_vs_runtime.py). The reference is the FP64 pad-8 M6 trajectory of that panel; the surrogate is the same
+rollout as the panel scorer (scripts/eval_classical_panel.py --hero-nnet 64), with every saved frame kept. The
+surrogate trajectories are cached next to the panel; --plot-only redraws from the cache.
+
+    uv run --no-sync final-paper-plots/profile_snapshots.py --gpu 1
+"""
+import argparse
+import json
+import os
+import sys
+from functools import partial
+from pathlib import Path
+
+import numpy as np
+from matplotlib.lines import Line2D
+from matplotlib.ticker import MaxNLocator
+
+from style import BLUE, GRID, INK, INK_2, TEXT_WIDTH, plt
+
+ROOT = Path(__file__).resolve().parents[1]
+PANEL = ROOT / "outputs/test_panel_s004_32_T200"
+TAG = "s004_c45_had0_normuon_fb_d384_e3_f32"
+RUN = ROOT / f"outputs/c27_nested_b16_{TAG}"
+CHECKPOINT = ROOT / f"outputs/jonswap_slope_panel_20261114/{TAG}_ckpts/epoch3"
+FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
+TIMES = (0, 40, 80, 120, 160, 200)
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("--gpu", default="1")
+parser.add_argument("--plot-only", action="store_true")
+args = parser.parse_args()
+cache = PANEL / TAG / "profile_snapshots.npz"
+cases = {}
+for family, _ in FAMILIES:
+    errors = json.loads((PANEL / TAG / f"{family}.json").read_text())["orders"]["hero"]["terminal_eta_errors"]
+    cases[family] = int(np.argsort(errors)[len(errors) // 2])
+
+if not args.plot_only:
+    os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
+    os.environ["JAX_PLATFORMS"] = "cuda"
+    os.environ["XLA_FLAGS"] = os.environ.get("XLA_FLAGS", "") + " --xla_gpu_autotune_level=0"  # as the panel scorer
+    sys.path.insert(0, str(ROOT))
+    import jax
+    import jax.numpy as jnp
+
+    from scripts.benchmark_classical import classical_hat
+    from scripts.classical_optimized import hero_network, optimized_rollout, pad_trunk
+    from solver.evals.eval_suite import FAMILY_CONFIGS
+    from solver.evals.model_rollout import load_run
+    from solver.solvers import time_integrator as ti
+
+    jax.config.update("jax_enable_x64", True)
+    hero = pad_trunk(load_run(RUN, checkpoint="best_weight_ema", checkpoint_dir=CHECKPOINT))
+    surrogate = {}
+    for family, _ in FAMILIES:
+        case = cases[family]
+        with np.load(PANEL / f"{family}_trajs.npz") as saved:
+            times = jnp.asarray(saved["times"][:251])
+            state = ti.State(jnp.asarray(saved["truth_eta"][0, case:case + 1]), jnp.asarray(saved["truth_xi"][0, case:case + 1]))
+            depth = jnp.asarray(saved["depths"][case:case + 1])
+        params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=1, pad_factor=1,
+                                       filter_fraction=FAMILY_CONFIGS[family].filter_fraction)
+        predict_hat = partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024, order=1, pad_factor=1,
+                              backend="interleaved_cufftdx", precision="fp64")
+        surrogate[family] = np.asarray(optimized_rollout(
+            state, times, params=params, substeps=round(float(times[1] - times[0]) / 0.01), predict_hat=predict_hat,
+            network=hero_network(hero, jnp.log(depth)), nnet=64)["eta"][:, 0])
+    np.savez(cache, **surrogate)
+
+surrogate = dict(np.load(cache))
+x = 2 * np.pi * np.arange(1024) / 1024
+for family, title in FAMILIES:
+    case = cases[family]
+    with np.load(PANEL / f"{family}_trajs.npz") as saved:
+        frames = [int(np.argmin(np.abs(saved["times"] - t))) for t in TIMES]
+        reference = np.asarray(saved["truth_eta"][frames, case])
+        depth = float(saved["depths"][case])
+    model = surrogate[family][frames]
+    low, high = reference.min(), reference.max()
+    span = high - low
+    fig, axes = plt.subplots(3, 2, figsize=(TEXT_WIDTH, 4.6), sharex=True, sharey=True)
+    fig.subplots_adjust(left=0.075, right=0.99, top=0.9, bottom=0.085, hspace=0.32, wspace=0.08)
+    for ax, t, truth, predicted in zip(axes.flat, TIMES, reference, model, strict=True):
+        ax.axhline(0, color=GRID, lw=0.6, zorder=0)
+        ax.plot(x, truth, color=INK, lw=1.3, zorder=2)
+        ax.plot(x, predicted, color=BLUE, lw=1.1, ls=(0, (3, 2)), zorder=3)
+        ax.set_title(rf"$t = {t}$", loc="left", pad=3)
+        error = np.linalg.norm(predicted - truth) / np.linalg.norm(truth)
+        ax.text(1, 1.0, "initial state" if t == 0 else f"relative error {100 * error:.2g}%", transform=ax.transAxes,
+                ha="right", va="bottom", color=INK_2, fontsize=7.5)
+    axes[0, 0].set_ylim(low - 0.08 * span, high + 0.15 * span)
+    axes[0, 0].yaxis.set_major_locator(MaxNLocator(4, steps=[1, 2, 2.5, 5, 10]))
+    for a in axes[:, 0]:
+        a.set_ylabel(r"$\eta$", labelpad=2)
+    for a in axes[-1]:
+        a.set_xlim(0, 2 * np.pi)
+        a.set_xticks(np.linspace(0, 2 * np.pi, 5), [r"$0$", r"$\pi/2$", r"$\pi$", r"$3\pi/2$", r"$2\pi$"])
+        a.set_xlabel(r"$x$", labelpad=1)
+    fig.legend(handles=[
+        Line2D([], [], color=INK, lw=1.3, label="Craig–Sulem reference ($M = 6$)"),
+        Line2D([], [], color=BLUE, lw=1.1, ls=(0, (3, 2)), label=r"learned surrogate $G_\theta$"),
+    ], loc="upper left", ncol=2, bbox_to_anchor=(0.065, 0.995))
+    fig.text(0.99, 0.975, f"{title}, test case of median error, $h = {depth:.3g}$", ha="right", va="center",
+             color=INK_2, fontsize=7.5)
+    out = Path(__file__).resolve().parent / f"profile-snapshots-{family.replace('_', '-')}"
+    fig.savefig(out.with_suffix(".pdf"))
+    fig.savefig(out.with_suffix(".png"))
+    plt.close(fig)
