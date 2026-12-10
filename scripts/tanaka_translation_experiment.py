@@ -162,11 +162,11 @@ if __name__ == "__main__":
     crest.set_title(rf"Crest at $t = {times[-1]:g}$, shift $\delta = {abs(shift):.3f}$", loc="left", pad=3)
     crest.legend(loc="upper left", handlelength=1.8, ncol=3, fontsize=6.5, columnspacing=1.0)
     for series, color, label in ((raw_series, BLUE, "unaligned"), (aligned_series, ORANGE, "aligned")):
-        quartiles = 100 * np.quantile(series, [.25, .5, .75], axis=-1)
+        quartiles = np.quantile(series, [.25, .5, .75], axis=-1)
         errors.fill_between(times, quartiles[0], quartiles[2], color=color, alpha=0.18, lw=0)
         errors.plot(times, quartiles[1], color=color, label=label)
     errors.set(xlabel=r"$t$", xlim=(0, times[-1]), ylim=(0, None))
-    errors.set_title(r"Relative error of $\eta$ (%)", loc="left", pad=3)
+    errors.set_title(r"Relative error of $\eta$", loc="left", pad=3)
     errors.legend(loc="upper left", handlelength=1.8)
     for extension in ("pdf", "png"):
         fig.savefig(args.figure.with_suffix(f".{extension}"))

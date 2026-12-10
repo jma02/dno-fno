@@ -25,7 +25,7 @@ import numpy as np
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
-from style import AXIS, BLUE, GRID, INK, INK_2, MUTED, TEXT_WIDTH, plt
+from style import AXIS, BLUE, GRID, INK, INK_2, MUTED, TEXT_WIDTH, error_label, plt
 
 ROOT = Path(__file__).resolve().parents[1]
 PANEL = ROOT / "outputs/test_panel_s004_32_T200"
@@ -171,10 +171,8 @@ for family, title in FAMILIES:
         event = f"   {SEVERE[family][3]}" if args.severe and t == SEVERE[family][2] else ""
         ax.set_title(rf"$t = {t:g}$" + event, loc="left", pad=3)
         error = np.linalg.norm(predicted - truth) / np.linalg.norm(truth)
-        label = rf"$e_\theta = {100 * error:.2g}\%$"
-        if args.severe:
-            percent = np.format_float_positional(100 * error, precision=2, fractional=False, trim="-")
-            label = rf"rel. $L^2$ error {percent}%"
+        value = error_label(float(error))
+        label = rf"rel. $L^2$ error ${value}$" if args.severe else rf"$e_\theta = {value}$"
         ax.text(1, 1.0, "initial state" if t == 0 else label, transform=ax.transAxes,
                 ha="right", va="bottom", color=INK_2, fontsize=7.5)
         if t == 0:

@@ -19,7 +19,7 @@ in argument order in every panel; an empty LABEL draws a small unlabelled gray d
 
 DIR is the surrogate's directory under outputs/test_panel_s004_32_T200, the 32 test-split cases per family of the
 s004 dataset (JONSWAP slope s >= 0.04; e.g. s004_c45); surrogates not yet scored are skipped. JONSWAP's cases are
-drawn in proportion to the test split's parameter groups (~89% two-way); the other families' are spread evenly over
+drawn in proportion to the test split's parameter groups (29 of 32 are two-way); the other families' are spread evenly over
 their groups.
 """
 
@@ -105,7 +105,7 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     ax.set_title(f"T = 200 · shared 3-epoch timing {seconds['model']:.3f} s", loc="right", fontsize=10, color="#777f86", pad=10)
     print(f"{family}: " + ", ".join(f"{label} {error:.3f}x" for error, label, _ in scored))
 fig.suptitle(TITLE, x=0.08, y=0.965, ha="left", fontsize=18)
-fig.text(0.08, 0.92, "RTX 6000 Ada · 32 test cases per family (JONSWAP ~89% two-way) · M2–M5 gray line, M3 dashed"
+fig.text(0.08, 0.92, "RTX 6000 Ada · 32 test cases per family (29/32 JONSWAP two-way) · M2–M5 gray line, M3 dashed"
          + (" · gray dots: single-change ablations" if context else ""),
          color="#59616a", fontsize=10.5)
 fig.supxlabel("Single-rollout runtime (seconds)", y=0.02, fontsize=12)

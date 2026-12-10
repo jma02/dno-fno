@@ -25,7 +25,7 @@ from matplotlib.lines import Line2D
 from matplotlib.transforms import Bbox
 from matplotlib.ticker import LogLocator, NullLocator
 
-from style import AXIS, BLUE, INK_2, MUTED, TEXT_WIDTH, plt
+from style import AXIS, BLUE, INK_2, MUTED, TEXT_WIDTH, error_label, plt
 
 ROOT = Path(__file__).resolve().parents[1]
 ADA_TIMINGS = ROOT / "outputs/ada_e10_timing_T200_exact_w128"
@@ -35,9 +35,9 @@ ORDERS = range(1, 6)
 MODEL = ROOT / "outputs/ada_e10_test_panel_T200_exact_w128"
 
 
-def median_percent(record: dict) -> float:
-    """Median over the finite cases of the relative eta error at T = 200, in percent."""
-    return 100 * float(np.median([e for e in record["terminal_eta_errors"] if e is not None]))
+def median_error(record: dict) -> float:
+    """Median over the finite cases of the relative eta error at T = 200."""
+    return float(np.median([e for e in record["terminal_eta_errors"] if e is not None]))
 
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -66,16 +66,16 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     sweep = json.loads((args.classical / f"{family}.json").read_text())["orders"]
     model = json.loads((args.model / f"{family}.json").read_text())["orders"]["hero"]
     times = [seconds[f"M{m}"] for m in ORDERS]
-    errors = [median_percent(sweep[str(m)]) for m in ORDERS]
+    errors = [median_error(sweep[str(m)]) for m in ORDERS]
     ax.axvline(seconds["M6"], color=AXIS, ls=":", lw=1, zorder=1)
     ax.plot(times, errors, color=MUTED, lw=1, zorder=2)
     ax.scatter(times, errors, s=22, color="white", edgecolors=MUTED, linewidths=1, zorder=3)
     row = [ax.annotate(f"$M = {m}$" + ("" if sweep[str(m)]["finite"] == 32 else f" ({sweep[str(m)]['finite']}/32)"),
                        (t, e), xytext=(5, 3), textcoords="offset points", color=INK_2, fontsize=7)
            for m, t, e in zip(ORDERS, times, errors, strict=True)]
-    model_error = median_percent(model)
+    model_error = median_error(model)
     ax.scatter(seconds["model"], model_error, s=90, marker="*", color=BLUE, edgecolors="white", linewidths=0.6, zorder=5)
-    model_label = ax.annotate(f"{model_error:.2g}%", (seconds["model"], model_error), xytext=(-6, -3),
+    model_label = ax.annotate(f"${error_label(model_error)}$", (seconds["model"], model_error), xytext=(-6, -3),
                               textcoords="offset points", ha="right", va="top", color=INK_2, fontsize=7)
     labels.append((ax, row, model_label, list(zip(times, errors)), (seconds["model"], model_error)))
     ax.set_title(title, loc="left", pad=3)
@@ -85,7 +85,7 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     ax.set_xlim(*args.xlim)
     ax.set_ylim(min(*errors, model_error) / 4, max(errors) * 8)
 fig.supxlabel("wall-clock seconds per rollout", fontsize=8.5, y=0.015)
-fig.supylabel(r"median relative error of $\eta$ (%) at dimensionless time $T = 200$", fontsize=8.5, x=0.012)
+fig.supylabel(r"median relative error of $\eta$ at dimensionless time $T = 200$", fontsize=8.5, x=0.012)
 fig.legend(handles=[
     Line2D([], [], color=MUTED, lw=1, marker="o", mfc="white", mec=MUTED, ms=4.5, label="Craig–Sulem series, order $M$"),
     Line2D([], [], color=BLUE, marker="*", ls="none", ms=9, mec="white", mew=0.6, label=r"learned surrogate $G_\theta$"),

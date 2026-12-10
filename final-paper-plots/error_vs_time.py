@@ -111,8 +111,8 @@ GREENS = ("#749a86", "#598872", "#38745a", "#245f48", "#124633")  # M = 1 ... 5,
 DASHED = (0, (2.6, 1.8))
 halo = [patheffects.withStroke(linewidth=3.2, foreground="white")]
 for name, suffix, ylabel, reference in (
-        ("error-vs-time", "", r"mean relative error of $\eta$ (%)", False),
-        ("hamiltonian-drift", "_energy", r"mean $|H(t) - H(0)|\,/\,H(0)$ (%)", True)):
+        ("error-vs-time", "", r"mean relative error of $\eta$", False),
+        ("hamiltonian-drift", "_energy", r"mean $|H(t) - H(0)|\,/\,H(0)$", True)):
     fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 4.3), sharex=True)
     fig.subplots_adjust(left=0.085, right=0.925, top=0.875, bottom=0.095, hspace=0.34, wspace=0.3)
     for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
@@ -123,7 +123,7 @@ for name, suffix, ylabel, reference in (
             curves.append(("M6", data[f"{family}_reference_energy"], dict(color=MUTED, lw=0.9, ls=DASHED)))
         curves.append((r"$G_\theta$", data[f"{family}_{PAPER}{suffix}"],
                        dict(color=BLUE, lw=1.7, path_effects=halo, zorder=4)))
-        curves = [(label, 100 * np.abs(values[1:]).mean(axis=1), style) for label, values, style in curves]
+        curves = [(label, np.abs(values[1:]).mean(axis=1), style) for label, values, style in curves]
         for _, mean, style in curves:
             ax.plot(times, mean, solid_capstyle="butt", **style)
         low, high = np.log10([min(mean[mean > 0].min() for _, mean, _ in curves),
@@ -166,5 +166,5 @@ for name, suffix, ylabel, reference in (
         fig.savefig(Path(__file__).resolve().parent / f"{name}.{extension}",
                     metadata={"CreationDate": None} if extension == "pdf" else None)
     for family, _ in FAMILIES:
-        print(name, family, " ".join(f"{method}: {100 * np.abs(data[f'{family}_{method}{suffix}'][-1]).mean():.3g}%"
+        print(name, family, " ".join(f"{method}: {np.abs(data[f'{family}_{method}{suffix}'][-1]).mean():.3g}"
                                      for method in METHODS))

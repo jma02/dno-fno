@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "final-paper-plots"))
@@ -31,8 +33,8 @@ for name, path in DATASETS:
     slopes[name] = eta_x.std(axis=-1) * np.where(two_way[name], np.sqrt(0.5), 1.0)
     for label, mask in (("all", slice(None)), ("one-way", ~two_way[name]), ("two-way", two_way[name])):
         s = slopes[name][mask]
-        print(f"{name} {label}: {s.size} seas, median {np.median(s):.4f}, below 0.02 {np.mean(s < 0.02):.1%}, "
-              f"above 0.06 {np.mean(s > 0.06):.1%}")
+        print(f"{name} {label}: {s.size} seas, median {np.median(s):.4f}, below 0.02 {np.mean(s < 0.02):.3f}, "
+              f"above 0.06 {np.mean(s > 0.06):.3f}")
 
 bins = np.arange(0, 0.0801, 0.0025)
 fig, axes = plt.subplots(1, 2, figsize=(TEXT_WIDTH, 2.2), sharey=True)
@@ -41,17 +43,17 @@ for ax, (title, pick) in zip(axes, (("One-way seas", False), ("Two-way seas", Tr
     ax.axvspan(*LAW, color=GRID, alpha=0.6, lw=0, zorder=0)
     for name, color in (("old", MUTED), ("new", BLUE)):
         s = slopes[name][two_way[name] == pick]
-        ax.hist(np.clip(s, None, bins[-1]), bins=bins, weights=np.full(s.size, 100 / s.size), histtype="step",
+        ax.hist(np.clip(s, None, bins[-1]), bins=bins, weights=np.full(s.size, 1 / s.size), histtype="step",
                 color=color, lw=1.3)
         ax.axvline(np.median(s), color=color, ls=(0, (3, 2)), lw=0.9)
     ax.set_title(title, loc="left", pad=3)
     ax.set_xlim(bins[0], bins[-1])
     ax.set_xlabel(r"per-direction slope $s$ at $t = 0$")
-axes[0].set_ylabel("seas per bin (%)")
-fig.legend(handles=[plt.Line2D([], [], color=MUTED, lw=1.3, label=r"old: $H_s$ drawn, $k_p H_s / 2 \leq 0.08$"),
-                    plt.Line2D([], [], color=BLUE, lw=1.3, label=r"new: $s \sim U[0.02, 0.06]$"),
-                    plt.Line2D([], [], color=MUTED, ls=(0, (3, 2)), lw=0.9, label="median"),
-                    plt.Rectangle((0, 0), 1, 1, color=GRID, alpha=0.6, lw=0, label="range of the new law")],
+axes[0].set_ylabel("fraction of seas per bin")
+fig.legend(handles=[Line2D([], [], color=MUTED, lw=1.3, label=r"old: $H_s$ drawn, $k_p H_s / 2 \leq 0.08$"),
+                    Line2D([], [], color=BLUE, lw=1.3, label=r"new: $s \sim U[0.02, 0.06]$"),
+                    Line2D([], [], color=MUTED, ls=(0, (3, 2)), lw=0.9, label="median"),
+                    Rectangle((0, 0), 1, 1, color=GRID, alpha=0.6, lw=0, label="range of the new law")],
            loc="upper center", ncol=4, bbox_to_anchor=(0.5, 0.995))
 out = Path(__file__).resolve().parent / "jonswap-dataset-laws"
 for extension in ("pdf", "png"):

@@ -32,21 +32,20 @@ plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 11,
 fig, axes = plt.subplots(1, 2, figsize=(11, 4.4))
 fig.subplots_adjust(left=0.08, right=0.98, bottom=0.15, top=0.70, wspace=0.28)
 epochs = [row["epoch"] for row in rows]
-for ax, train_key, key, scale, title in zip(axes, ("train_l2_loss", "train_loss"), ("val_l2_loss", "val_loss"),
-                                            (100, 1), ("Full-band relative L² (%)", "Training and validation objectives"),
-                                            strict=True):
-    ax.plot(epochs, [scale * row[train_key] for row in rows], color="#087eaa", lw=1.8, label="Training")
-    ax.plot(epochs, [scale * row[key] for row in rows],
+for ax, train_key, key, title in zip(axes, ("train_l2_loss", "train_loss"), ("val_l2_loss", "val_loss"),
+                                    ("Full-band relative L²", "Training and validation objectives"), strict=True):
+    ax.plot(epochs, [row[train_key] for row in rows], color="#087eaa", lw=1.8, label="Training")
+    ax.plot(epochs, [row[key] for row in rows],
             color="#c45b22", lw=1.8, label="Validation")
     if reference:
-        ax.axhline(scale * reference[key], color="#777f89", ls="--", lw=1.2,
+        ax.axhline(reference[key], color="#777f89", ls="--", lw=1.2,
                    label="Old full C27 · best checkpoint")
     if key == "val_l2_loss" and args.leon_result:
         leon_loss = json.loads(args.leon_result.read_text())["weight_ema_full_validation"]["relative_l2"]
-        ax.axhline(scale * leon_loss, color="#8b5ea8", ls=":", lw=1.8,
+        ax.axhline(leon_loss, color="#8b5ea8", ls=":", lw=1.8,
                    label="Leon · epoch 4 weight EMA")
     if key == "val_loss":
-        ax.scatter(best["epoch"], scale * best[key], color="#c45b22", s=32, zorder=3, clip_on=False)
+        ax.scatter(best["epoch"], best[key], color="#c45b22", s=32, zorder=3, clip_on=False)
     ax.set(xlabel="Epoch", title=title, xlim=(1, epochs[-1]))
     ax.xaxis.set_major_locator(MaxNLocator(10 if len(epochs) <= 10 else 5, integer=True))
     ax.ticklabel_format(axis="y", style="sci", scilimits=(-3, 3))

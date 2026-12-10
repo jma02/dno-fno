@@ -33,9 +33,10 @@ for ax, comp, (family, title) in zip(axes.flat, panels.flat, families, strict=Tr
         k = 2 * np.pi * np.fft.rfftfreq(nx, d=length / nx)
         derivative = np.fft.irfft(1j * k * np.fft.rfft(eta), n=nx)
         slope = np.sqrt(np.mean(derivative**2, axis=-1))
-        errors = [np.asarray(json.loads((panel / source / f"{family}.json").read_text())
-                             ["orders"][order]["terminal_eta_errors"])
-                  for source, order in ((model, "hero"), ("classical", "3"))]
+        # This ablation used the pre-rescore TF32 model results on both splits.
+        model_file = panel / model / f"{family}_tf32.json"
+        errors = [np.asarray(json.loads(path.read_text())["orders"][order]["terminal_eta_errors"])
+                  for path, order in ((model_file, "hero"), (panel / "classical" / f"{family}.json", "3"))]
         ratio = errors[0] / errors[1]
         samples.append((slope, ratio, panel, model))
         ax.scatter(slope, ratio, s=9, color=color, marker=marker, alpha=0.38, linewidths=0)
@@ -49,9 +50,9 @@ for ax, comp, (family, title) in zip(axes.flat, panels.flat, families, strict=Tr
                 color=color, marker=marker, ms=4)
         if split == "test":  # Only the test split has the full classical order sweep.
             scores = json.loads((panel / "classical" / f"{family}.json").read_text())["orders"]
-            scores.update(json.loads((panel / model / f"{family}.json").read_text())["orders"])
+            scores.update(json.loads((panel / model / f"{family}_tf32.json").read_text())["orders"])
             for order, label, hue, symbol in methods:
-                err = 100 * np.asarray(scores[order]["terminal_eta_errors"])
+                err = np.asarray(scores[order]["terminal_eta_errors"])
                 comp.plot([np.median(slope[m]) for m in masks],
                           [np.exp(np.mean(np.log(err[m]))) for m in masks],
                           color=hue, marker=symbol, ms=5 if order == "hero" else 3,
@@ -76,7 +77,7 @@ for extension in ("pdf", "png"):
 
 comparison.legend(*panels.flat[0].get_legend_handles_labels(), loc="upper center", ncol=5)
 comparison.supxlabel(SLOPE_LABEL, fontsize=9)
-comparison.supylabel(r"Test surface error at $T=200$ (%), geometric mean", fontsize=9)
+comparison.supylabel(r"Relative test surface error at $T=200$, geometric mean", fontsize=9)
 comparison.subplots_adjust(top=0.88, bottom=0.13, left=0.14, right=0.98, wspace=0.13, hspace=0.33)
 for extension in ("pdf", "png"):
     comparison.savefig(OUT / f"carbs045-error-vs-slope-M3-M6.{extension}")
