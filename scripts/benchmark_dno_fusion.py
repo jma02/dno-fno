@@ -271,11 +271,16 @@ def build_variant(
                                  ((0, 0),) * (cast(jax.Array, head_kernel).ndim - 1)
                                  + ((0, model.nested_blocks * model.latent),))
         tail_packed, cuda_tail_kernel = (), tail_weights
+        trunk_tiles = 1
         if cuda_tail:
+            # In a 32-case Ada batch, reuse weights across two tiles; leave the latency path alone.
+            if (depth.size == 32 and cast(jax.Array, head_kernel).shape == (128, 28)
+                    and getattr(jax.local_devices()[0], "compute_capability", None) == "8.9"):
+                trunk_tiles = 2
             *tail_packed, tail_scales = pack_tail_weights(loaded.params["eta_feat_mix"]["kernel"],
                                                           cast(jax.Array, head_kernel))
             tail_packed = tuple(map(jnp.asarray, tail_packed))
-            cuda_tail_kernel = cuda_tail_weights(tail_scales, cast(jax.Array, head_kernel).shape[-1])
+            cuda_tail_kernel = cuda_tail_weights(tail_scales, cast(jax.Array, head_kernel).shape[-1], m_tiles=trunk_tiles)
         first_projection_kernel = loaded.params["eta_feat_proj"]["kernel"]
         filters = jnp.moveaxis(jnp.concatenate(cast(tuple[jax.Array, ...], cached), axis=-1), -1, 1)
         inner_filters = gamma = nested_symbols = None
@@ -451,7 +456,8 @@ def build_variant(
                     features, head_input = trunk_head(
                         jnp.moveaxis(features, -1, 1), cast(jax.Array, normalized_inputs), branch_fields,
                         jnp.asarray(model.surface_feature_scales, dtype=jnp.float32), cast(jax.Array, first_projection_kernel),
-                        loaded.params["eta_context_in"]["kernel"], cast(tuple, model.surface_feature_scales)[0], ordinary_branches)
+                        loaded.params["eta_context_in"]["kernel"], cast(tuple, model.surface_feature_scales)[0],
+                        ordinary_branches, tiles_per_warp=trunk_tiles)
                 else:
                     kernel = (cast(jax.Array, first_projection_kernel) if name == "eta_feat_proj"
                               else loaded.params[name]["kernel"])

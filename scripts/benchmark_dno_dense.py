@@ -322,9 +322,9 @@ def _batched_tail(kernel: Callable[..., jax.Array]) -> Callable[..., jax.Array]:
 tail_weights = _batched_tail(fused_tail)
 
 
-def cuda_tail_weights(inverse_scales: tuple[float, float], branches: int) -> Callable[..., jax.Array]:
+def cuda_tail_weights(inverse_scales: tuple[float, float], branches: int, *, m_tiles: int = 1) -> Callable[..., jax.Array]:
     """Batched CUDA tail for the pack_tail_weights buffers with their inverse scales."""
-    return _batched_tail(partial(cuda_tail, inverse_scales=inverse_scales, branches=branches))
+    return _batched_tail(partial(cuda_tail, inverse_scales=inverse_scales, branches=branches, m_tiles=m_tiles))
 
 
 def context_filter(

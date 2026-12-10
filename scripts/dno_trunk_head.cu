@@ -199,8 +199,8 @@ ffi::Error trunk_tail(cudaStream_t stream, ffi::AnyBuffer context, ffi::AnyBuffe
     const int width = static_cast<int>(w_expand.element_count() / 8);
     const int branches = static_cast<int>(weights->dimensions()[0]);
     const int64_t rows = h1.element_count() / width;
-    const bool supported = (width == 160 && (branches == 28 || branches == 60))
-                           || ((width == 128 || width == 256) && branches == 28 && m_tiles == 1);
+    const bool supported = ((width == 128 && branches == 28) || (width == 160 && (branches == 28 || branches == 60)))
+                           ? (m_tiles == 1 || m_tiles == 2) : (width == 256 && branches == 28 && m_tiles == 1);
     if (!supported || mix16.element_count() != int64_t(width) * width
             || head16.element_count() != int64_t(width) * 8 * ((branches + 7) / 8) || points % (kRows * m_tiles) != 0)
         return ffi::Error::InvalidArgument("Trunk tail supports width 160 with 28/60 branches and widths 128/256 with 28.");
@@ -299,7 +299,7 @@ ffi::Error trunk_head(cudaStream_t stream, ffi::AnyBuffer features, ffi::AnyBuff
     const int64_t rows = features.element_count() / n_features;
     if ((width != 128 && width != 160 && width != 256) || channels != 8 || n_features > 8 || points % kRows != 0)
         return ffi::Error::InvalidArgument("Trunk head supports widths 128/160/256, 8 context channels and <=8 features.");
-    auto launch = width == 128 ? launch_trunk_head<128, 1>
+    auto launch = width == 128 ? (tiles_per_warp == 2 ? launch_trunk_head<128, 2> : launch_trunk_head<128, 1>)
                   : width == 256 ? (tiles_per_warp == 2 ? launch_trunk_head<256, 2> : launch_trunk_head<256, 1>)
                   : tiles_per_warp == 1 ? launch_trunk_head<160, 1> : tiles_per_warp == 2 ? launch_trunk_head<160, 2>
                   : tiles_per_warp == 4 ? launch_trunk_head<160, 4> : launch_trunk_head<160, 5>;
