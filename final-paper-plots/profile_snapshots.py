@@ -233,7 +233,7 @@ for family, title in FAMILIES:
     else:
         fig.text(0.99, 0.975, f"{title}, test case of median error, $h = {depth:.3g}$", ha="right", va="center",
                  color=INK_2, fontsize=7.5)
-    out = Path(__file__).resolve().parent / f"profile-snapshots-{family.replace('_', '-')}{suffix}"
+    out = Path(__file__).resolve().parent / "profiles" / f"profile-snapshots-{family.replace('_', '-')}{suffix}"
     fig.savefig(out.with_suffix(".pdf"))
     fig.savefig(out.with_suffix(".png"))
     plt.close(fig)

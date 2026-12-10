@@ -64,6 +64,6 @@ for a in axes[-1]:
     a.set_xlim(0, 2 * np.pi)
     a.set_xticks(np.linspace(0, 2 * np.pi, 5), [r"$0$", r"$\pi/2$", r"$\pi$", r"$3\pi/2$", r"$2\pi$"])
     a.set_xlabel(r"$x$", labelpad=1)
-out = Path(__file__).resolve().parent / "wave-profile-examples"
+out = Path(__file__).resolve().parent / "profiles" / "wave-profile-examples"
 fig.savefig(out.with_suffix(".pdf"))
 fig.savefig(out.with_suffix(".png"))
