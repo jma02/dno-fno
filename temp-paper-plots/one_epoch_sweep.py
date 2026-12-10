@@ -1,10 +1,17 @@
-"""Figure 12b-style score of trained surrogates: geometric mean over the same 32 cases per family of the final
+r"""Figure 12b-style score of trained surrogates: geometric mean over the same 32 cases per family of the final
 surface error at T = 200 divided by M3's on that case, against single-rollout runtime, with Craig-Sulem M2-M5 and M3
-(1x) dashed. Every surrogate shares the model's runtime; its multiple of M3 is listed per panel, best first.
+(1x) dashed. The x coordinates are per-family medians of three warm Ada rollouts; the surrogates share the
+3-epoch model's measured runtime on the 128-channel kernel because their inference architecture is the same.
 
     uv run --no-sync temp-paper-plots/one_epoch_sweep.py DIR=LABEL [DIR=LABEL ...]
     FIGURE="one-epoch-twoway-x2-sweep|One epoch, JONSWAP slope ≥ 0.04 dataset" \
         uv run --no-sync temp-paper-plots/one_epoch_sweep.py s004_c45=carbs_045 s004_c40=carbs_040 s004_c45_mb0=
+    FIGURE="s004-best-model|Full-band training: 1, 3 and 6 epochs vs one-epoch CARBS baselines" \
+        uv run --no-sync temp-paper-plots/one_epoch_sweep.py \
+        "s004_c45_had0_normuon_fb_d384_e6_f32=fb_d384, 6 epochs" \
+        "s004_c45_had0_normuon_fb_d384_e3_f32=fb_d384, 3 epochs" \
+        "s004_c45_had0_normuon_fb_d384_f32=fb_d384, 1 epoch" \
+        carbs_057_f32=carbs_057 s004_c45_f32=carbs_045
 
 FIGURE is "<file stem>|<title>": the figure lands in temp-paper-plots/<stem>.{png,pdf}. Labelled surrogates are listed
 in argument order in every panel; an empty LABEL draws a small unlabelled gray dot (context runs such as ablations).
@@ -60,14 +67,9 @@ plt.rcParams.update({
 fig, axes = plt.subplots(2, 2, figsize=(13, 10))
 fig.subplots_adjust(left=0.08, right=0.98, top=0.86, bottom=0.08, hspace=0.32, wspace=0.22)
 for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
-    timing = json.loads((ROOT / f"outputs/final_paper_timing_ada_T200_lag/ada_{family}.json").read_text())
+    timing = json.loads((ROOT / f"outputs/ada_timing_T200_w128/ada_{family}.json").read_text())
     seconds = {("model" if name.startswith("fourier") else name.split("_")[0]): float(np.median(record["seconds"]))
                for name, record in timing["families"][family]["methods"].items()}
-    # carbs_045's hero kernel on 380a7f1 (full-precision depth tables, 3xTF32 head), as a multiple of M3 timed with it.
-    kernel = {("M3" if name.startswith("M3") else "model"): float(np.median(record["seconds"])) for name, record in
-              json.loads((ROOT / f"outputs/s004_c45_had0_timing_ada_T200_380a7f1/ada_{family}.json").read_text())
-              ["families"][family]["methods"].items()}
-    seconds["model"] = seconds["M3"] * kernel["model"] / kernel["M3"]
     sweep = PANEL / f"classical/{family}.json"
     m3 = errors(sweep, "3")
     classical = {order: (seconds[f"M{order}"], geomean_ratio(errors(sweep, str(order)), m3)) for order in ORDERS}
@@ -84,8 +86,10 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
                     color="#667078", fontsize=10)
     ax.scatter(np.full(len(background), seconds["model"]), background, s=16, color="#bcc3c9", zorder=3)
     for row, (error, label, color) in enumerate(scored):
-        ax.scatter(seconds["model"], error, s=46, color=color, edgecolors="white", linewidths=0.6, zorder=5)
-        ax.text(0.98, 0.95 - 0.065 * row, f"{label}  {error:.2f}× M3", transform=ax.transAxes,
+        # A wider diamond keeps the featured run visible even when a baseline dot lands on top.
+        ax.scatter(seconds["model"], error, marker="D" if row == 0 else "o", s=90 if row == 0 else 46,
+                   color=color, edgecolors="white", linewidths=0.6, zorder=5)
+        ax.text(0.98, 0.95 - 0.065 * row, f"{label}  {error:.3f}× M3", transform=ax.transAxes,
                 ha="right", va="top", color=color, fontsize=9.5,
                 bbox=dict(facecolor="white", edgecolor="none", pad=0.6))
     values = [y for _, y in classical.values()] + [error for error, _, _ in scored] + background
@@ -97,8 +101,8 @@ for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
     ax.yaxis.set_minor_locator(NullLocator())
     ax.grid(axis="y", lw=0.6)
     ax.set_title(title, loc="left", fontsize=13, pad=10)
-    ax.set_title("T = 200", loc="right", fontsize=10, color="#777f86", pad=10)
-    print(f"{family}: " + ", ".join(f"{label} {error:.2f}x" for error, label, _ in scored))
+    ax.set_title(f"T = 200 · shared 3-epoch timing {seconds['model']:.3f} s", loc="right", fontsize=10, color="#777f86", pad=10)
+    print(f"{family}: " + ", ".join(f"{label} {error:.3f}x" for error, label, _ in scored))
 fig.suptitle(TITLE, x=0.08, y=0.965, ha="left", fontsize=18)
 fig.text(0.08, 0.92, "RTX 6000 Ada · 32 test cases per family (JONSWAP ~89% two-way) · M2–M5 gray line, M3 dashed"
          + (" · gray dots: single-change ablations" if context else ""),
