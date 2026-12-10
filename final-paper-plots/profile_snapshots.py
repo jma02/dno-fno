@@ -159,9 +159,9 @@ for family, title in FAMILIES:
     if envelope is not None:
         high = max(high, envelope.max())
     span = high - low
-    fig, axes = plt.subplots(3, 2, figsize=(TEXT_WIDTH, 4.8 if args.severe else 6.2), sharex=True, sharey=True)
-    fig.subplots_adjust(left=0.095, right=0.99, top=0.84 if args.severe else 0.925, bottom=0.08 if args.severe else 0.065,
-                        hspace=0.48 if args.severe else 0.3, wspace=0.08)
+    fig, axes = plt.subplots(3, 2, figsize=(TEXT_WIDTH, 6.2), sharex=True, sharey=True)
+    fig.subplots_adjust(left=0.095, right=0.99, top=0.875 if args.severe else 0.925, bottom=0.065,
+                        hspace=0.3, wspace=0.08)
     for i, (ax, t, truth, predicted) in enumerate(zip(axes.flat, display_times, reference, model, strict=True)):
         ax.axhline(0, color=GRID, lw=0.6, zorder=0)
         if envelope is not None:
@@ -177,7 +177,7 @@ for family, title in FAMILIES:
             label = rf"rel. $L^2$ error {percent}%"
         ax.text(1, 1.0, "initial state" if t == 0 else label, transform=ax.transAxes,
                 ha="right", va="bottom", color=INK_2, fontsize=7.5)
-        if t == 0 or args.severe:
+        if t == 0:
             continue
         # Zoom on the largest pointwise gap, located on the band-limited interpolants within a grid cell of the
         # worst grid point, in a window narrow enough that the reference varies by at most 3 gaps across it.
@@ -206,13 +206,13 @@ for family, title in FAMILIES:
         ax.indicate_inset_zoom(inset, edgecolor=MUTED, linewidth=0.6, alpha=1)
         ax.plot(centre, interpolant(truth, np.array([centre]))[0], "o", ms=6, mfc="none", mec=MUTED, mew=0.8, zorder=4)
     # Data in the lower 57% of each panel, the zooms above it.
-    axes[0, 0].set_ylim(low - 0.08 * span, high + (0.09 if args.severe else 0.815) * span)
+    axes[0, 0].set_ylim(low - 0.08 * span, high + 0.815 * span)
     axes[0, 0].set_yticks([v for v in MaxNLocator(3, steps=[1, 2, 2.5, 5, 10]).tick_values(low, high)
                            if low - 1e-12 <= v <= high + 1e-12])
     for a in axes.flat:
         a.spines["left"].set_bounds(low, high)
     for a in axes[:, 0]:
-        a.set_ylabel(r"$\eta$", labelpad=2, y=0.5 if args.severe else 0.58 / 1.895)
+        a.set_ylabel(r"$\eta$", labelpad=2, y=0.58 / 1.895)
     for a in axes[-1]:
         a.set_xlim(0, 2 * np.pi)
         a.set_xticks(np.linspace(0, 2 * np.pi, 5), [r"$0$", r"$\pi/2$", r"$\pi$", r"$3\pi/2$", r"$2\pi$"])
