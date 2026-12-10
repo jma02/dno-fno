@@ -67,7 +67,7 @@ plt.rcParams.update({
 fig, axes = plt.subplots(2, 2, figsize=(13, 10))
 fig.subplots_adjust(left=0.08, right=0.98, top=0.86, bottom=0.08, hspace=0.32, wspace=0.22)
 for ax, (family, title) in zip(axes.flat, FAMILIES, strict=True):
-    timing = json.loads((ROOT / f"outputs/ada_timing_T200_w128/ada_{family}.json").read_text())
+    timing = json.loads((ROOT / f"outputs/ada_timing_T200_exact_w128/ada_{family}.json").read_text())
     seconds = {("model" if name.startswith("fourier") else name.split("_")[0]): float(np.median(record["seconds"]))
                for name, record in timing["families"][family]["methods"].items()}
     sweep = PANEL / f"classical/{family}.json"
