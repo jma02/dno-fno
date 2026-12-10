@@ -1,10 +1,10 @@
 """Terminal error at T = 200 against single-rollout runtime: learned surrogate vs Craig-Sulem orders M1-M5.
 
 Ada errors are median terminal relative L2 errors in eta over the same 32 s004 test cases per family,
-against FP64 pad-8 M6. The fb_d384 epoch-3 model is scored with the same 128-channel kernel used for timing.
+against FP64 pad-8 M6. Both scoring and timing use the epoch-10 weight EMA of s004_c45_had0_normuon_fb_d384_e10_f32.
 Runtimes use a separate reference case per family, not the 32 accuracy cases. Each x coordinate is the median
 of three synchronized warm batch-one rollouts (1024 grid points, 20,000 steps, 251 saved frames) with the
-exact 128-channel epoch-3 kernel or the unpadded classical kernel. The dotted line times unpadded M6.
+exact 128-channel cooperative kernel or the unpadded classical kernel. The dotted line times unpadded M6.
 
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py
 
@@ -28,11 +28,11 @@ from matplotlib.ticker import LogLocator, NullLocator
 from style import AXIS, BLUE, INK_2, MUTED, TEXT_WIDTH, plt
 
 ROOT = Path(__file__).resolve().parents[1]
-ADA_TIMINGS = ROOT / "outputs/ada_timing_T200_exact_w128"
+ADA_TIMINGS = ROOT / "outputs/ada_e10_timing_T200_exact_w128"
 TEST_PANEL = ROOT / "outputs/test_panel_s004_32_T200"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
 ORDERS = range(1, 6)
-MODEL = ADA_TIMINGS / "e3_test_panel"
+MODEL = ROOT / "outputs/ada_e10_test_panel_T200_exact_w128"
 
 
 def median_percent(record: dict) -> float:
