@@ -6,8 +6,9 @@ surface error at T = 200 divided by M3's on that case, against single-rollout ru
     uv run --no-sync temp-paper-plots/one_epoch_sweep.py DIR=LABEL [DIR=LABEL ...]
     FIGURE="one-epoch-twoway-x2-sweep|One epoch, JONSWAP slope ≥ 0.04 dataset" \
         uv run --no-sync temp-paper-plots/one_epoch_sweep.py s004_c45=carbs_045 s004_c40=carbs_040 s004_c45_mb0=
-    FIGURE="s004-best-model|Full-band training: 1, 3 and 6 epochs vs one-epoch CARBS baselines" \
+    FIGURE="s004-best-model|Full-band training: 1, 3, 6 and 10 epochs vs one-epoch CARBS baselines" \
         uv run --no-sync temp-paper-plots/one_epoch_sweep.py \
+        "s004_c45_had0_normuon_fb_d384_e10_f32=fb_d384, 10 epochs" \
         "s004_c45_had0_normuon_fb_d384_e6_f32=fb_d384, 6 epochs" \
         "s004_c45_had0_normuon_fb_d384_e3_f32=fb_d384, 3 epochs" \
         "s004_c45_had0_normuon_fb_d384_f32=fb_d384, 1 epoch" \
