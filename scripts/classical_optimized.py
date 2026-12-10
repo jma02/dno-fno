@@ -45,9 +45,9 @@ def workspace_bytes(hero: bool) -> int:
     """Counters plus 256-byte aligned buffers, as workspace_layout in the .cu file."""
     sizes = [16 * 2 * 2 * 4096, 16 * 2 * 2048, 16 * 2 * 2 * 513]
     if hero:
-        # R, nest and bs alternate between two buffers.
-        sizes += [2 * 16 * 2 * 2 * 513, 4 * 2 * 28 * 1024, 4 * 2 * 8 * 1024, 4 * 2 * 8 * 1024, 2 * 8 * 2 * 4 * 513,
-                  4 * 2 * 28 * 1024, 2 * 8 * 2 * 14 * 513]
+        # R and bs alternate between two buffers. Each of 32 solver CTAs reads 14 ordinary pairs and 4 nested terms.
+        sizes += [2 * 16 * 2 * 2 * 513, 4 * 2 * 28 * 1024, 4 * 2 * 8 * 1024, 4 * 2 * 8 * 1024,
+                  4 * 2 * 28 * 1024, 8 * 2 * 32 * (14 + 4) * 32]
     else:  # R, the helpers' transpose buffer and their G_2 + ... + G_M
         sizes += [2 * 16 * 2 * 2 * 513, 16 * 2 * 2 * 4096, 16 * 2 * 2 * 513]
     return 256 + sum(-(-size // 256) * 256 for size in sizes)

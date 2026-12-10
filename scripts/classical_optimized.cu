@@ -8,14 +8,12 @@
 // second pass and the next first pass stay inside one CTA; one grid barrier separates the two passes.
 // Physical fields therefore never leave the CTA that produced them. Two real fields share one complex FFT.
 //
-// hero_optimized_rollout adds the learned CS-DNO correction of the epoch-37 hero (width 160 trunk, 8-channel
-// context filter, 7 ordinary blocks and 1 nested block of 4 branches) on NNET further CTAs. Each RHS, the
-// solver CTAs publish the stage spectra after rotation; the network CTAs then run five phases separated by
-// their own grid barrier (inverse field FFTs, trunk head, context/nested filters, trunk tail and branch weights,
-// branch forward FFTs) while the solver CTAs form the analytic M1 term, which then adds the per-pair branch
-// spectra before its Bernoulli transform. The trunk arithmetic follows scripts/dno_trunk_head.cu (TF32 MMA with
+// hero_optimized_rollout adds a learned CS-DNO correction (width 128 or 160, 8 context channels, 7 ordinary
+// blocks and 1 nested block of 4 branches). The solver publishes the rotated stage spectra, then computes M1
+// while the network CTAs evaluate the trunk, filters and branch FFTs. The solver adds the filtered spectra
+// in branch order before its Bernoulli transform. The trunk arithmetic follows scripts/dno_trunk_head.cu (TF32 MMA with
 // XLA's GELU), except that the feature projection, context projection and context expansion use 3xTF32 (FP32
-// accuracy); the FP32 FFTs are radix-4 Stockham transforms, so the result is not bit-identical.
+// accuracy); the FFT arithmetic differs from the standalone inference graph.
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cstdint>
@@ -48,17 +46,19 @@ __device__ __forceinline__ unsigned long long now_ns() {
 #define MARK_FLUSH() do {} while (0)
 #endif
 
-constexpr int THREADS = 320;  // launch bound: 256 for the classical solver, 320 (10 warps) with the network
+template <int WIDTH>
+constexpr int NET_THREADS = 2 * WIDTH;
 constexpr int JOBS = 32;
 // Hero network shapes; the trunk width WIDTH (128 or 160 channels) is a template parameter of the network.
 constexpr int NPTS = 1024, NCTX = 8, NNEST = 4, NORD = 28, NBR = NORD + NNEST, NFEAT = 7;
 constexpr int NSURF = 4;  // surface operators of eta among the features
 constexpr int NESTED_CTAS = 2 * (NNEST / 2);        // one per stage and nested-branch pair
 // The network (or, for M >= 2, the helper CTAs' G_2 + ... + G_M) evaluates sweeps 0-3 of each step; sweep 0 waits
-// for its own correction and sweep n >= 1 uses sweep n - 1's, so the correction runs behind the solver. R, nest and bs
+// for its own correction and sweep n >= 1 uses sweep n - 1's, so the correction runs behind the solver. R and bs
 // alternate between two buffers.
 constexpr int NH = 513;       // half-spectrum modes of the 1024-point grid
 constexpr int MAXH = 32;      // owned half modes per CTA; the Nyquist mode 512 is identically zero and unowned
+constexpr int BRANCH_SLOTS = NORD / 2 + NNEST;
 constexpr int MAXORDER = 6;
 constexpr int MAXSLOTS = 2 * MAXORDER + 1;
 constexpr int MAXPROD = 8;
@@ -84,8 +84,8 @@ struct Params {
     double2* Y;              // [2 parity][2 stage][YSTAGE]
     double2* YB;             // [2 stage][2048]
     double2* X;              // [2 stage][513]
-    unsigned* counter;       // [0] solver barrier, [1] network barrier, [2] stage spectra ready, [3] correction ready,
-                             // [4] helper barrier
+    unsigned* counter;       // [0] solver barrier, [1] network barrier, [2] stage spectra ready, [4] helper barrier,
+                             // [3,7] correction ready by parity (helpers use 3), [5] hin ready, [6] wf ready
     double2* Yh;             // helpers' transpose buffer, as Y
     double2* hc;             // [2 parity][2 stage][513] helpers' G_2 + ... + G_M
     int intervals, substeps;
@@ -106,9 +106,8 @@ struct Params {
     float* fld;              // [2][NORD][NPTS] ordinary filtered xi branches
     float* hin;              // [2][NCTX][NPTS] context FFT inputs
     float* ctxout;           // [2][NCTX][NPTS] filtered context (unnormalized)
-    float2* nest;            // [2][NNEST][513] nested sandwich spectra before the outer filters
     float* wf;               // [2][NORD][NPTS] weighted branch fields
-    float2* bs;              // [2][NORD/2][513] filtered branch-pair spectra
+    float2* bs;              // [parity][solver CTA][ordinary pairs then individual nested branches][local mode]
 };
 
 template <int WIDTH>
@@ -121,8 +120,11 @@ struct NetShared {
     float2 ops[NSURF][NPTS / 2 + 1];  // surface operator symbols, modes 0..512 (real at 0, zero at 512)
     float part[10][4][32];          // per-warp partials: feature transform ([w][0]), context projection
     float feat[2][1 + NSURF][16];   // [stage][eta, surface operators][point]
-    uint32_t h2[2][16][WIDTH + 4];  // [stage][point][channel] FP32 h1 for the context projection
-    __half a16[2][16][WIDTH + 8];   // [stage][point][kslot(channel)] FP16 A operands of the mix and head
+    union {
+        uint32_t h2[2][16][WIDTH + 4];    // [stage][point][channel] FP32 h1 for the context projection
+        __half head_a[2][16][WIDTH + 8];  // N4 head operands; N2 is finished with h2
+    };
+    __half a16[2][16][WIDTH + 8];   // [stage][point][kslot(channel)] FP16 A operands of the mix
     float consts[32];
 };
 
@@ -489,6 +491,16 @@ __device__ __forceinline__ void separate(const float2* z, int k, float2& a, floa
     b = make_float2(0.5f * (zk.y + zn.y), -0.5f * (zk.x - zn.x));
 }
 
+// Invert the solver's ascending mode lists: each owner alternates residues p and 32-p (0 and 16 for owner 0).
+__device__ __forceinline__ int branch_mode(int idx) {
+    const int p = idx / MAXH, i = idx % MAXH;
+    return (i / 2) * 32 + ((i & 1) ? (p ? 32 - p : 16) : p);
+}
+
+__device__ __forceinline__ float2* branch_slot(const Params& P, unsigned rhs, int owner, int slot) {
+    return P.bs + (((rhs & 1) * JOBS + owner) * BRANCH_SLOTS + slot) * MAXH;
+}
+
 // XLA's Triton GEMMs round each operand with cvt.rna before the tensor-core MMA.
 __device__ __forceinline__ uint32_t tf32(float x) {
     uint32_t y;
@@ -609,6 +621,7 @@ __device__ __forceinline__ void feature_fragment(const Params& P, const Net& sn,
 }
 
 // Two real rows as one complex row, all L2 loads of a thread issued before any shared store.
+template <int THREADS>
 __device__ __forceinline__ void load_rows(float2* dst, const float* a, const float* b) {
     constexpr int ITER = (NPTS + THREADS - 1) / THREADS;
     float2 v[ITER];
@@ -626,6 +639,7 @@ __device__ __forceinline__ void load_rows(float2* dst, const float* a, const flo
 
 template <int WIDTH>
 __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
+    constexpr int THREADS = NET_THREADS<WIDTH>;
     const int tid = threadIdx.x, q = blockIdx.x - JOBS, warp = tid / 32, lane = tid % 32, gi = lane / 4, t = lane % 4;
     const int lr = lane % 8 + 8 * (lane / 8 % 2), lc = 4 * (lane / 16), lc16 = 8 * (lane / 16);
     for (int m = tid; m < NPTS; m += blockDim.x) {
@@ -659,7 +673,6 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
         float2* branch = reinterpret_cast<float2*>(surface + NPTS);
         for (unsigned rhs = 0; rhs < total; ++rhs) {
             const double2* R = P.R + (rhs & 1) * 4 * NH + s * 2 * NH;
-            float2* nest = P.nest + (rhs & 1) * 2 * NNEST * NH;
             wait_count(P.counter + 2, JOBS * (rhs + 1));
             for (int k = tid; k < NPTS; k += blockDim.x) {
                 const int m = k <= NPTS / 2 ? k : NPTS - k;
@@ -713,24 +726,25 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
                                        __fmul_rn(__fmul_rn(y[x].y, 1.0f / NPTS), __fmul_rn(gamma_b, surface[x])));
             __syncthreads();
             y = fft1024<false>(other, y, sn.tw, sn.tw2);
-            for (int k = tid; k <= NPTS / 2; k += blockDim.x) {
+            for (int idx = tid; idx < NPTS / 2; idx += blockDim.x) {
+                const int k = branch_mode(idx);
                 float2 a, b;
                 separate(y, k, a, b);
-                if (k == 0 || k == NPTS / 2) { a.y = 0.0f; b.y = 0.0f; }
-                __stcg(nest + (s * NNEST + j) * NH + k, a);
-                __stcg(nest + (s * NNEST + j + 1) * NH + k, b);
+                if (k == 0) { a.y = 0.0f; b.y = 0.0f; }
+                float2* dst = branch_slot(P, rhs, s * (JOBS / 2) + idx / MAXH, NORD / 2 + j) + idx % MAXH;
+                __stcg(dst, fscale(a, __ldg(P.filters + (NORD + j) * NH + k)));
+                __stcg(dst + MAXH, fscale(b, __ldg(P.filters + (NORD + j + 1) * NH + k)));
             }
-            signal_count(P.counter + 3);
+            signal_count(P.counter + 3 + 4 * (rhs & 1));
         }
         return;
     }
-    // Optimized per-warp weight fragments: the first TILE_WARPS warps (all ten at 160 channels, eight at 128) own
+    // Optimized per-warp weight fragments: all TILE_WARPS warps (ten at 160 channels, eight at 128) own
     // mix tiles warp and warp + TILE_WARPS, warps 0-7 head tile warp % 4. KC 32-channel chunks per stage.
     constexpr int TILE_WARPS = WIDTH / 16, KC = WIDTH / 32;
-    const bool trunk = TILE_WARPS * 32 == THREADS || warp < TILE_WARPS;
     uint4 mix_raw[2][KC], head_raw[KC];
     uint32_t wp[2][2], we[2][2], wc[4][2], wpl[2][2], wel[2][2], wcl[4][2];  // TF32 hi and lo parts
-    if (trunk) for (int tt = 0; tt < 2; ++tt) {
+    for (int tt = 0; tt < 2; ++tt) {
         const int tile = warp + TILE_WARPS * tt, n = 8 * tile + gi;
         for (int c = 0; c < KC; ++c) mix_raw[tt][c] = __ldg(P.mix16 + (tile * KC + c) * 32 + lane);
         const float p0 = __ldg(P.wproj + t * WIDTH + n), p1 = t + 4 < NFEAT ? __ldg(P.wproj + (t + 4) * WIDTH + n) : 0.0f;
@@ -781,12 +795,12 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
                 sn.eta_hat[1][m] = make_float2(u.x + v.y, v.x - u.y);
             }
             __syncthreads();
-            {
+            for (int job = tid; job < 64 * (1 + NSURF); job += THREADS) {
                 // Feature f of both stages at x0 + r without a full inverse FFT: with c = (stage 0) + i (stage 1)
                 // spectrum, f(x0 + r) = sum_b w^{b (x0 + r)} sum_a c[64 a + b] w16^{a r}, since w^{64 a x0} = 1.
                 // Thread (f, b) does the 16-point transform over a; the b sum is a reduce-scatter over lanes.
                 // c[k] = op[k] (u + i v)[k] for k <= 512 and conj(op[m]) (conj(u) + i conj(v))[m], m = 1024 - k.
-                const int f = warp / 2, b = tid % 64;
+                const int f = job / 64, b = job % 64;
                 float2 c[16];
                 if (f == 0) {
 #pragma unroll
@@ -813,7 +827,7 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
                     z[2 * r + 1] = y.y;
                 }
                 reduce_scatter<16>(z, lane);
-                sn.part[warp][0][lane] = z[0];
+                sn.part[job / 32][0][lane] = z[0];
             }
             __syncthreads();
             if (tid < 2 * (1 + NSURF) * 16) {
@@ -821,7 +835,7 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
                 sn.feat[s][f][r] = __fmul_rn(sn.part[2 * f][0][2 * r + s] + sn.part[2 * f + 1][0][2 * r + s], eta_mult);
             }
             __syncthreads();
-            if (trunk) for (int s = 0; s < 2; ++s) {
+            for (int s = 0; s < 2; ++s) {
                 uint32_t a[4], al[4];
                 feature_fragment(P, sn, s, x0, a, al);
                 for (int tt = 0; tt < 2; ++tt) {
@@ -835,7 +849,7 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
                 }
             }
             __syncthreads();
-            if (2 * KC * 32 == THREADS || warp < 2 * KC) {
+            {
                 // Context projection split over K: warp (stage warp / KC) sums channels [32 kc, 32 kc + 32).
                 const int s = warp / KC, kc = warp % KC;
                 float context[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -861,12 +875,12 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
                 __stcg(P.hin + (s * NCTX + col) * NPTS + x0 + row, context);
             }
         }
-        grid_barrier(P.counter + 1, phase, nnet);
+        signal_count(P.counter + 5);
         NMARK(10);
-        // N3: context filter (forward, real multiplier, unnormalized inverse), two rows per complex FFT, and on
-        // further CTAs the inverse FFTs of the filtered xi branches, two at a time, needed from N4 on.
-        if (q >= NCTX && q < NCTX + NORD) {
-            const int s = (q - NCTX) / (NORD / 2), c0 = 2 * ((q - NCTX) % (NORD / 2));
+        // N3: only the context FFTs need hin. The fld writers also own N5, so they cannot overwrite fld on
+        // the next RHS before all N4 readers have published wf on this one.
+        if (q < NORD) {
+            const int s = q / (NORD / 2), c0 = 2 * (q % (NORD / 2));
             const double2* X = R + (s * 2 + 1) * NH;
             for (int k = tid; k < NPTS; k += blockDim.x) {
                 const int m = k <= NPTS / 2 ? k : NPTS - k;
@@ -889,9 +903,10 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
             }
             __syncthreads();
         }
-        for (int item = q; item < NCTX; item += nnet) {
-            const int s = item / (NCTX / 2), r0 = 2 * (item % (NCTX / 2));
-            load_rows(sn.bufA, P.hin + (s * NCTX + r0) * NPTS, P.hin + (s * NCTX + r0 + 1) * NPTS);
+        if (q >= NORD && q < NORD + NCTX) {
+            wait_count(P.counter + 5, nnet * (rhs + 1));
+            const int s = (q - NORD) / (NCTX / 2), r0 = 2 * ((q - NORD) % (NCTX / 2));
+            load_rows<THREADS>(sn.bufA, P.hin + (s * NCTX + r0) * NPTS, P.hin + (s * NCTX + r0 + 1) * NPTS);
             __syncthreads();
             float2* z = fft1024<false>(sn.bufA, sn.bufB, sn.tw, sn.tw2);
             float2* other = z == sn.bufA ? sn.bufB : sn.bufA;
@@ -924,7 +939,7 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
                     const int column = 8 * (warp % 4) + 2 * t + i % 2;
                     if (column < NORD) fv[i] = __ldcg(P.fld + ((warp / 4) * NORD + column) * NPTS + x0 + gi + 8 * (i / 2));
                 }
-            if (trunk) for (int s = 0; s < 2; ++s) {
+            for (int s = 0; s < 2; ++s) {
                 uint32_t ac[4], acl[4];
                 for (int i = 0; i < 4; ++i) {
                     const float value = __fmul_rn(
@@ -943,22 +958,19 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
             }
             __syncthreads();
             float mix[2][2][4] = {};  // [stage][tile]
-            if (trunk) {
 #pragma unroll
-                for (int u = 0; u < WIDTH / 16; ++u)
-                    for (int s = 0; s < 2; ++s) {
-                        uint32_t ah[4];
-                        ldmatrix_x4(ah, reinterpret_cast<const uint32_t*>(&sn.a16[s][lr][16 * u + lc16]));
-                        mma_f16(mix[s][0], ah, mix_w0[2 * u], mix_w0[2 * u + 1]);
-                        mma_f16(mix[s][1], ah, mix_w1[2 * u], mix_w1[2 * u + 1]);
-                    }
-            }
-            __syncthreads();
-            if (trunk) for (int s = 0; s < 2; ++s)
+            for (int u = 0; u < WIDTH / 16; ++u)
+                for (int s = 0; s < 2; ++s) {
+                    uint32_t ah[4];
+                    ldmatrix_x4(ah, reinterpret_cast<const uint32_t*>(&sn.a16[s][lr][16 * u + lc16]));
+                    mma_f16(mix[s][0], ah, mix_w0[2 * u], mix_w0[2 * u + 1]);
+                    mma_f16(mix[s][1], ah, mix_w1[2 * u], mix_w1[2 * u + 1]);
+                }
+            for (int s = 0; s < 2; ++s)
                 for (int tt = 0; tt < 2; ++tt) {
                     const int c0 = 8 * (warp + TILE_WARPS * tt) + 2 * t;
                     for (int i = 0; i < 4; ++i)
-                        sn.a16[s][gi + 8 * (i / 2)][kslot(c0 + i % 2)] = __float2half_rn(
+                        sn.head_a[s][gi + 8 * (i / 2)][kslot(c0 + i % 2)] = __float2half_rn(
                             __uint_as_float(tf32(xla_gelu_lift(__fmul_rn(mix[s][tt][i], mix_scale)))));
                 }
             __syncthreads();
@@ -970,8 +982,8 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
                 for (int u = 0; u < half; ++u) {
                     const int u1 = u + half;
                     uint32_t a0[4], a1[4];
-                    ldmatrix_x4(a0, reinterpret_cast<const uint32_t*>(&sn.a16[s][lr][16 * u + lc16]));
-                    ldmatrix_x4(a1, reinterpret_cast<const uint32_t*>(&sn.a16[s][lr][16 * u1 + lc16]));
+                    ldmatrix_x4(a0, reinterpret_cast<const uint32_t*>(&sn.head_a[s][lr][16 * u + lc16]));
+                    ldmatrix_x4(a1, reinterpret_cast<const uint32_t*>(&sn.head_a[s][lr][16 * u1 + lc16]));
                     mma_f16(first, a0, head_w[2 * u], head_w[2 * u + 1]);
                     mma_f16(second, a1, head_w[2 * u1], head_w[2 * u1 + 1]);
                 }
@@ -983,23 +995,24 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
                 }
             }
         }
-        grid_barrier(P.counter + 1, phase, nnet);
+        signal_count(P.counter + 6);
         NMARK(12);
         // N5: forward FFTs of the weighted ordinary fields, outer filters, and the per-pair branch spectra.
-        for (int item = q; item < 2 * (NORD / 2); item += nnet) {
-            const int s = item / (NORD / 2), b0 = 2 * (item % (NORD / 2));
-            load_rows(sn.bufA, P.wf + (s * NORD + b0) * NPTS, P.wf + (s * NORD + b0 + 1) * NPTS);
+        if (q < NORD) {
+            wait_count(P.counter + 6, nnet * (rhs + 1));
+            const int s = q / (NORD / 2), b0 = 2 * (q % (NORD / 2));
+            load_rows<THREADS>(sn.bufA, P.wf + (s * NORD + b0) * NPTS, P.wf + (s * NORD + b0 + 1) * NPTS);
             __syncthreads();
             const float2* z = fft1024<false>(sn.bufA, sn.bufB, sn.tw, sn.tw2);
-            for (int k = tid; k <= NPTS / 2; k += blockDim.x) {
+            for (int idx = tid; idx < NPTS / 2; idx += blockDim.x) {
+                const int k = branch_mode(idx);
                 float2 a, b;
                 separate(z, k, a, b);
-                __stcg(P.bs + (rhs & 1) * NORD * NH + (s * (NORD / 2) + b0 / 2) * NH + k,
+                __stcg(branch_slot(P, rhs, s * (JOBS / 2) + idx / MAXH, b0 / 2) + idx % MAXH,
                        fadd2(fscale(a, __ldg(P.filters + b0 * NH + k)), fscale(b, __ldg(P.filters + (b0 + 1) * NH + k))));
             }
-            __syncthreads();
+            signal_count(P.counter + 3 + 4 * (rhs & 1));
         }
-        signal_count(P.counter + 3);
         NMARK(13);
     }
     MARK_FLUSH();
@@ -1013,7 +1026,7 @@ __device__ void rotate(const Shared& sm, int i, double c, double s, double2 eta,
 }
 
 template <int WIDTH>
-__global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
+__global__ void __launch_bounds__(NET_THREADS<WIDTH>, 1) rollout_kernel(Params P) {
     extern __shared__ __align__(16) unsigned char smem_raw[];
     if (blockIdx.x >= JOBS && P.nnet) {
         if (blockIdx.x < JOBS + P.nnet + NESTED_CTAS) network(P, *reinterpret_cast<NetShared<WIDTH>*>(smem_raw));
@@ -1069,7 +1082,6 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
     // M >= 2: CTAs JOBS.. are helpers with their own barrier and transpose buffer.
     const bool lagseries = !P.nnet && order >= 2, helper = blockIdx.x >= JOBS;
     if (helper && !lagseries) return;
-    const unsigned producers = P.nnet ? P.nnet + NESTED_CTAS : JOBS;
 #ifdef DNO_CLUSTER
     // Stage-local transposes go through the cluster's shared memory, separated by cluster barriers. Only phase D's
     // Bernoulli spectra cross stages, through P.Y and P.X alternating by RHS and one grid barrier.
@@ -1104,7 +1116,11 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
             MARK(7);
             // Phase C_m: product spectra, G_m, and the next inverse transform.
             forward_pass2_1024(sm, yread(s), np);
-            if (!helper && (P.nnet || lagseries) && m == oe) wait_count(P.counter + 3, producers * (e + 1));
+            if (!helper && m == oe) {
+                // A producer may already have finished e+1 while another is still writing e.
+                if (P.nnet) wait_count(P.counter + 3 + 4 * (e & 1), (NORD + NESTED_CTAS) * (e / 2 + 1));
+                else if (lagseries) wait_count(P.counter + 3, JOBS * (e + 1));
+            }
             for (int i = tid; i < nh; i += blockDim.x) {
                 double2 total = make_double2(0.0, 0.0);
                 for (int j = 0; j < nsym; ++j) total = cadd(total, cmul(sm.symv[symoff + j][i], sm.prodh[j][i]));
@@ -1112,12 +1128,11 @@ __global__ void __launch_bounds__(THREADS, 1) rollout_kernel(Params P) {
                 sm.gsum[i] = cadd(sm.gsum[i], sm.gm[i]);
                 if (helper && m == 1) sm.f[0][0][i] = sm.gsum[i];  // G0 xi + G1 xi
                 if (P.nnet && m == oe && sm.modes[i] != 0) {
-                    const int mode = sm.modes[i];
+                    const float2* terms = branch_slot(P, e, blockIdx.x, 0) + i;
                     float2 correction = make_float2(0.0f, 0.0f);
-                    for (int b = 0; b < NORD / 2; ++b) correction = fadd2(correction, __ldcg(P.bs + (e & 1) * NORD * NH + (s * (NORD / 2) + b) * NH + mode));
-                    for (int j = 0; j < NNEST; ++j)
-                        correction = fadd2(correction, fscale(__ldcg(P.nest + (e & 1) * 2 * NNEST * NH + (s * NNEST + j) * NH + mode),
-                                                              __ldg(P.filters + (NORD + j) * NH + mode)));
+                    // The loads coalesce across modes; FP32 adds must stay in the original branch order.
+#pragma unroll
+                    for (int b = 0; b < BRANCH_SLOTS; ++b) correction = fadd2(correction, __ldcg(terms + b * MAXH));
                     correction = fscale(correction, __ldg(P.consts + 16));
                     sm.gsum[i] = cadd(sm.gsum[i], make_double2(correction.x, correction.y));
                 }
@@ -1332,9 +1347,8 @@ size_t workspace_layout(Params& P, unsigned char* base, bool hero) {
         P.fld = reinterpret_cast<float*>(take(sizeof(float) * 2 * NORD * NPTS));
         P.hin = reinterpret_cast<float*>(take(sizeof(float) * 2 * NCTX * NPTS));
         P.ctxout = reinterpret_cast<float*>(take(sizeof(float) * 2 * NCTX * NPTS));
-        P.nest = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * NNEST * NH * 2));
         P.wf = reinterpret_cast<float*>(take(sizeof(float) * 2 * NORD * NPTS));
-        P.bs = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * (NORD / 2) * NH * 2));
+        P.bs = reinterpret_cast<float2*>(take(sizeof(float2) * 2 * JOBS * BRANCH_SLOTS * MAXH));
     } else {
         P.R = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * NH * 2));
         P.Yh = reinterpret_cast<double2*>(take(sizeof(double2) * 2 * 2 * YSTAGE));
@@ -1364,12 +1378,12 @@ ffi::Error launch(cudaStream_t stream, Params& P, ffi::AnyBuffer sched, ffi::Any
     attributes[0].val.clusterDim.x = 16; attributes[0].val.clusterDim.y = 1; attributes[0].val.clusterDim.z = 1;
     attributes[1].id = cudaLaunchAttributeCooperative;
     attributes[1].val.cooperative = 1;
-    cudaLaunchConfig_t config = {dim3((grid + 15) / 16 * 16), dim3(nnet ? THREADS : 256), size_t(smem), stream, attributes, 2};
+    cudaLaunchConfig_t config = {dim3((grid + 15) / 16 * 16), dim3(nnet ? NET_THREADS<WIDTH> : 256), size_t(smem), stream, attributes, 2};
     if (error == cudaSuccess) error = cudaLaunchKernelEx(&config, rollout_kernel<WIDTH>, P);
 #else
     void* args[] = {&P};
     if (error == cudaSuccess)
-        error = cudaLaunchCooperativeKernel(reinterpret_cast<void*>(rollout_kernel<WIDTH>), dim3(grid), dim3(nnet ? THREADS : 256),
+        error = cudaLaunchCooperativeKernel(reinterpret_cast<void*>(rollout_kernel<WIDTH>), dim3(grid), dim3(nnet ? NET_THREADS<WIDTH> : 256),
                                             args, smem, stream);
 #endif
     return error == cudaSuccess ? ffi::Error::Success() : ffi::Error::Internal(cudaGetErrorString(error));
