@@ -227,18 +227,21 @@ def _register_context() -> ctypes.CDLL:
 
 def trunk_head(
     features: jax.Array, normalized: jax.Array, fields: jax.Array, feature_scales: jax.Array, w_first: jax.Array,
-    w_context: jax.Array, nested_scale: float, nested_from: int, tiles_per_warp: int = 1,
+    w_context: jax.Array, nested_scale: float, nested_from: int, tiles_per_warp: int = 1, *, pack_skip: bool = False,
 ) -> tuple[jax.Array, jax.Array]:
     """CUDA trunk head: first activation [..., N, W] and batched context-FFT input [..., C', N].
 
     features [..., F, N] are unscaled; normalized [..., 2, N] supplies eta_norm; fields [..., R, N].
+    With pack_skip, h1 is [..., N/16, 16*W] in [column tile, lane, four FP32 values] order for cuda_tail.
     Divisions by constants are XLA reciprocal multiplies, so the reciprocals are rounded the same way.
     """
     _register_trunk()
     *leading, _, points = features.shape
     out_channels = w_context.shape[-1] + fields.shape[-2] - nested_from
+    width = w_first.shape[-1]
+    skip_shape = (points // 16, 16 * width) if pack_skip else (points, width)
     h1, spectrum_input = jax.ffi.ffi_call("dno_trunk_head", (
-        jax.ShapeDtypeStruct((*leading, points, w_first.shape[-1]), jnp.float32),
+        jax.ShapeDtypeStruct((*leading, *skip_shape), jnp.float32),
         jax.ShapeDtypeStruct((*leading, out_channels, points), jnp.float32),
     ), vmap_method="expand_dims")(
         features, 1 / feature_scales.astype(jnp.float32), w_first, w_context, normalized, fields,
@@ -284,10 +287,11 @@ def cuda_tail(context: jax.Array, h1: jax.Array, w_expand: jax.Array, mix16: jax
               inverse_scales: tuple[float, float], branches: int, m_tiles: int = 1) -> jax.Array:
     """CUDA trunk tail on stacked stages: context [S*C, N], h1 [S*N, W], packed weights from pack_tail_weights.
 
-    Returns the branch weights [branches, S*N].
+    h1 may also be in trunk_head's packed skip layout. Returns the branch weights [branches, S*N].
     """
     _register_trunk()
-    return jax.ffi.ffi_call("dno_trunk_tail", jax.ShapeDtypeStruct((branches, h1.shape[0]), jnp.float32))(
+    rows = h1.size // w_expand.shape[-1]
+    return jax.ffi.ffi_call("dno_trunk_tail", jax.ShapeDtypeStruct((branches, rows), jnp.float32))(
         context, h1, w_expand, mix16, head16, mix_scale=np.float32(inverse_scales[0]),
         head_scale=np.float32(inverse_scales[1]), m_tiles=np.int64(m_tiles))
 

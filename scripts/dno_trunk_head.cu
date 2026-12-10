@@ -112,15 +112,16 @@ __device__ __forceinline__ uint32_t tf32_from_half(__half x, float inverse_scale
 // the two half-width head sums added in FP32. h2 and g are kept as TF32 bits for ldmatrix; the mix and head weights
 // arrive as exact FP16 copies in fragment order (see pack_tail_weights), Width / 32 16-byte chunks per lane, since
 // every block streams them from L2.
-template <int Width, int Channels, int Branches, int MTiles>
+template <int Width, int Channels, int Branches, int MTiles, bool Packed = false>
 __global__ void __launch_bounds__(4 * Width) trunk_tail_kernel(
         const float* __restrict__ context, const float* __restrict__ h1, const float* __restrict__ w_expand,
         const uint4* __restrict__ mix16, const uint4* __restrict__ head16, float mix_scale, float head_scale,
         float* __restrict__ weights, int points, int64_t total_rows) {
     constexpr int kSteps = Width / 8, kHalfSteps = kSteps / 2, kChunks = kSteps / 4, kHeadTiles = (Branches + 7) / 8;
     static_assert(Channels == 8 && Width % 32 == 0 && kHeadTiles * MTiles <= Width / 8, "tail shapes");
-    __shared__ __align__(16) uint32_t h2[MTiles][kRows][Width + 4];
-    __shared__ __align__(16) uint32_t g[MTiles][kRows][Width + 4];
+    __shared__ __align__(16) uint32_t scratch[Packed ? 1 : 2][MTiles][kRows][Width + 4];
+    auto& h2 = scratch[0];
+    auto& g = scratch[Packed ? 0 : 1];
     const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, gi = lane / 4, t = lane % 4;
     const int row0 = blockIdx.x * kRows * MTiles, stage = row0 / points, x0 = row0 % points;
     const int n = 8 * warp + gi, c0 = 8 * warp + 2 * t;
@@ -136,7 +137,12 @@ __global__ void __launch_bounds__(4 * Width) trunk_tail_kernel(
             a[i] = tf32(__fmul_rn(context[(stage * Channels + t + 4 * (i / 2)) * points + x0 + r0 + gi + 8 * (i % 2)],
                                   1.0f / points));
         float skip[4];
-        for (int i = 0; i < 4; ++i) skip[i] = h1[(row0 + r0 + gi + 8 * (i / 2)) * Width + c0 + i % 2];
+        if constexpr (Packed) {
+            const float4 v = reinterpret_cast<const float4*>(h1 + (row0 + r0) * Width)[32 * warp + lane];
+            skip[0] = v.x; skip[1] = v.y; skip[2] = v.z; skip[3] = v.w;
+        } else {
+            for (int i = 0; i < 4; ++i) skip[i] = h1[(row0 + r0 + gi + 8 * (i / 2)) * Width + c0 + i % 2];
+        }
         float d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         mma_tf32(d, a, we0, we1);
         for (int i = 0; i < 4; ++i) h2[m][gi + 8 * (i / 2)][c0 + i % 2] = tf32(__fadd_rn(skip[i], d[i]));
@@ -159,6 +165,7 @@ __global__ void __launch_bounds__(4 * Width) trunk_tail_kernel(
     uint4 head_raw[kChunks];
     if (head)
         for (int c = 0; c < kChunks; ++c) head_raw[c] = head16[(warp % kHeadTiles * kChunks + c) * 32 + lane];
+    if constexpr (Packed) __syncthreads();  // All warps must finish reading h2 before g reuses it.
     for (int m = 0; m < MTiles; ++m)
         for (int i = 0; i < 4; ++i) g[m][gi + 8 * (i / 2)][c0 + i % 2] = tf32(xla_gelu_lift(mix[m][i]));
     __syncthreads();
@@ -181,13 +188,14 @@ __global__ void __launch_bounds__(4 * Width) trunk_tail_kernel(
     }
 }
 
-template <int Width, int Branches>
+template <int Width, int Branches, bool Packed = false>
 void launch_trunk_tail(cudaStream_t stream, int64_t m_tiles, int64_t rows, const float* context, const float* h1,
                        const float* w_expand, const uint4* mix16, const uint4* head16, float mix_scale,
                        float head_scale, float* weights, int points) {
     // Two row tiles per block only while their h2 and g tiles fit in 48 KB of static shared memory.
     constexpr int kMaxTiles = 2 * 2 * kRows * (Width + 4) * 4 <= 48 * 1024 ? 2 : 1;
-    auto run = m_tiles == 2 ? trunk_tail_kernel<Width, 8, Branches, kMaxTiles> : trunk_tail_kernel<Width, 8, Branches, 1>;
+    auto run = m_tiles == 2 ? trunk_tail_kernel<Width, 8, Branches, kMaxTiles, Packed>
+                            : trunk_tail_kernel<Width, 8, Branches, 1>;
     run<<<rows / (m_tiles * kRows), 4 * Width, 0, stream>>>(context, h1, w_expand, mix16, head16, mix_scale, head_scale,
                                                            weights, points, rows);
 }
@@ -199,13 +207,15 @@ ffi::Error trunk_tail(cudaStream_t stream, ffi::AnyBuffer context, ffi::AnyBuffe
     const int width = static_cast<int>(w_expand.element_count() / 8);
     const int branches = static_cast<int>(weights->dimensions()[0]);
     const int64_t rows = h1.element_count() / width;
+    const bool packed = h1.dimensions().back() == kRows * width;
     const bool supported = ((width == 128 && branches == 28) || (width == 160 && (branches == 28 || branches == 60)))
                            ? (m_tiles == 1 || m_tiles == 2) : (width == 256 && branches == 28 && m_tiles == 1);
-    if (!supported || mix16.element_count() != int64_t(width) * width
+    if (!supported || (packed && (width != 128 || m_tiles != 2)) || mix16.element_count() != int64_t(width) * width
             || head16.element_count() != int64_t(width) * 8 * ((branches + 7) / 8) || points % (kRows * m_tiles) != 0)
         return ffi::Error::InvalidArgument("Trunk tail supports width 160 with 28/60 branches and widths 128/256 with 28.");
-    auto run = width == 128 ? launch_trunk_tail<128, 28> : width == 256 ? launch_trunk_tail<256, 28>
-               : branches == 60 ? launch_trunk_tail<160, 60> : launch_trunk_tail<160, 28>;
+    auto run = packed ? launch_trunk_tail<128, 28, true> : width == 128 ? launch_trunk_tail<128, 28>
+               : width == 256 ? launch_trunk_tail<256, 28> : branches == 60 ? launch_trunk_tail<160, 60>
+               : launch_trunk_tail<160, 28>;
     run(stream, m_tiles, rows, static_cast<const float*>(context.untyped_data()),
         static_cast<const float*>(h1.untyped_data()), static_cast<const float*>(w_expand.untyped_data()),
         static_cast<const uint4*>(mix16.untyped_data()), static_cast<const uint4*>(head16.untyped_data()),
@@ -216,7 +226,7 @@ ffi::Error trunk_tail(cudaStream_t stream, ffi::AnyBuffer context, ffi::AnyBuffe
 
 // One block per 16 rows (points of one stage); its warps split the first projection's 8-column tiles,
 // then warp 0 forms the context projection while the others store h1 and the nested products.
-template <int Width, int Channels, int TilesPerWarp>
+template <int Width, int Channels, int TilesPerWarp, bool Packed>
 __global__ void __launch_bounds__(32 * Width / (8 * TilesPerWarp)) trunk_head_kernel(
         const float* __restrict__ features, const float* __restrict__ reciprocal,
         const float* __restrict__ w_first, const float* __restrict__ w_context,
@@ -242,11 +252,15 @@ __global__ void __launch_bounds__(32 * Width / (8 * TilesPerWarp)) trunk_head_ke
         float d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         mma_tf32(d, a, tf32(t < n_features ? w_first[t * Width + n] : 0.0f),
                  tf32(t + 4 < n_features ? w_first[(t + 4) * Width + n] : 0.0f));
+        for (int i = 0; i < 4; ++i) d[i] = xla_gelu(d[i]);
+        if constexpr (Packed) {
+            // The tail reads a full FP32 skip fragment per lane. Only the context MMA needs rounded values.
+            reinterpret_cast<float4*>(h1 + row0 * Width)[32 * (warp * TilesPerWarp + jj) + lane] =
+                make_float4(d[0], d[1], d[2], d[3]);
+            for (int i = 0; i < 4; ++i) d[i] = __uint_as_float(tf32(d[i]));
+        }
         const int c = n - g + 2 * t;
-        h[g][c] = xla_gelu(d[0]);
-        h[g][c + 1] = xla_gelu(d[1]);
-        h[g + 8][c] = xla_gelu(d[2]);
-        h[g + 8][c + 1] = xla_gelu(d[3]);
+        for (int i = 0; i < 4; ++i) h[g + 8 * (i / 2)][c + i % 2] = d[i];
     }
     __syncthreads();
 
@@ -255,7 +269,8 @@ __global__ void __launch_bounds__(32 * Width / (8 * TilesPerWarp)) trunk_head_ke
         for (int k = 0; k < Width; k += 8) {
             uint32_t ah[4];
             ldmatrix_x4(ah, reinterpret_cast<const uint32_t*>(&h[lr][k + lc]));
-            for (int i = 0; i < 4; ++i) ah[i] = tf32(__uint_as_float(ah[i]));
+            if constexpr (!Packed)
+                for (int i = 0; i < 4; ++i) ah[i] = tf32(__uint_as_float(ah[i]));
             mma_tf32(context, ah, tf32(w_context[(k + t) * Channels + g]), tf32(w_context[(k + t + 4) * Channels + g]));
         }
         for (int i = 0; i < 4; ++i) {
@@ -263,9 +278,11 @@ __global__ void __launch_bounds__(32 * Width / (8 * TilesPerWarp)) trunk_head_ke
             spectrum_input[(stage * out_channels + c) * points + x0 + r] = context[i];
         }
     }
-    for (int i = threadIdx.x; i < kRows * Width / 4; i += blockDim.x) {
-        int r = i / (Width / 4), c = 4 * (i % (Width / 4));
-        *reinterpret_cast<float4*>(h1 + (row0 + r) * Width + c) = make_float4(h[r][c], h[r][c + 1], h[r][c + 2], h[r][c + 3]);
+    if constexpr (!Packed) {
+        for (int i = threadIdx.x; i < kRows * Width / 4; i += blockDim.x) {
+            int r = i / (Width / 4), c = 4 * (i % (Width / 4));
+            *reinterpret_cast<float4*>(h1 + (row0 + r) * Width + c) = make_float4(h[r][c], h[r][c + 1], h[r][c + 2], h[r][c + 3]);
+        }
     }
     for (int i = threadIdx.x; i < kRows * (n_fields - nested_from); i += blockDim.x) {
         int r = i % kRows, j = i / kRows;
@@ -275,12 +292,12 @@ __global__ void __launch_bounds__(32 * Width / (8 * TilesPerWarp)) trunk_head_ke
     }
 }
 
-template <int Width, int TilesPerWarp>
+template <int Width, int TilesPerWarp, bool Packed = false>
 void launch_trunk_head(cudaStream_t stream, int64_t rows, const float* features, const float* reciprocal,
                        const float* w_first, const float* w_context, const float* normalized, const float* fields,
                        float* h1, float* spectrum_input, int n_features, int points, int n_fields, int nested_from,
                        float nested_reciprocal) {
-    trunk_head_kernel<Width, 8, TilesPerWarp><<<rows / kRows, 32 * Width / (8 * TilesPerWarp), 0, stream>>>(
+    trunk_head_kernel<Width, 8, TilesPerWarp, Packed><<<rows / kRows, 32 * Width / (8 * TilesPerWarp), 0, stream>>>(
         features, reciprocal, w_first, w_context, normalized, fields, h1, spectrum_input,
         n_features, points, n_fields, nested_from, nested_reciprocal);
 }
@@ -297,9 +314,12 @@ ffi::Error trunk_head(cudaStream_t stream, ffi::AnyBuffer features, ffi::AnyBuff
     const int width = static_cast<int>(w_first.dimensions().back());
     const int channels = static_cast<int>(w_context.dimensions().back());
     const int64_t rows = features.element_count() / n_features;
-    if ((width != 128 && width != 160 && width != 256) || channels != 8 || n_features > 8 || points % kRows != 0)
+    const bool packed = h1->dimensions().back() == kRows * width;
+    if ((width != 128 && width != 160 && width != 256) || channels != 8 || n_features > 8 || points % kRows != 0
+            || (packed && (width != 128 || tiles_per_warp != 2)))
         return ffi::Error::InvalidArgument("Trunk head supports widths 128/160/256, 8 context channels and <=8 features.");
-    auto launch = width == 128 ? (tiles_per_warp == 2 ? launch_trunk_head<128, 2> : launch_trunk_head<128, 1>)
+    auto launch = packed ? launch_trunk_head<128, 2, true>
+                  : width == 128 ? (tiles_per_warp == 2 ? launch_trunk_head<128, 2> : launch_trunk_head<128, 1>)
                   : width == 256 ? (tiles_per_warp == 2 ? launch_trunk_head<256, 2> : launch_trunk_head<256, 1>)
                   : tiles_per_warp == 1 ? launch_trunk_head<160, 1> : tiles_per_warp == 2 ? launch_trunk_head<160, 2>
                   : tiles_per_warp == 4 ? launch_trunk_head<160, 4> : launch_trunk_head<160, 5>;

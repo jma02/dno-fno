@@ -457,7 +457,7 @@ def build_variant(
                         jnp.moveaxis(features, -1, 1), cast(jax.Array, normalized_inputs), branch_fields,
                         jnp.asarray(model.surface_feature_scales, dtype=jnp.float32), cast(jax.Array, first_projection_kernel),
                         loaded.params["eta_context_in"]["kernel"], cast(tuple, model.surface_feature_scales)[0],
-                        ordinary_branches, tiles_per_warp=trunk_tiles)
+                        ordinary_branches, tiles_per_warp=trunk_tiles, pack_skip=trunk_tiles == 2)
                 else:
                     kernel = (cast(jax.Array, first_projection_kernel) if name == "eta_feat_proj"
                               else loaded.params[name]["kernel"])
