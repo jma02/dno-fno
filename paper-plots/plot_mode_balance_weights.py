@@ -1,10 +1,10 @@
 """Mode weights of the data loss and the mode-balanced loss, as two figures (one per example).
 
-Figure 1: one deep-water Benjamin--Feir simulation (carrier mode 10, sideband offset 2, steepness 0.10,
+Figure 6 uses one deep-water Benjamin--Feir simulation (carrier mode 10, sideband offset 2, steepness 0.10,
 sideband ratio 0.07) for 100 carrier periods. Plot the initial and late surfaces on common scales and trace
 the mean weight per sideband as a percentage of the carrier weight between these snapshots.
 
-Figure 2: one shallow two-way JONSWAP/TMA sea (peak mode 20, k_p h = 0.8, gamma = 3.3, slope s = 0.04),
+Figure 7 uses one shallow two-way JONSWAP/TMA sea (peak mode 20, k_p h = 0.8, gamma = 3.3, slope s = 0.04),
 relaxed by the Dommermuth adjustment (ramp 10 T_p, run 20 T_p) and then run for 16 T_p. For the mode with
 the largest mean S_k over the final 2.5 T_p, show the two contributions to S_k and the modal averaging
 weight in each loss.

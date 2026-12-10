@@ -1,5 +1,14 @@
 # Epoch-40 C27 / hard-P128 draft paper figures
 
+## Current manuscript appendix figures
+
+From the repository root, run these commands to write PDF and PNG files to `paper-plots/figures/`.
+
+| Manuscript figure | Plot | Command |
+| --- | --- | --- |
+| 6 and 7 | Benjamin–Feir sideband weights and two-way JONSWAP/TMA mode weights | `uv run python paper-plots/plot_mode_balance_weights.py` |
+| 8 | Tanaka surface profiles and relative error before and after alignment | `uv run python paper-plots/plot_tanaka_translation.py` |
+
 ## Drop into a LaTeX project
 
 Use `c27-hard128-latex.zip`: it contains only `draft.tex` and `figures/` with the

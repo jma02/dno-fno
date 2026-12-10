@@ -1,4 +1,4 @@
-"""Reproduce Figure 3 for the single-crest Tanaka case saved in plot-data.npz.
+"""Plot the single-crest Tanaka translation comparison from plot-data.npz.
 
 Run from the repository with uv run python paper-plots/plot_tanaka_translation.py.
 """
@@ -46,11 +46,11 @@ if __name__ == "__main__":
     shifts = np.array([optimal_displacement(p, r, LENGTH) for p, r in zip(prediction, reference, strict=True)])
     aligned = aligned_fields(prediction, shifts, LENGTH)
     norm = np.linalg.norm(reference, axis=-1)
-    raw_error = 100 * np.linalg.norm(prediction - reference, axis=-1) / norm
-    aligned_error = 100 * np.linalg.norm(aligned - reference, axis=-1) / norm
+    raw_error = np.linalg.norm(prediction - reference, axis=-1) / norm
+    aligned_error = np.linalg.norm(aligned - reference, axis=-1) / norm
     print(f"Tanaka case {case_id}, h = {depth:.5f}, a/h = {reference[0].max() / depth:.3f}. "
           f"At t = {times[-1]:g}: displacement {shifts[-1]:+.5f}, "
-          f"raw error {raw_error[-1]:.3f}%, aligned error {aligned_error[-1]:.3f}%.")
+          f"relative error before alignment {raw_error[-1]:.3f}, after alignment {aligned_error[-1]:.3f}.")
 
     set_paper_style()
     fig, (profiles, errors) = plt.subplots(2, 1, figsize=(6.5, 3.15))
@@ -78,10 +78,10 @@ if __name__ == "__main__":
         (aligned_error, "After alignment", ORANGE, "--"),
     ):
         errors.plot(times, values, color=color, ls=style, label=label)
-        errors.annotate(f"{values[-1]:.1f}%", (times[-1], values[-1]), xytext=(-4, 4),
+        errors.annotate(f"{values[-1]:.3f}", (times[-1], values[-1]), xytext=(-4, 4),
                         textcoords="offset points", ha="right", color=color, fontsize=8)
-    errors.set(xlabel="Time $t$", ylabel="Relative error (%)", xlim=(0, times[-1]), xticks=(0, 50, 100, 150, 200),
-               ylim=(0, 85), yticks=(0, 25, 50, 75))
+    errors.set(xlabel="Time $t$", ylabel=r"Relative $L^2$ error", xlim=(0, times[-1]), xticks=(0, 50, 100, 150, 200),
+               ylim=(0, 0.85), yticks=(0, 0.25, 0.5, 0.75))
     for ax, panel in ((profiles, "(a)"), (errors, "(b)")):
         ax.text(-0.17, 1.0, panel, transform=ax.transAxes, va="top")
         ax.legend(loc="center left", bbox_to_anchor=(1.02, 0.5))
