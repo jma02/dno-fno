@@ -1,6 +1,7 @@
 """Locate the first NaN in the accepted (eta, xi) state, not an energy-drift threshold.
 
 On the panel GPU, run `uv run --no-sync scripts/tanaka_nan_times.py` after eval_long_panel.py.
+Use `--family stokes` for the Stokes cases instead of Tanaka.
 Replay the NN from frame zero with per-internal-step output. Replay M6 locally around recorded
 NaNs, and continue its surviving case 21 from the stored T=1000 state until NaN or --until.
 """
@@ -28,19 +29,22 @@ from solver.solvers import time_integrator as ti  # noqa: E402
 jax.config.update("jax_enable_x64", True)
 PANEL = ROOT / "outputs/test_panel_s004_32_T1000"
 TAG = "s004_c45_had0_normuon_fb_d384_e10_f32"
-CASES = [20, 21, 31]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--until", type=int, default=5000, help="Maximum time for case 21, in multiples of four.")
+parser.add_argument("--family", choices=("stokes", "tanaka"), default="tanaka")
 args = parser.parse_args()
 if args.until <= 1000 or args.until % 4:
     parser.error("--until must be a multiple of four greater than 1000")
-with np.load(PANEL / "reference/tanaka_trajs.npz") as z:
+family = args.family
+failures = json.loads((PANEL / "model_stability.json").read_text())["families"][family]["failures"]
+CASES = [f["index"] for f in failures if f["reason"] == "nonfinite"]
+with np.load(PANEL / "reference" / f"{family}_trajs.npz") as z:
     ref = ti.State(*(z[f"truth_{s}"][:, CASES] for s in ("eta", "xi")))
     times, depths, ids = z["times"], z["depths"][CASES], z["simulation_ids"][CASES]
-with np.load(PANEL / "model/tanaka_trajs.npz") as z:
+with np.load(PANEL / "model" / f"{family}_trajs.npz") as z:
     model = ti.State(*(z[s][:, CASES] for s in ("eta", "xi")))
     np.testing.assert_array_equal(z["simulation_ids"][CASES], ids)
-scores = json.loads((PANEL / "scores/tanaka.json").read_text())
+scores = json.loads((PANEL / "scores" / f"{family}.json").read_text())
 result = {c: {"simulation_id": int(i), "m6_drift_t": scores["first_reference_invalid_t"][c]}
           for c, i in zip(CASES, ids, strict=True)}
 hero = pad_trunk(load_run(ROOT / f"outputs/c27_nested_b16_{TAG}", checkpoint="best_weight_ema",
@@ -48,9 +52,9 @@ hero = pad_trunk(load_run(ROOT / f"outputs/c27_nested_b16_{TAG}", checkpoint="be
 
 
 def save() -> None:
-    temp = PANEL / "tanaka_nan_times.tmp"
+    temp = PANEL / f"{family}_nan_times.tmp"
     temp.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
-    temp.replace(PANEL / "tanaka_nan_times.json")
+    temp.replace(PANEL / f"{family}_nan_times.json")
 
 
 @jax.jit
@@ -113,6 +117,8 @@ for col, case in enumerate(CASES):
     print(f"case {case}: {result[case]}", flush=True)
     save()
 
+if family != "tanaka":
+    sys.exit(0)
 col = CASES.index(21)
 state = ti.State(*(jnp.asarray(a[-1, col:col+1]) for a in ref))
 h = jnp.asarray(depths[col:col+1])
