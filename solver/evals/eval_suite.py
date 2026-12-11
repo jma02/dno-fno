@@ -76,6 +76,10 @@ FAMILY_CONFIGS: dict[str, FamilyConfig] = {
     "benjamin_feir": FamilyConfig(family_id=3, dt=0.8, tmax=200.0, substeps=80),
     "jonswap_tma": FamilyConfig(family_id=4, dt=0.8, tmax=200.0, substeps=80),
 }
+# Test-only families (solver/gen_data/hump_sampling.py): absent from the dataset, so kept out of the default family lists.
+HELD_OUT_FAMILY_CONFIGS: dict[str, FamilyConfig] = {
+    "hump": FamilyConfig(family_id=5, dt=0.8, tmax=200.0, substeps=80),
+}
 
 
 def _load_paper_dataset_ics(
