@@ -19,8 +19,9 @@ DEEP_DEPTH_BOUNDS = (5.0, 25.0)
 MAXIMUM_SLOPE_BOUNDS = (0.04, 0.15)  # A exp(-1/2) / sigma, the Gaussian's steepest slope
 
 
-def sample_humps(n_ics: int, seed: int, nx: int, length: float) -> tuple[list[dict[str, float | str]], np.ndarray]:
-    """Case i belongs to group i mod 3. Returns each case's parameters and the (n_ics, nx) surfaces on
+def sample_humps(n_ics: int, seed: int, nx: int,
+                 length: float) -> tuple[list[dict[str, float | str]], np.ndarray, np.ndarray]:
+    """Case i belongs to group i mod 3. Returns each case's parameters and the (n_ics, nx) eta and xi on
     x_j = j length / nx."""
     rng = np.random.default_rng(seed)
     cases: list[dict[str, float | str]] = []
@@ -44,4 +45,5 @@ def sample_humps(n_ics: int, seed: int, nx: int, length: float) -> tuple[list[di
     wavenumbers = 2.0 * np.pi * np.fft.rfftfreq(nx, length / nx)
     spectra = np.exp(-0.5 * (wavenumbers * widths) ** 2 - 1j * wavenumbers * centers)
     spectra[:, 0] = 0.0
-    return cases, amplitudes * widths * np.sqrt(2.0 * np.pi) / length * nx * np.fft.irfft(spectra, nx)
+    return cases, amplitudes * widths * np.sqrt(2.0 * np.pi) / length * nx * np.fft.irfft(spectra, nx), np.zeros(
+        (n_ics, nx))

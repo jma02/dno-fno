@@ -6,8 +6,9 @@ backend) in batches of --batch cases, saved in eval_suite's <family>_trajs.npz l
 (--exclude) are left out of the selection. Cases whose truth fails eval_suite's validity gate (non-finite, or |H(t) - H(0)| / H(0) > 1e-3) are dropped
 and listed in <family>_summary.json. Each finished batch is saved under <output>/<family>_chunks, so rerunning a build
 that died resumes after its last finished batch; the folder is removed once the panel is written.
---family hump draws the test-only Gaussian humps released from rest (solver/gen_data/hump_sampling.py, --seed) on the
-dataset grid instead of reading a dataset.
+The test-only families draw from their samplers (--seed) on the dataset grid instead of reading a dataset: hump, the
+Gaussian humps released from rest (solver/gen_data/hump_sampling.py), and focused, the focused rogue-wave groups
+(solver/gen_data/focused_group_sampling.py).
 
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/build_test_panel.py --family jonswap_tma \
         --dataset outputs/twoway_x2_dataset_20261124/arrays --n-ics 1024 \
@@ -30,14 +31,16 @@ import numpy as np  # noqa: E402
 
 from solver.evals.eval_suite import (FAMILY_CONFIGS, HELD_OUT_FAMILY_CONFIGS, IC,  # noqa: E402
                                      _load_paper_dataset_ics, _truth_protocol, compute_metrics, truth_rollout_batched)
+from solver.gen_data.focused_group_sampling import sample_focused_groups  # noqa: E402
 from solver.gen_data.hump_sampling import sample_humps  # noqa: E402
 from solver.gen_data.pipeline.types import DatasetSplit  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--family", required=True, choices=[*FAMILY_CONFIGS, *HELD_OUT_FAMILY_CONFIGS])
-parser.add_argument("--dataset", type=Path, help="Paper dataset arrays whose --split is sampled (not read for hump).")
-parser.add_argument("--seed", type=int, default=20261211, help="Hump parameter draws.")
+parser.add_argument("--dataset", type=Path,
+                    help="Paper dataset arrays whose --split is sampled (not read for the test-only families).")
+parser.add_argument("--seed", type=int, default=20261211, help="Test-only family parameter draws.")
 parser.add_argument("--split", type=DatasetSplit, default=DatasetSplit.TEST,
                     choices=[DatasetSplit.TEST, DatasetSplit.VALIDATION])
 parser.add_argument("--selection", default="stratified", choices=["stratified", "uniform"])
@@ -48,12 +51,13 @@ parser.add_argument("--batch", type=int, default=16, help="Cases per pad-8 truth
 parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
 cfg = (FAMILY_CONFIGS | HELD_OUT_FAMILY_CONFIGS)[args.family]
-if args.family == "hump":
+if args.family in HELD_OUT_FAMILY_CONFIGS:
     nx, length = 1024, 2 * np.pi
-    cases, surfaces = sample_humps(args.n_ics, args.seed, nx, length)
-    ics = [IC(eta=eta, xi=np.zeros(nx), depth=float(case["depth"]), simulation_id=index)
-           for index, (case, eta) in enumerate(zip(cases, surfaces, strict=True))]
-    source = {"kind": "gaussian_hump_from_rest", "family": "hump", "seed": args.seed,
+    cases, etas, xis = {"hump": sample_humps, "focused": sample_focused_groups}[args.family](
+        args.n_ics, args.seed, nx, length)
+    ics = [IC(eta=eta, xi=xi, depth=float(case["depth"]), simulation_id=index)
+           for index, (case, eta, xi) in enumerate(zip(cases, etas, xis, strict=True))]
+    source = {"kind": "test_only_sampler", "family": args.family, "seed": args.seed,
               "selected_parameter_group_ids": [str(case["group"]) for case in cases],
               "cases_by_simulation_id": dict(enumerate(cases))}
 else:
