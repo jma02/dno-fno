@@ -1,10 +1,11 @@
-"""Surface profiles of the held-out Gaussian humps released from rest (outputs/hump_test_panel_32_T200): the
-Craig-Sulem reference and the paper model superimposed at six times, one figure per depth group, each showing the
-group's case of median terminal error. Same rollout and zooms as final-paper-plots/profile_snapshots.py; each panel
-has its own vertical scale because the hump disperses. The surrogate trajectories are cached next to the panel;
---plot-only redraws from the cache.
+"""Surface profiles on a test-only family (outputs/<family>_test_panel_32_T200: hump, the Gaussian humps released
+from rest, or focused, the focused rogue-wave groups): the Craig-Sulem reference and the paper model superimposed at
+six times, one figure per depth group, each showing the group's case of median terminal error. Focused groups are
+shown around the frame of the reference's highest crest. Same rollout and zooms as
+final-paper-plots/profile_snapshots.py; each panel has its own vertical scale. The surrogate trajectories are cached
+next to the panel; --plot-only redraws from the cache.
 
-    uv run --no-sync temp-paper-plots/hump_profiles.py --gpu 1
+    uv run --no-sync temp-paper-plots/held_out_profiles.py --family focused --gpu 1
 """
 import argparse
 import json
@@ -21,24 +22,24 @@ from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 from style import AXIS, BLUE, GRID, INK, INK_2, MUTED, TEXT_WIDTH, error_label, plt  # noqa: E402
 
-PANEL = ROOT / "outputs/hump_test_panel_32_T200"
 TAG = "s004_c45_had0_normuon_fb_d384_e10_f32"
-GROUPS = ("shallow", "finite", "deep")
-TIMES = (0, 4, 12, 40, 120, 200)
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("--family", default="hump", choices=["hump", "focused"])
 parser.add_argument("--gpu", default="1")
 parser.add_argument("--plot-only", action="store_true")
 args = parser.parse_args()
-source = json.loads((PANEL / "hump_summary.json").read_text())["evaluation_source"]
+PANEL = ROOT / f"outputs/{args.family}_test_panel_32_T200"
+source = json.loads((PANEL / f"{args.family}_summary.json").read_text())["evaluation_source"]
 groups = np.asarray(source["selected_parameter_group_ids"])
-errors = np.asarray(json.loads((PANEL / TAG / "hump.json").read_text())["orders"]["hero"]["terminal_eta_errors"])
+errors = np.asarray(json.loads((PANEL / TAG / f"{args.family}.json").read_text())["orders"]["hero"]
+                    ["terminal_eta_errors"])
 cases = {}
-for group in GROUPS:
+for group in (group for group in ("shallow", "finite", "deep") if group in groups):
     members = np.flatnonzero(groups == group)
     cases[group] = int(members[np.argsort(errors[members])[len(members) // 2]])
-cache = PANEL / TAG / "hump_profiles.npz"
-with np.load(PANEL / "hump_trajs.npz") as saved:
+cache = PANEL / TAG / f"{args.family}_profiles.npz"
+with np.load(PANEL / f"{args.family}_trajs.npz") as saved:
     saved_times, depths, simulation_ids = saved["times"], saved["depths"], saved["simulation_ids"]
     reference = {group: np.asarray(saved["truth_eta"][:, case]) for group, case in cases.items()}
     initial_xi = {group: np.asarray(saved["truth_xi"][0, case]) for group, case in cases.items()}
@@ -63,7 +64,7 @@ if not args.plot_only:
     for group, case in cases.items():
         depth = jnp.asarray(depths[case:case + 1])
         params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=1, pad_factor=1,
-                                       filter_fraction=HELD_OUT_FAMILY_CONFIGS["hump"].filter_fraction)
+                                       filter_fraction=HELD_OUT_FAMILY_CONFIGS[args.family].filter_fraction)
         predict_hat = partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024, order=1, pad_factor=1,
                               backend="interleaved_cufftdx", precision="fp64")
         state = ti.State(jnp.asarray(reference[group][:1]), jnp.asarray(initial_xi[group][None]))
@@ -84,16 +85,20 @@ def interpolant(profile: np.ndarray, points: np.ndarray) -> np.ndarray:
 
 
 for group, case in cases.items():
-    hump = source["cases_by_simulation_id"][str(int(simulation_ids[case]))]
-    frames = [int(np.argmin(np.abs(saved_times - t))) for t in TIMES]
+    parameters = source["cases_by_simulation_id"][str(int(simulation_ids[case]))]
+    crest = int(np.argmax(reference[group].max(axis=1)))
+    frames = ([0, 5, 15, 50, 150, 250] if args.family == "hump" else
+              [0, max(crest - 20, 1), crest, min(crest + 20, 249), (crest + 270) // 2, 250])
     fig, axes = plt.subplots(3, 2, figsize=(TEXT_WIDTH, 6.2), sharex=True)
     fig.subplots_adjust(left=0.1, right=0.99, top=0.9, bottom=0.065, hspace=0.3, wspace=0.2)
-    for ax, t, frame in zip(axes.flat, TIMES, frames, strict=True):
+    for ax, frame in zip(axes.flat, frames, strict=True):
+        t = saved_times[frame]
         truth, predicted = reference[group][frame], surrogate[group][frame]
         ax.axhline(0, color=GRID, lw=0.6, zorder=0)
         ax.plot(x, truth, color=INK, lw=1.3, zorder=2)
         ax.plot(x, predicted, color=BLUE, lw=1.1, ls=(0, (3, 2)), zorder=3)
-        ax.set_title(rf"$t = {t:g}$", loc="left", pad=3)
+        event = "   highest crest" if args.family == "focused" and frame == crest else ""
+        ax.set_title(rf"$t = {t:g}$" + event, loc="left", pad=3)
         error = error_label(float(np.linalg.norm(predicted - truth) / np.linalg.norm(truth)))
         ax.text(1, 1.0, "initial state" if t == 0 else rf"$e_\theta = {error}$", transform=ax.transAxes,
                 ha="right", va="bottom", color=INK_2, fontsize=7.5)
@@ -141,10 +146,15 @@ for group, case in cases.items():
     fig.legend(handles=[Line2D([], [], color=INK, lw=1.3, label=r"Craig–Sulem reference $\eta$ ($M = 6$)"),
                         Line2D([], [], color=BLUE, lw=1.1, ls=(0, (3, 2)), label=r"learned surrogate $\eta_\theta$")],
                loc="upper left", ncol=2, bbox_to_anchor=(0.065, 0.995))
-    fig.text(0.1, 0.955, rf"Gaussian hump from rest, {group} water, test case of median error: "
-             rf"$h = {hump['depth']:.3g}$, $\sigma = {hump['width']:.3g}$, $A = {hump['amplitude']:.3g}$",
-             ha="left", va="center", color=INK_2, fontsize=7.5)
-    out = Path(__file__).resolve().parent / f"hump-profiles-{group}"
+    description = (rf"Gaussian hump from rest, {group} water, test case of median error: "
+                   rf"$h = {parameters['depth']:.3g}$, $\sigma = {parameters['width']:.3g}$, "
+                   rf"$A = {parameters['amplitude']:.3g}$" if args.family == "hump" else
+                   rf"Focused rogue-wave group, {group} water, test case of median error: "
+                   rf"$h = {parameters['depth']:.3g}$, $k_p = {parameters['peak_wavenumber']:.3g}$, "
+                   rf"$k_p A = {parameters['peak_wavenumber'] * parameters['amplitude']:.2f}$, "
+                   rf"$A = {parameters['crest_over_hs']:.2f}\,H_s$, linear focus $t_f = {parameters['focus_t']:.0f}$")
+    fig.text(0.1, 0.955, description, ha="left", va="center", color=INK_2, fontsize=7.5)
+    out = Path(__file__).resolve().parent / f"{args.family}-profiles-{group}"
     fig.savefig(out.with_suffix(".pdf"))
     fig.savefig(out.with_suffix(".png"))
     plt.close(fig)
