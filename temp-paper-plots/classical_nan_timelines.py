@@ -51,7 +51,7 @@ def draw(family: str) -> bool:
     log_time = max(points, default=0) > 2000
     if log_time:
         start = min(200, min(v for v in points if v > 0)*0.9)
-        right = max(h for _, _, h in data.values()) * 1.1
+        right = max(t if t is not None else h for t, _, h in data.values()) * 1.1
         ticks = [v for p in range(1, len(str(int(right)))+1) for v in (10**p, 2*10**p, 5*10**p) if start <= v <= right]
     else:
         start, right, ticks = 0, 2100, [0, 500, 1000, 1500, 2000]
@@ -64,8 +64,9 @@ def draw(family: str) -> bool:
     if resolved < total:
         subtitle += f"     |     In progress: {resolved}/{total} outcomes"
     fig.text(0.065, 1-0.45/height, subtitle, va="top", fontsize=9, color=INK_2)
-    keys = [Line2D([], [], color=INK_2, ls="", marker="o", ms=4, label="First NaN"),
-            Line2D([], [], color=INK_2, ls="", marker=">", mfc="white", ms=5, label="No NaN by endpoint")]
+    keys = [Line2D([], [], color=INK_2, ls="", marker="o", ms=4, label="First NaN")]
+    if any(t is None and end == h for t, end, h in data.values()):
+        keys.append(Line2D([], [], color=INK_2, ls="", marker=">", mfc="white", ms=5, label="No NaN by endpoint"))
     if resolved < total:
         keys.append(Line2D([], [], color=INK_2, ls="", marker="|", ms=7, label="Checked so far; still running"))
     fig.legend(handles=keys, loc="upper left", bbox_to_anchor=(0.057, 1-0.63/height), ncol=len(keys), handlelength=1)
@@ -96,7 +97,8 @@ def draw(family: str) -> bool:
             left = t > (right/1.6 if log_time else 1700)
             ax.annotate(f"{t:.2f}" if event else f"{t:g}", (t, y), xytext=(-4 if left else 4, 0),
                         textcoords="offset points", va="center", ha="right" if left else "left",
-                        fontsize=6.8, color=colors[method])
+                        fontsize=6.8, color=colors[method],
+                        bbox=dict(pad=0.2, facecolor="white", edgecolor="none") if left else None)
     fig.supxlabel("Time $t$" + ("  (log scale)" if log_time else ""), fontsize=9, y=0.26/height)
     fig.text(0.065, 0.065/height, "Checked every 0.01 step in elevation and velocity potential. "
              "A drift threshold crossing alone is not a NaN.", color=INK_2, fontsize=8)
