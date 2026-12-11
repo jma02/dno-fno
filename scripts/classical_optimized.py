@@ -170,7 +170,8 @@ def schedule(k: jax.Array, g0: jax.Array, order: int) -> tuple[np.ndarray, jax.A
 
 def optimized_rollout(initial: ti.State, times: jax.Array, *, params: ti.SolverParams, substeps: int,
                        predict_hat: Callable[[jax.Array, jax.Array], jax.Array],
-                       network: tuple[jax.Array, ...] | None = None, nnet: int = 64) -> dict[str, jax.Array]:
+                       network: tuple[jax.Array, ...] | None = None, nnet: int = 64,
+                       save_every_step: bool = False) -> dict[str, jax.Array]:
     """Batch-one rollout; predict_hat evaluates the saved-frame Gxi like rollout_if_trial.
 
     With network, the RHS is the hero's: analytic M1 (G0 + G1) plus the learned correction on nnet CTAs.
@@ -194,6 +195,12 @@ def optimized_rollout(initial: ti.State, times: jax.Array, *, params: ti.SolverP
     omega = jnp.sqrt(params.gravity * g0)
     cosine = jnp.cos(omega * tau[..., None])
     sine = jnp.where(omega > 0, jnp.sin(omega * tau[..., None]) / omega, 0.0)
+    if save_every_step:
+        # Change only the output cadence: use the original interval's rounded dt and rotations at every step.
+        inner_times = times[:-1, None] + dt[:, None] * jnp.arange(1, substeps)
+        times = jnp.concatenate((times[:1], jnp.column_stack((inner_times, times[1:])).ravel()))
+        cosine, sine, dt = (jnp.repeat(a, substeps, axis=0) for a in (cosine, sine, dt))
+        substeps = 1
     mask = (jnp.abs(k) <= params.filter_fraction * jnp.max(jnp.abs(params.k))).astype(jnp.float64)
     table, symbols = schedule(k, g0, 1 if network else params.dno_order)
     outputs = (jax.ShapeDtypeStruct((dt.shape[0], 2, nx // 2 + 1), jnp.complex128),
