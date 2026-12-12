@@ -1,5 +1,5 @@
-"""Surface profiles on a test-only family (outputs/<family>_test_panel_32_T200: hump, the Gaussian humps released
-from rest, or focused, the focused rogue-wave groups): the Craig-Sulem reference and the paper model superimposed at
+"""Surface profiles on a test-only family (hump, the shallow-water Gaussian humps released from rest, or focused, the
+focused rogue-wave groups): the Craig-Sulem reference and the paper model superimposed at
 six times, one figure per depth group, each showing the group's case of median terminal error. Focused groups are
 shown around the frame of the reference's highest crest. Same rollout and zooms as
 final-paper-plots/profile_snapshots.py; each panel has its own vertical scale. The surrogate trajectories are cached
@@ -29,7 +29,8 @@ parser.add_argument("--family", default="hump", choices=["hump", "focused"])
 parser.add_argument("--gpu", default="1")
 parser.add_argument("--plot-only", action="store_true")
 args = parser.parse_args()
-PANEL = ROOT / f"outputs/{args.family}_test_panel_32_T200"
+PANEL = ROOT / "outputs" / {"hump": "hump_shallow_test_panel_32_T200", "focused": "focused_test_panel_32_T200"}[
+    args.family]
 source = json.loads((PANEL / f"{args.family}_summary.json").read_text())["evaluation_source"]
 groups = np.asarray(source["selected_parameter_group_ids"])
 errors = np.asarray(json.loads((PANEL / TAG / f"{args.family}.json").read_text())["orders"]["hero"]

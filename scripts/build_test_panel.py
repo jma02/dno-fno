@@ -7,7 +7,7 @@ backend) in batches of --batch cases, saved in eval_suite's <family>_trajs.npz l
 and listed in <family>_summary.json. Each finished batch is saved under <output>/<family>_chunks, so rerunning a build
 that died resumes after its last finished batch; the folder is removed once the panel is written.
 The test-only families draw from their samplers (--seed) on the dataset grid instead of reading a dataset: hump, the
-Gaussian humps released from rest (solver/gen_data/hump_sampling.py), and focused, the focused rogue-wave groups
+shallow-water Gaussian humps released from rest (solver/gen_data/hump_sampling.py), and focused, the focused rogue-wave groups
 (solver/gen_data/focused_group_sampling.py).
 
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/build_test_panel.py --family jonswap_tma \
