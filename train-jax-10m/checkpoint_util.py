@@ -168,16 +168,13 @@ class WeightEMATrainState(train_state.TrainState):
     def apply_gradients(self, *, grads: Any, **kwargs: Any) -> WeightEMATrainState:
         state = cast(WeightEMATrainState, super().apply_gradients(grads=grads, **kwargs))
         if self.weight_ema_decay > 0.0:
-            shadow = jax.lax.cond(
-                state.step > self.weight_ema_start_step,
-                lambda: jax.lax.cond(
-                    self.step == self.weight_ema_start_step,
-                    lambda: state.params,
-                    lambda: optax.incremental_update(
-                        state.params, self.weight_ema_params, 1.0 - self.weight_ema_decay,
-                    ),
-                ),
-                lambda: self.weight_ema_params,
+            # Select on device. Branching on the full tree synchronizes the host every update.
+            smoothed = optax.incremental_update(state.params, self.weight_ema_params, 1.0 - self.weight_ema_decay)
+            active = state.step > self.weight_ema_start_step
+            first = self.step == self.weight_ema_start_step
+            shadow = jax.tree.map(
+                lambda raw, avg, old: jnp.where(active, jnp.where(first, raw, avg), old),
+                state.params, smoothed, self.weight_ema_params,
             )
             state = state.replace(weight_ema_params=shadow)
         return state

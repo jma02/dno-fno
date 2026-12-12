@@ -1,7 +1,7 @@
 // Fused passes of CraigSulemDNO's stacked depth-multiplier MLPs (4 features -> tanh 320 -> residual tanh 320 layers
 // -> 4 branches), in float32 FMA. The forward and reverse-chain kernels run one 64-row tile of one MLP through every
-// layer: the tile's activations (forward) or gradients (backward) stay in shared memory, k-major and padded, and each
-// thread keeps its 8 x 10 slice in registers. A split-K kernel forms the residual layers' weight and bias gradients.
+// layer. Threads hold 8 x 10 slices in registers and share the weights for each 32-column reduction.
+// A split-K kernel forms the residual layers' weight and bias gradients.
 // Every kernel reads valid (a device scalar): rows at or past it are padding with zero cotangent, so tiles that lie
 // wholly past it write zeros to out, end_grads and dx and skip the math.
 #include <cuda_pipeline.h>
@@ -15,7 +15,7 @@ constexpr int HIDDEN = 320, FEATURES = 4, OUTPUTS = 4, ROWS = 64, THREADS = 256;
 constexpr int ROWS_PER_THREAD = ROWS / (THREADS / 32);  // each warp owns 8 rows
 constexpr int COLS = HIDDEN / 32;                       // each lane owns 5 adjacent pairs of columns
 constexpr int STRIDE = ROWS + 4;                        // conflict-free float4 stores of 4 rows
-constexpr size_t SMEM = sizeof(float) * HIDDEN * STRIDE;
+constexpr size_t SMEM = sizeof(float) * 64 * (HIDDEN + STRIDE);
 using Slice = float[ROWS_PER_THREAD][COLS];
 
 // Hidden unit of a lane's slice column c: pairs 2 lane + 64 j, + 1 (c = 2 j, 2 j + 1), so a lane reads and writes
@@ -43,24 +43,13 @@ __device__ __forceinline__ void load_row(const float* row, int lane, float (&v)[
     }
 }
 
-// The tile holds slice column c of every lane at k position lane + 32 c.
-__device__ __forceinline__ void store_tile(float* tile, int r0, int lane, const Slice& v) {
-#pragma unroll
-    for (int c = 0; c < COLS; ++c) {
-        float4* dst = reinterpret_cast<float4*>(tile + (lane + 32 * c) * STRIDE + r0);
-        dst[0] = make_float4(v[0][c], v[1][c], v[2][c], v[3][c]);
-        dst[1] = make_float4(v[4][c], v[5][c], v[6][c], v[7][c]);
-    }
-}
-
 // acc[i][c] += a[i] * b[c] over a warp's 8 rows and a lane's 10 columns, b holding the lane's columns of one row of B.
-template <bool SHARED = false>
 __device__ __forceinline__ void rank1(const float* a_k, const float* b_row, int lane, Slice& acc) {
     const float4 lo = reinterpret_cast<const float4*>(a_k)[0], hi = reinterpret_cast<const float4*>(a_k)[1];
     const float a[ROWS_PER_THREAD] = {lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w};
 #pragma unroll
     for (int j = 0; j < COLS / 2; ++j) {
-        const float2 bw = pair_of<SHARED>(b_row, lane, j);
+        const float2 bw = pair_of<true>(b_row, lane, j);
 #pragma unroll
         for (int i = 0; i < ROWS_PER_THREAD; ++i) {
             acc[i][2 * j] = fmaf(a[i], bw.x, acc[i][2 * j]);
@@ -69,18 +58,72 @@ __device__ __forceinline__ void rank1(const float* a_k, const float* b_row, int 
     }
 }
 
-// acc = tile (ROWS x HIDDEN, k-major in shared memory as store_tile leaves it) @ B (HIDDEN x HIDDEN, row-major in
-// global memory). Tile position lane' + 32 c' holds hidden unit unit(lane', c'), which selects the row of B.
-__device__ __forceinline__ void tile_gemm(const float* tile, const float* __restrict__ bmat, int r0, int lane,
-                                          Slice& acc) {
+// Stream one 32-row strip of B through a double buffer while staging the matching input columns.
+template <bool BWD = false>
+__device__ __forceinline__ void tile_gemm(float* tile, const float* __restrict__ bmat, int r0, int lane,
+                                          const Slice& x, Slice& acc, const float* t = nullptr,
+                                          float* dz = nullptr, int rows = 0) {
+    float* weights = tile + 64 * STRIDE;
+    auto load = [&](int c) {
+        float* dst = weights + (c & 1) * 32 * HIDDEN;
+#pragma unroll
+        for (int j = 0; j < COLS; ++j) {
+            const int col = (threadIdx.x % 16) * 4 + (j % 5) * 64;
+            const int row = threadIdx.x / 16 + 16 * (j / 5);
+            __pipeline_memcpy_async(dst + row * HIDDEN + col, bmat + unit(row, c) * HIDDEN + col, 16);
+        }
+        __pipeline_commit();
+    };
+    load(0);
 #pragma unroll
     for (int i = 0; i < ROWS_PER_THREAD; ++i)
 #pragma unroll
         for (int c = 0; c < COLS; ++c) acc[i][c] = 0.0f;
-    for (int c = 0; c < COLS; ++c) {
-        const float* b_rows = bmat + unit(0, c) * HIDDEN;
-#pragma unroll 32
-        for (int l = 0; l < 32; ++l) rank1(tile + (l + 32 * c) * STRIDE + r0, b_rows + 2 * l * HIDDEN, lane, acc);
+#pragma unroll 1
+    for (int pair = 0; pair < COLS / 2; ++pair) {
+        load(2 * pair + 1);
+        float4* dst_a = reinterpret_cast<float4*>(tile + lane * STRIDE + r0);
+        float4* dst_b = reinterpret_cast<float4*>(tile + (lane + 32) * STRIDE + r0);
+        // The unrolled selection keeps x in registers even though pair is dynamic.
+        float a[ROWS_PER_THREAD], b[ROWS_PER_THREAD];
+#pragma unroll
+        for (int j = 0; j < COLS / 2; ++j) {
+            if (pair == j) {
+#pragma unroll
+                for (int i = 0; i < ROWS_PER_THREAD; ++i) {
+                    a[i] = x[i][2 * j];
+                    b[i] = x[i][2 * j + 1];
+                }
+            }
+        }
+        // Form just this pair of tanh derivatives to avoid keeping a third full slice live.
+        if constexpr (BWD) {
+#pragma unroll
+            for (int i = 0; i < ROWS_PER_THREAD; ++i) {
+                if (r0 + i < rows) {
+                    const int index = (r0 + i) * HIDDEN / 2 + lane + 32 * pair;
+                    const float2 v = __ldg(reinterpret_cast<const float2*>(t) + index);
+                    a[i] *= 1.0f - v.x * v.x;
+                    b[i] *= 1.0f - v.y * v.y;
+                    reinterpret_cast<float2*>(dz)[index] = make_float2(a[i], b[i]);
+                }
+            }
+        }
+        dst_a[0] = make_float4(a[0], a[1], a[2], a[3]);
+        dst_a[1] = make_float4(a[4], a[5], a[6], a[7]);
+        dst_b[0] = make_float4(b[0], b[1], b[2], b[3]);
+        dst_b[1] = make_float4(b[4], b[5], b[6], b[7]);
+        __pipeline_wait_prior(1);
+        __syncthreads();
+#pragma unroll 16
+        for (int l = 0; l < 32; ++l) rank1(tile + l * STRIDE + r0, weights + l * HIDDEN, lane, acc);
+        __syncthreads();
+        if (pair + 1 < COLS / 2) load(2 * pair + 2); else __pipeline_commit();
+        __pipeline_wait_prior(1);
+        __syncthreads();
+#pragma unroll 16
+        for (int l = 32; l < 64; ++l) rank1(tile + l * STRIDE + r0, weights + l * HIDDEN, lane, acc);
+        __syncthreads();
     }
 }
 
@@ -151,10 +194,7 @@ __global__ __launch_bounds__(THREADS, 1) void forward_kernel(
             }
         }
         if (layer == layers) break;
-        store_tile(tile, r0, lane, h);
-        __syncthreads();
-        tile_gemm(tile, w + (size_t(layer) * mlps + m) * HIDDEN * HIDDEN, r0, lane, t);
-        __syncthreads();  // every warp has finished reading this layer's input tile
+        tile_gemm(tile, w + (size_t(layer) * mlps + m) * HIDDEN * HIDDEN, r0, lane, h, t);
 #pragma unroll
         for (int c = 0; c < COLS; ++c) {
             const float bias = b[(layer * mlps + m) * HIDDEN + unit(lane, c)];
@@ -223,7 +263,7 @@ __global__ __launch_bounds__(THREADS, 1) void backward_kernel(
         return;
     }
 
-    Slice g, d;
+    Slice g;
     {
         float go[ROWS_PER_THREAD][OUTPUTS];
 #pragma unroll
@@ -245,44 +285,42 @@ __global__ __launch_bounds__(THREADS, 1) void backward_kernel(
             }
         }
     }
-    for (int layer = layers;; --layer) {
-        // tanh' from the saved tanh output: t for residual layers, h_0 itself for the first layer.
-        const float* tanh_out = layer ? saved_t + (size_t(layer - 1) * mlps + m) * rows * HIDDEN
-                                      : h_in + size_t(m) * rows * HIDDEN;
-        float dw_out[OUTPUTS][COLS] = {};
+    // The final hidden state is the last residual input plus its tanh output.
+    float dw_out[OUTPUTS][COLS] = {};
 #pragma unroll
-        for (int i = 0; i < ROWS_PER_THREAD; ++i) {
-            const bool valid = row0 + i < rows;
-            float tv[COLS] = {};
-            if (valid) load_row(tanh_out + size_t(row0 + i) * HIDDEN, lane, tv);
+    for (int i = 0; i < ROWS_PER_THREAD; ++i) {
+        if (row0 + i >= rows) continue;
+        const size_t off = ((size_t(layers - 1) * mlps + m) * rows + row0 + i) * HIDDEN;
+        float h[COLS], tv[COLS];
+        load_row(h_in + off, lane, h);
+        load_row(saved_t + off, lane, tv);
 #pragma unroll
-            for (int c = 0; c < COLS; ++c) d[i][c] = g[i][c] * (1.0f - tv[c] * tv[c]);
-            if (valid && layer) {
-                const size_t off = ((size_t(layer - 1) * mlps + m) * rows + row0 + i) * HIDDEN;
-                store_row(dz_res + off, lane, d[i]);
-                if (layer == layers) {
-                    float h[COLS];
-                    load_row(h_in + off, lane, h);
+        for (int o = 0; o < OUTPUTS; ++o) {
+            const float go = gout[((row0 + i) * mlps + m) * OUTPUTS + o];
 #pragma unroll
-                    for (int o = 0; o < OUTPUTS; ++o) {
-                        const float go = gout[((row0 + i) * mlps + m) * OUTPUTS + o];
-#pragma unroll
-                        for (int c = 0; c < COLS; ++c) dw_out[o][c] = fmaf(h[c] + tv[c], go, dw_out[o][c]);
-                    }
-                }
-            }
+            for (int c = 0; c < COLS; ++c) dw_out[o][c] = fmaf(h[c] + tv[c], go, dw_out[o][c]);
         }
-        if (layer == 0) break;
-        if (layer == layers) reduce_end(tile, end + (FEATURES + 1) * HIDDEN, dw_out);
-        store_tile(tile, r0, lane, d);
-        __syncthreads();
+    }
+    reduce_end(tile, end + (FEATURES + 1) * HIDDEN, dw_out);
+    for (int layer = layers; layer > 0; --layer) {
+        const size_t index = size_t(layer - 1) * mlps + m;
+        const size_t off = (index * rows + blockIdx.x * ROWS) * HIDDEN;
         Slice acc;
-        tile_gemm(tile, wt + (size_t(layer - 1) * mlps + m) * HIDDEN * HIDDEN, r0, lane, acc);
-        __syncthreads();
+        tile_gemm<true>(tile, wt + index * HIDDEN * HIDDEN, r0, lane, g, acc, saved_t + off, dz_res + off,
+                        rows - int(blockIdx.x) * ROWS);
 #pragma unroll
         for (int i = 0; i < ROWS_PER_THREAD; ++i)
 #pragma unroll
             for (int c = 0; c < COLS; ++c) g[i][c] += acc[i][c];
+    }
+
+    Slice d;
+#pragma unroll
+    for (int i = 0; i < ROWS_PER_THREAD; ++i) {
+        float tv[COLS] = {};
+        if (row0 + i < rows) load_row(h_in + (size_t(m) * rows + row0 + i) * HIDDEN, lane, tv);
+#pragma unroll
+        for (int c = 0; c < COLS; ++c) d[i][c] = g[i][c] * (1.0f - tv[c] * tv[c]);
     }
 
     float dw_in[FEATURES + 1][COLS] = {};
@@ -366,7 +404,7 @@ __global__ __launch_bounds__(THREADS, 1) void wgrad_kernel(
         const int count = min(KC, r_end - start);
 #pragma unroll 16
         for (int k = 0; k < count; ++k)
-            rank1<true>(tile + k * W_STRIDE + r0, tile + k * W_STRIDE + ROWS, lane, acc);
+            rank1(tile + k * W_STRIDE + r0, tile + k * W_STRIDE + ROWS, lane, acc);
         if (bias_block)
             for (int k = warp; k < count; k += THREADS / 32)
 #pragma unroll
