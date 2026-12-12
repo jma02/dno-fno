@@ -1,11 +1,12 @@
 """Surface profiles on a test-only family (hump, the shallow-water Gaussian humps released from rest, or focused, the
 focused rogue-wave groups): the Craig-Sulem reference and the paper model superimposed at
-six times, one figure per depth group, each showing the group's case of median terminal error. Focused groups are
-shown around the frame of the reference's highest crest. Same rollout and zooms as
+six times, one figure per depth group. Humps use the median terminal error. Focused groups use the upper median
+crest error and show the shortened common interval plus the case's own highest valid M6 crest. Same zooms as
 final-paper-plots/profile_snapshots.py; each panel has its own vertical scale. The surrogate trajectories are cached
 next to the panel; --plot-only redraws from the cache.
 
-    uv run --no-sync temp-paper-plots/held_out_profiles.py --family focused --gpu 1
+    uv run --no-sync scripts/eval_focused_horizon.py
+    uv run --no-sync temp-paper-plots/held_out_profiles.py --family focused --plot-only
 """
 import argparse
 import json
@@ -29,23 +30,29 @@ parser.add_argument("--family", default="hump", choices=["hump", "focused"])
 parser.add_argument("--gpu", default="1")
 parser.add_argument("--plot-only", action="store_true")
 args = parser.parse_args()
-PANEL = ROOT / "outputs" / {"hump": "hump_shallow_test_panel_32_T200", "focused": "focused_test_panel_32_T200"}[
-    args.family]
-source = json.loads((PANEL / f"{args.family}_summary.json").read_text())["evaluation_source"]
+focused = args.family == "focused"
+PANEL = ROOT / "outputs" / ("focused_horizon_32" if focused else "hump_shallow_test_panel_32_T200")
+summary = json.loads((PANEL / f"{args.family}_summary.json").read_text())
+source = summary["evaluation_source"]
 groups = np.asarray(source["selected_parameter_group_ids"])
-errors = np.asarray(json.loads((PANEL / TAG / f"{args.family}.json").read_text())["orders"]["hero"]
-                    ["terminal_eta_errors"])
+metric = "crest_eta_errors" if focused else "terminal_eta_errors"
+errors = np.asarray(json.loads((PANEL / TAG / f"{args.family}.json").read_text())["orders"]["hero"][metric])
 cases = {}
 for group in (group for group in ("shallow", "finite", "deep") if group in groups):
     members = np.flatnonzero(groups == group)
     cases[group] = int(members[np.argsort(errors[members])[len(members) // 2]])
 cache = PANEL / TAG / f"{args.family}_profiles.npz"
+crest_frames: dict[str, int] = {}
+crest_values: dict[str, np.ndarray] = {}
 with np.load(PANEL / f"{args.family}_trajs.npz") as saved:
     saved_times, depths, simulation_ids = saved["times"], saved["depths"], saved["simulation_ids"]
     reference = {group: np.asarray(saved["truth_eta"][:, case]) for group, case in cases.items()}
-    initial_xi = {group: np.asarray(saved["truth_xi"][0, case]) for group, case in cases.items()}
+    initial_xi = {} if focused else {group: np.asarray(saved["truth_xi"][0, case]) for group, case in cases.items()}
+    if focused:
+        crest_frames = {group: int(saved["crest_frame"][case]) for group, case in cases.items()}
+        crest_values = {group: saved["crest_eta"][case] for group, case in cases.items()}
 
-if not args.plot_only:
+if not focused and not args.plot_only:
     os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
     os.environ["JAX_PLATFORMS"] = "cuda"
     os.environ["XLA_FLAGS"] = os.environ.get("XLA_FLAGS", "") + " --xla_gpu_autotune_level=0"  # as the panel scorer
@@ -74,7 +81,11 @@ if not args.plot_only:
         surrogate[group] = np.asarray(model["eta"][:, 0])
     np.savez(cache, **surrogate)
 
-surrogate = dict(np.load(cache))
+if focused:
+    predictions = np.load(PANEL / TAG / "eta.npy", mmap_mode="r")
+    surrogate = {group: predictions[:, case] for group, case in cases.items()}
+else:
+    surrogate = dict(np.load(cache))
 x = 2 * np.pi * np.arange(1024) / 1024
 
 
@@ -87,18 +98,24 @@ def interpolant(profile: np.ndarray, points: np.ndarray) -> np.ndarray:
 
 for group, case in cases.items():
     parameters = source["cases_by_simulation_id"][str(int(simulation_ids[case]))]
-    crest = int(np.argmax(reference[group].max(axis=1)))
-    frames = ([0, 5, 15, 50, 150, 250] if args.family == "hump" else
-              [0, max(crest - 20, 1), crest, min(crest + 20, 249), (crest + 270) // 2, 250])
+    end = len(saved_times) - 1
+    crest = crest_frames.get(group)
+    if crest is not None:
+        frames = np.linspace(0, end, 5).round().astype(int).tolist()
+        frames.append(crest if crest not in frames else end - 1)
+        frames.sort()
+    else:
+        frames = [0, 5, 15, 50, 150, end]
     fig, axes = plt.subplots(3, 2, figsize=(TEXT_WIDTH, 6.2), sharex=True)
-    fig.subplots_adjust(left=0.1, right=0.99, top=0.9, bottom=0.065, hspace=0.3, wspace=0.2)
+    fig.subplots_adjust(left=0.1, right=0.99, top=0.865 if focused else 0.9, bottom=0.065, hspace=0.3, wspace=0.2)
     for ax, frame in zip(axes.flat, frames, strict=True):
-        t = saved_times[frame]
-        truth, predicted = reference[group][frame], surrogate[group][frame]
+        t = parameters["crest_t"] if frame == crest else saved_times[frame]
+        truth = crest_values[group] if frame == crest else reference[group][frame]
+        predicted = surrogate[group][frame]
         ax.axhline(0, color=GRID, lw=0.6, zorder=0)
         ax.plot(x, truth, color=INK, lw=1.3, zorder=2)
         ax.plot(x, predicted, color=BLUE, lw=1.1, ls=(0, (3, 2)), zorder=3)
-        event = "   highest crest" if args.family == "focused" and frame == crest else ""
+        event = "   M6 crest" if frame == crest else ("   shared cutoff" if focused and frame == end else "")
         ax.set_title(rf"$t = {t:g}$" + event, loc="left", pad=3)
         error = error_label(float(np.linalg.norm(predicted - truth) / np.linalg.norm(truth)))
         ax.text(1, 1.0, "initial state" if t == 0 else rf"$e_\theta = {error}$", transform=ax.transAxes,
@@ -150,11 +167,15 @@ for group, case in cases.items():
     description = (rf"Gaussian hump from rest, {group} water, test case of median error: "
                    rf"$h = {parameters['depth']:.3g}$, $\sigma = {parameters['width']:.3g}$, "
                    rf"$A = {parameters['amplitude']:.3g}$" if args.family == "hump" else
-                   rf"Focused rogue-wave group, {group} water, test case of median error: "
+                   rf"Focused group {simulation_ids[case]}, {group} water, upper median by crest error: "
                    rf"$h = {parameters['depth']:.3g}$, $k_p = {parameters['peak_wavenumber']:.3g}$, "
                    rf"$k_p A = {parameters['peak_wavenumber'] * parameters['amplitude']:.2f}$, "
                    rf"$A = {parameters['crest_over_hs']:.2f}\,H_s$, linear focus $t_f = {parameters['focus_t']:.0f}$")
-    fig.text(0.1, 0.955, description, ha="left", va="center", color=INK_2, fontsize=7.5)
+    fig.text(0.1, 0.946 if focused else 0.955, description, ha="left", va="center", color=INK_2, fontsize=7.5)
+    if focused:
+        fig.text(0.1, 0.921, f"Shortened to T = {saved_times[-1]:g} for all {len(groups)} cases. "
+                 f"The separate crest snapshot is the highest before this case's M6 cutoff at t = {parameters['last_valid_t']:g}.",
+                 color=INK_2, fontsize=7.5)
     out = Path(__file__).resolve().parent / f"{args.family}-profiles-{group}"
     fig.savefig(out.with_suffix(".pdf"))
     fig.savefig(out.with_suffix(".png"))

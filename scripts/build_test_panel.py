@@ -8,7 +8,8 @@ and listed in <family>_summary.json. Each finished batch is saved under <output>
 that died resumes after its last finished batch; the folder is removed once the panel is written.
 The test-only families draw from their samplers (--seed) on the dataset grid instead of reading a dataset: hump, the
 shallow-water Gaussian humps released from rest (solver/gen_data/hump_sampling.py), and focused, the focused rogue-wave groups
-(solver/gen_data/focused_group_sampling.py).
+(solver/gen_data/focused_group_sampling.py). For the 32 focused groups, follow this T=200 build with
+scripts/eval_focused_horizon.py to recover the common valid interval and individual crest times.
 
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/build_test_panel.py --family jonswap_tma \
         --dataset outputs/twoway_x2_dataset_20261124/arrays --n-ics 1024 \
@@ -73,7 +74,7 @@ for start in range(0, len(ics), args.batch):
     ids = np.asarray([ic.simulation_id for ic in batch])
     path = args.output / f"{args.family}_chunks/{start:05d}.npz"  # finished batches: a crashed build resumes from them
     chunk = dict(np.load(path)) if path.exists() else {}
-    if not np.array_equal(chunk.get("simulation_ids"), ids):
+    if not np.array_equal(chunk.get("simulation_ids", ()), ids):
         chunk = {"simulation_ids": ids, **truth_rollout_batched(batch, jnp.asarray(times), nx, length, cfg)}
         path.parent.mkdir(parents=True, exist_ok=True)
         np.savez(path, **chunk)
@@ -86,13 +87,13 @@ gate = compute_metrics(fields, fields, times, length)["_arrays"]  # the truth va
 keep = np.flatnonzero(gate["truth_valid"])
 kept = [ics[i] for i in keep]
 args.output.mkdir(parents=True, exist_ok=True)
-np.savez(args.output / f"{args.family}_trajs.npz", times=times,
+np.savez(args.output / f"{args.family}_trajs.npz", allow_pickle=False, times=times,
          depths=np.asarray([ic.depth for ic in kept], dtype=np.float64),
          simulation_ids=np.asarray([ic.simulation_id for ic in kept], dtype=np.int64),
          **{f"truth_{name}": values[:, keep] for name, values in fields.items()},
          energy_drift_truth=gate["energy_drift_truth"][:, keep], truth_valid=np.ones(keep.size, dtype=bool),
          truth_protocol_json=np.asarray(_truth_protocol(args.family, cfg, nx=nx, length=length, ics=kept)))
-source["selected_parameter_group_ids"] = [source["selected_parameter_group_ids"][i] for i in keep]
+source["selected_parameter_group_ids"] = np.asarray(source["selected_parameter_group_ids"])[keep].tolist()
 (args.output / f"{args.family}_summary.json").write_text(json.dumps({
     "evaluation_source": source, "excluded_panels": [str(path) for path in args.exclude], "n_ics_selected": len(ics),
     "truth_invalid_simulation_ids": [ics[i].simulation_id for i in np.flatnonzero(~gate["truth_valid"])],
