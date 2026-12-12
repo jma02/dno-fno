@@ -25,6 +25,7 @@ sys.path.insert(0, str(TRAIN_DIR.parent))
 
 from scripts.build_paper_dataset import build_dataset  # noqa: E402
 from util import (  # noqa: E402
+    balanced_pair_indices,
     build_dataset_split_indices,
     device_prefetch,
     get_batches,
@@ -225,6 +226,25 @@ def test_batches_and_normalizers_keep_arithmetic() -> None:
         np.testing.assert_allclose(features, expected_features, rtol=2e-16, atol=1e-17)
         np.testing.assert_allclose(targets, expected_targets, rtol=2e-16, atol=1e-17)
         np.testing.assert_allclose(jax.jit(denormalize)(targets)[..., 0], batch[2], rtol=3e-16)
+
+
+def test_balanced_pairs_stay_on_one_device_and_preserve_the_tail() -> None:
+    depth = np.repeat([0.1, 0.2, 0.3, 0.4, 6.0], [3, 4, 2, 3, 7])
+    indices = np.arange(depth.size)
+    family = np.where(depth < 5, 2, 4)
+    for seed in range(12):
+        order = balanced_pair_indices(
+            indices, depth, family, np.ones_like(depth), 8, 2, 5.0, np.random.default_rng(seed)
+        )
+        np.testing.assert_array_equal(np.sort(order), indices)
+        np.testing.assert_array_equal(order[-3:], np.random.default_rng(seed).permutation(indices)[-3:])
+        batches = depth[order[:-3]].reshape(-1, 4)
+        pairs_per_device = np.zeros(len(batches), dtype=int)
+        for h in np.unique(depth[depth < 5]):
+            counts = np.count_nonzero(batches == h, axis=1)
+            assert (counts // 2).sum() == counts.sum() // 2
+            pairs_per_device += counts // 2
+        assert np.ptp(pairs_per_device) <= 1
 
 
 def test_prefetch_preserves_batches_and_producer_exceptions() -> None:

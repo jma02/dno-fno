@@ -35,6 +35,7 @@ from util import (  # noqa: E402
     FlatParams,
     StatsDict,
     assert_pytree_replicated,
+    balanced_pair_indices,
     build_dataset_split_indices,
     device_prefetch,
     get_batches,
@@ -128,6 +129,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--n_blocks", type=int, default=2)
     parser.add_argument("--latent", type=int, default=64)
     parser.add_argument("--batch_size", type=int, default=256)
+    parser.add_argument("--balanced_pairs", action="store_true",
+                        help="Pair training frames by depth and balance each device batch by family, weight and depth.")
     parser.add_argument(
         "--epochs",
         type=int,
@@ -575,6 +578,8 @@ def main() -> None:
     jax.config.update("jax_enable_x64", backend != "tpu")
     devices = jax.local_devices()
     n_devices = len(devices)
+    if args.balanced_pairs and (args.model != "cs_dno" or args.batch_size % (2 * n_devices)):
+        parser.error("--balanced_pairs requires cs_dno and an even batch size per device")
     if args.rollout_training_weight > 0 and args.rollout_training_microbatch % n_devices:
         parser.error("--rollout_training_microbatch must be divisible by the device count")
     if args.batch_size % n_devices != 0:
@@ -1050,6 +1055,12 @@ def main() -> None:
     def host_batches(
         indices: np.ndarray, rng: np.random.Generator | None
     ) -> Iterator[tuple[np.ndarray, ...]]:
+        if args.balanced_pairs and rng is not None:
+            indices = balanced_pair_indices(
+                indices, dataset["depth"], family_ids, row_weights, args.batch_size, n_devices,
+                cast(CraigSulemDNO, model).h_clip_max, rng,
+            )
+            rng = None
         for eta, xi, gxi, depth, rows in get_batches(
             dataset["eta"],
             dataset["xi"],

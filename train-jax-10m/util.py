@@ -215,6 +215,46 @@ def make_normalizers(
     return norm_inputs, norm_targets, denorm_targets
 
 
+def balanced_pair_indices(
+    indices: np.ndarray, depth: np.ndarray, family: np.ndarray, weight: np.ndarray,
+    batch_size: int, device_count: int, clip: float, rng: np.random.Generator,
+) -> np.ndarray:
+    """Pair frames at equal depth and stratify each device's batch by family, weight and depth."""
+    order = rng.permutation(indices)
+    # Set aside a random tail before sorting. Only full device batches need pairing.
+    full = order[:len(order) // batch_size * batch_size].reshape(-1, batch_size // device_count)
+    n, width = full.shape
+    if not n:
+        return order
+
+    rows = full.ravel()
+    unclipped = depth[rows] < clip
+    candidates = rows[unclipped]
+    candidates = candidates[np.argsort(depth[candidates], kind="stable")]
+    ends = np.flatnonzero(np.diff(depth[candidates], append=np.inf))
+    paired = np.ones(len(candidates), dtype=bool)
+    paired[ends[np.diff(ends, prepend=-1) % 2 == 1]] = False
+    pairs = candidates[paired].reshape(-1, 2)
+    # Clipped rows already share one filter. Leave them independent.
+    singles = np.concatenate((candidates[~paired], rows[~unclipped]))
+
+    # Both pools are already in clipped-depth order. Deal one member of each
+    # consecutive stratum of n pairs or singles to every device batch.
+    pairs = pairs[np.lexsort((weight[pairs[:, 0]], family[pairs[:, 0]]))]
+    singles = singles[np.lexsort((weight[singles], family[singles]))]
+    pair_columns, extra = divmod(len(pairs), n)
+    for i in range(pair_columns):
+        full[:, 2 * i:2 * i + 2] = rng.permutation(pairs[i * n:(i + 1) * n])
+    single_columns = width - 2 * pair_columns - (2 if extra else 0)
+    for i in range(single_columns):
+        full[:, 2 * pair_columns + i] = rng.permutation(singles[i * n:(i + 1) * n])
+    if extra:
+        last = np.concatenate((pairs[-extra:], singles[single_columns * n:].reshape(-1, 2)))
+        full[:, -2:] = rng.permutation(last)
+    rng.permuted(full, axis=1, out=full)
+    return order
+
+
 def get_batches(
     eta: np.ndarray,
     xi: np.ndarray,
