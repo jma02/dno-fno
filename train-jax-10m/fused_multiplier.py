@@ -18,7 +18,7 @@ import jax.numpy as jnp
 SOURCE = Path(__file__).with_name("fused_multiplier.cu")
 LIBRARY = Path(__file__).with_name("build") / "fused_multiplier.so"
 NVCC = "/usr/local/cuda-12.9/bin/nvcc"
-HIDDEN, FEATURES, OUTPUTS = 320, 4, 4
+HIDDEN, FEATURES, OUTPUTS, ROWS = 320, 4, 4, 64
 WGRAD_SPLITS = 8  # row chunks of the weight-gradient kernel, summed afterwards
 # w0 [mlps, 4, H], b0 [mlps, H], w [layers, mlps, H, H], b [layers, mlps, H], wo [mlps, H, 4], bo [mlps, 4]
 Stacked = tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]
@@ -53,30 +53,29 @@ def _fused(x: jax.Array, params: Stacked, valid: jax.Array) -> jax.Array:
 def _forward(x: jax.Array, params: Stacked, valid: jax.Array) -> tuple[jax.Array, tuple[Any, ...]]:
     rows, mlps, layers = _sizes(x, params[2])
     activations = jax.ShapeDtypeStruct((layers, mlps, rows, HIDDEN), jnp.float32)
-    out, h_in, h_last, t = jax.ffi.ffi_call("dno_mlp_forward_saving", (
-        jax.ShapeDtypeStruct((rows, mlps, OUTPUTS), jnp.float32), activations,
-        jax.ShapeDtypeStruct((mlps, rows, HIDDEN), jnp.float32), activations,
+    out, h_in, t = jax.ffi.ffi_call("dno_mlp_forward_saving", (
+        jax.ShapeDtypeStruct((rows, mlps, OUTPUTS), jnp.float32), activations, activations,
     ))(x, *params, valid)
-    return out, (x, params, valid, h_in, h_last, t)
+    return out, (x, params, valid, h_in, t)
 
 
 def _backward(residuals: tuple[Any, ...], gout: jax.Array) -> tuple[jax.Array, Stacked, None]:
-    x, (w0, _, w, _, wo, _), valid, h_in, h_last, t = residuals
+    x, (w0, _, w, _, wo, _), valid, h_in, t = residuals
     rows, mlps, layers = _sizes(x, w)
-    dz_res, dz_first, dx = jax.ffi.ffi_call("dno_mlp_backward", (
+    dz_res, end_grads, dx = jax.ffi.ffi_call("dno_mlp_backward", (
         jax.ShapeDtypeStruct((layers, mlps, rows, HIDDEN), jnp.float32),
-        jax.ShapeDtypeStruct((mlps, rows, HIDDEN), jnp.float32),
+        jax.ShapeDtypeStruct(((rows + ROWS - 1) // ROWS, mlps, FEATURES + 1 + OUTPUTS, HIDDEN), jnp.float32),
         jax.ShapeDtypeStruct((mlps, rows, FEATURES), jnp.float32),
-    ))(gout, w0, jnp.swapaxes(w, -1, -2), wo, h_in, t, valid)
+    ))(gout, x, w0, jnp.swapaxes(w, -1, -2), wo, h_in, t, valid)
     dw, db = jax.ffi.ffi_call("dno_mlp_wgrad", (
         jax.ShapeDtypeStruct((WGRAD_SPLITS, layers, mlps, HIDDEN, HIDDEN), jnp.float32),
         jax.ShapeDtypeStruct((WGRAD_SPLITS, layers, mlps, HIDDEN), jnp.float32),
     ))(h_in, dz_res, valid)
-    highest = jax.lax.Precision.HIGHEST
+    end_grads = end_grads.sum(axis=0)
     return dx.sum(axis=0), (
-        jnp.einsum("rf,mrn->mfn", x, dz_first, precision=highest), dz_first.sum(axis=1),
+        end_grads[:, :FEATURES], end_grads[:, FEATURES],
         dw.sum(axis=0), db.sum(axis=0),
-        jnp.einsum("mrk,rmo->mko", h_last, gout, precision=highest), gout.sum(axis=0),
+        jnp.swapaxes(end_grads[:, FEATURES + 1:], -1, -2), gout.sum(axis=0),
     ), None
 
 

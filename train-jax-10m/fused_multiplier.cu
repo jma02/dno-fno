@@ -3,7 +3,7 @@
 // layer: the tile's activations (forward) or gradients (backward) stay in shared memory, k-major and padded, and each
 // thread keeps its 8 x 10 slice in registers. A split-K kernel forms the residual layers' weight and bias gradients.
 // Every kernel reads valid (a device scalar): rows at or past it are padding with zero cotangent, so tiles that lie
-// wholly past it only zero the outputs that XLA reduces over (out, h_last, dz_first, dx) and skip the math.
+// wholly past it write zeros to out, end_grads and dx and skip the math.
 #include <cuda_pipeline.h>
 #include <cuda_runtime.h>
 
@@ -22,7 +22,9 @@ using Slice = float[ROWS_PER_THREAD][COLS];
 // its columns of a row-major matrix row as 5 float2.
 __device__ __forceinline__ int unit(int lane, int c) { return 2 * lane + 64 * (c >> 1) + (c & 1); }
 
+template <bool SHARED = false>
 __device__ __forceinline__ float2 pair_of(const float* row, int lane, int j) {
+    if constexpr (SHARED) return reinterpret_cast<const float2*>(row)[lane + 32 * j];
     return __ldg(reinterpret_cast<const float2*>(row) + lane + 32 * j);
 }
 
@@ -52,12 +54,13 @@ __device__ __forceinline__ void store_tile(float* tile, int r0, int lane, const 
 }
 
 // acc[i][c] += a[i] * b[c] over a warp's 8 rows and a lane's 10 columns, b holding the lane's columns of one row of B.
+template <bool SHARED = false>
 __device__ __forceinline__ void rank1(const float* a_k, const float* b_row, int lane, Slice& acc) {
     const float4 lo = reinterpret_cast<const float4*>(a_k)[0], hi = reinterpret_cast<const float4*>(a_k)[1];
     const float a[ROWS_PER_THREAD] = {lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w};
 #pragma unroll
     for (int j = 0; j < COLS / 2; ++j) {
-        const float2 bw = pair_of(b_row, lane, j);
+        const float2 bw = pair_of<SHARED>(b_row, lane, j);
 #pragma unroll
         for (int i = 0; i < ROWS_PER_THREAD; ++i) {
             acc[i][2 * j] = fmaf(a[i], bw.x, acc[i][2 * j]);
@@ -76,7 +79,7 @@ __device__ __forceinline__ void tile_gemm(const float* tile, const float* __rest
         for (int c = 0; c < COLS; ++c) acc[i][c] = 0.0f;
     for (int c = 0; c < COLS; ++c) {
         const float* b_rows = bmat + unit(0, c) * HIDDEN;
-#pragma unroll 4
+#pragma unroll 32
         for (int l = 0; l < 32; ++l) rank1(tile + (l + 32 * c) * STRIDE + r0, b_rows + 2 * l * HIDDEN, lane, acc);
     }
 }
@@ -94,24 +97,22 @@ __device__ __forceinline__ float warp_sums(float (&partial)[ROWS_PER_THREAD * OU
 }
 
 // Layouts: x [rows, 4]; w0 [mlps, 4, H]; b0 [mlps, H]; w [layers, mlps, H, H]; b [layers, mlps, H]; wo [mlps, H, 4];
-// bo [mlps, 4]; out [rows, mlps, 4]; h_in [layers, mlps, rows, H] holds each residual layer's input, h_last
-// [mlps, rows, H] the final hidden state and saved_t [layers, mlps, rows, H] each residual layer's tanh output.
+// bo [mlps, 4]; out [rows, mlps, 4]; h_in [layers, mlps, rows, H] holds each residual layer's input and
+// saved_t [layers, mlps, rows, H] each residual layer's tanh output.
 template <bool SAVE>
 __global__ __launch_bounds__(THREADS, 1) void forward_kernel(
     const float* __restrict__ x, const float* __restrict__ w0, const float* __restrict__ b0,
     const float* __restrict__ w, const float* __restrict__ b, const float* __restrict__ wo,
     const float* __restrict__ bo, const int* __restrict__ valid, float* __restrict__ out, float* __restrict__ h_in,
-    float* __restrict__ h_last, float* __restrict__ saved_t, int rows, int mlps, int layers) {
+    float* __restrict__ saved_t, int rows, int mlps, int layers) {
     extern __shared__ float4 shared[];
     float* tile = reinterpret_cast<float*>(shared);
     const int m = blockIdx.y, warp = threadIdx.x / 32, lane = threadIdx.x % 32;
     const int r0 = warp * ROWS_PER_THREAD, row0 = blockIdx.x * ROWS + r0;
     if (blockIdx.x * ROWS >= *valid) {
-        const float zeros[COLS] = {};
 #pragma unroll
         for (int i = 0; i < ROWS_PER_THREAD; ++i) {
             if (row0 + i >= rows) continue;
-            if (SAVE) store_row(h_last + (size_t(m) * rows + row0 + i) * HIDDEN, lane, zeros);
             if (lane < OUTPUTS) out[((row0 + i) * mlps + m) * OUTPUTS + lane] = 0.0f;
         }
         return;
@@ -145,8 +146,7 @@ __global__ __launch_bounds__(THREADS, 1) void forward_kernel(
 #pragma unroll
             for (int i = 0; i < ROWS_PER_THREAD; ++i) {
                 if (row0 + i >= rows) continue;
-                store_row((layer < layers ? h_in + (size_t(layer) * mlps + m) * rows * HIDDEN
-                                          : h_last + size_t(m) * rows * HIDDEN) + size_t(row0 + i) * HIDDEN, lane, h[i]);
+                if (layer < layers) store_row(h_in + ((size_t(layer) * mlps + m) * rows + row0 + i) * HIDDEN, lane, h[i]);
                 if (layer) store_row(saved_t + ((size_t(layer - 1) * mlps + m) * rows + row0 + i) * HIDDEN, lane, t[i]);
             }
         }
@@ -184,24 +184,40 @@ __global__ __launch_bounds__(THREADS, 1) void forward_kernel(
     if (row0 + i < rows) out[((row0 + i) * mlps + m) * OUTPUTS + o] = mine + bo[m * OUTPUTS + o];
 }
 
+// Reduce a warp's contributions to an end-layer gradient over the eight warps of the row tile.
+template <int N>
+__device__ __forceinline__ void reduce_end(float* tile, float* out, const float (&v)[N][COLS]) {
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+#pragma unroll
+    for (int j = 0; j < N; ++j) store_row(tile + (warp * N + j) * HIDDEN, lane, v[j]);
+    __syncthreads();
+    for (int u = threadIdx.x; u < N * HIDDEN; u += THREADS) {
+        float sum = 0.0f;
+#pragma unroll
+        for (int w = 0; w < THREADS / 32; ++w) sum += tile[w * N * HIDDEN + u];
+        out[u] = sum;
+    }
+    __syncthreads();
+}
+
 // Reverse chain. gout [rows, mlps, 4]; wt [layers, mlps, H, H] holds each hidden kernel transposed. Pre-activation
-// gradients go to dz_res [layers, mlps, rows, H] (residual layers) and dz_first [mlps, rows, H]; dx [mlps, rows, 4]
-// receives the per-MLP input gradient.
+// gradients go to dz_res [layers, mlps, rows, H]. end_grads stores partial dW0, db0, dWo^T by tile and MLP.
 __global__ __launch_bounds__(THREADS, 1) void backward_kernel(
-    const float* __restrict__ gout, const float* __restrict__ w0, const float* __restrict__ wt,
+    const float* __restrict__ gout, const float* __restrict__ x, const float* __restrict__ w0, const float* __restrict__ wt,
     const float* __restrict__ wo, const float* __restrict__ h_in, const float* __restrict__ saved_t,
-    const int* __restrict__ valid, float* __restrict__ dz_res, float* __restrict__ dz_first, float* __restrict__ dx,
+    const int* __restrict__ valid, float* __restrict__ dz_res, float* __restrict__ end_grads, float* __restrict__ dx,
     int rows, int mlps, int layers) {
     extern __shared__ float4 shared[];
     float* tile = reinterpret_cast<float*>(shared);
     const int m = blockIdx.y, warp = threadIdx.x / 32, lane = threadIdx.x % 32;
     const int r0 = warp * ROWS_PER_THREAD, row0 = blockIdx.x * ROWS + r0;
+    constexpr int END_SIZE = (FEATURES + 1 + OUTPUTS) * HIDDEN;
+    float* end = end_grads + (blockIdx.x * mlps + m) * END_SIZE;
     if (blockIdx.x * ROWS >= *valid) {
-        const float zeros[COLS] = {};
+        for (int u = threadIdx.x; u < END_SIZE; u += THREADS) end[u] = 0.0f;
 #pragma unroll
         for (int i = 0; i < ROWS_PER_THREAD; ++i) {
             if (row0 + i >= rows) continue;
-            store_row(dz_first + (size_t(m) * rows + row0 + i) * HIDDEN, lane, zeros);
             if (lane < FEATURES) dx[(size_t(m) * rows + row0 + i) * FEATURES + lane] = 0.0f;
         }
         return;
@@ -233,8 +249,7 @@ __global__ __launch_bounds__(THREADS, 1) void backward_kernel(
         // tanh' from the saved tanh output: t for residual layers, h_0 itself for the first layer.
         const float* tanh_out = layer ? saved_t + (size_t(layer - 1) * mlps + m) * rows * HIDDEN
                                       : h_in + size_t(m) * rows * HIDDEN;
-        float* dz_layer = layer ? dz_res + (size_t(layer - 1) * mlps + m) * rows * HIDDEN
-                                : dz_first + size_t(m) * rows * HIDDEN;
+        float dw_out[OUTPUTS][COLS] = {};
 #pragma unroll
         for (int i = 0; i < ROWS_PER_THREAD; ++i) {
             const bool valid = row0 + i < rows;
@@ -242,9 +257,23 @@ __global__ __launch_bounds__(THREADS, 1) void backward_kernel(
             if (valid) load_row(tanh_out + size_t(row0 + i) * HIDDEN, lane, tv);
 #pragma unroll
             for (int c = 0; c < COLS; ++c) d[i][c] = g[i][c] * (1.0f - tv[c] * tv[c]);
-            if (valid) store_row(dz_layer + size_t(row0 + i) * HIDDEN, lane, d[i]);
+            if (valid && layer) {
+                const size_t off = ((size_t(layer - 1) * mlps + m) * rows + row0 + i) * HIDDEN;
+                store_row(dz_res + off, lane, d[i]);
+                if (layer == layers) {
+                    float h[COLS];
+                    load_row(h_in + off, lane, h);
+#pragma unroll
+                    for (int o = 0; o < OUTPUTS; ++o) {
+                        const float go = gout[((row0 + i) * mlps + m) * OUTPUTS + o];
+#pragma unroll
+                        for (int c = 0; c < COLS; ++c) dw_out[o][c] = fmaf(h[c] + tv[c], go, dw_out[o][c]);
+                    }
+                }
+            }
         }
         if (layer == 0) break;
+        if (layer == layers) reduce_end(tile, end + (FEATURES + 1) * HIDDEN, dw_out);
         store_tile(tile, r0, lane, d);
         __syncthreads();
         Slice acc;
@@ -255,6 +284,21 @@ __global__ __launch_bounds__(THREADS, 1) void backward_kernel(
 #pragma unroll
             for (int c = 0; c < COLS; ++c) g[i][c] += acc[i][c];
     }
+
+    float dw_in[FEATURES + 1][COLS] = {};
+#pragma unroll
+    for (int i = 0; i < ROWS_PER_THREAD; ++i) {
+        if (row0 + i >= rows) continue;
+#pragma unroll
+        for (int f = 0; f < FEATURES; ++f) {
+            const float xf = x[(row0 + i) * FEATURES + f];
+#pragma unroll
+            for (int c = 0; c < COLS; ++c) dw_in[f][c] = fmaf(xf, d[i][c], dw_in[f][c]);
+        }
+#pragma unroll
+        for (int c = 0; c < COLS; ++c) dw_in[FEATURES][c] += d[i][c];
+    }
+    reduce_end(tile, end, dw_in);
 
     float partial[ROWS_PER_THREAD * FEATURES] = {};
 #pragma unroll
@@ -275,10 +319,10 @@ __global__ __launch_bounds__(THREADS, 1) void backward_kernel(
 
 // Weight gradient of every residual layer: partial[split, pair] = h_in[pair, chunk rows]^T @ dz_res[pair, chunk rows],
 // pair = layer * mlps + m, over the valid rows split into gridDim.y chunks. A block owns 64 input units (an i tile) of
-// one pair and one chunk of rows; the 64 x KC slices of h_in are staged through shared memory with async copies while
-// dz rows are read through L1. The i tile 0 blocks also sum their chunk of dz rows into bias_partial[split, pair].
-constexpr int KC = 32, I_TILES = HIDDEN / ROWS;
-constexpr size_t WGRAD_SMEM = sizeof(float) * 2 * KC * STRIDE;
+// one pair and one chunk of rows. Stage 64 values of h_in and all 320 dz values per row for reuse across warps.
+// Keep the split boundaries on 32-row multiples so each partial has the same accumulation order.
+constexpr int KC = 16, I_TILES = HIDDEN / ROWS, W_STRIDE = ROWS + HIDDEN, SPLIT_ALIGN = 32;
+constexpr size_t WGRAD_SMEM = sizeof(float) * 2 * KC * W_STRIDE;
 
 __global__ __launch_bounds__(THREADS, 1) void wgrad_kernel(
     const float* __restrict__ h_in, const float* __restrict__ dz, const int* __restrict__ valid,
@@ -287,7 +331,7 @@ __global__ __launch_bounds__(THREADS, 1) void wgrad_kernel(
     float* stages = reinterpret_cast<float*>(shared);
     const int i0 = blockIdx.x * ROWS, split = blockIdx.y, pair = blockIdx.z;
     const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, r0 = warp * ROWS_PER_THREAD;
-    const int n = min(rows, *valid), chunk = ((n + gridDim.y - 1) / gridDim.y + KC - 1) / KC * KC;
+    const int n = min(rows, *valid), chunk = ((n + gridDim.y - 1) / gridDim.y + SPLIT_ALIGN - 1) / SPLIT_ALIGN * SPLIT_ALIGN;
     const int r_begin = split * chunk, r_end = min(n, r_begin + chunk);
     const bool bias_block = blockIdx.x == 0;
     const float* a = h_in + size_t(pair) * rows * HIDDEN + i0;
@@ -295,12 +339,14 @@ __global__ __launch_bounds__(THREADS, 1) void wgrad_kernel(
     const int load_row = threadIdx.x / 16, load_col = (threadIdx.x % 16) * 4;
 
     auto load = [&](int start, int buffer) {
+        const int row = start + load_row;
+        if (row < r_end) {
+            float* dst = stages + (buffer * KC + load_row) * W_STRIDE + load_col;
+            const size_t offset = size_t(row) * HIDDEN + load_col;
+            __pipeline_memcpy_async(dst, a + offset, 16);
 #pragma unroll
-        for (int j = 0; j < 2; ++j) {
-            const int row = start + load_row + 16 * j;
-            if (row < r_end)
-                __pipeline_memcpy_async(stages + (buffer * KC + load_row + 16 * j) * STRIDE + load_col,
-                                        a + size_t(row) * HIDDEN + load_col, 16);
+            for (int j = 0; j < I_TILES; ++j)
+                __pipeline_memcpy_async(dst + ROWS + j * ROWS, bmat + offset + j * ROWS, 16);
         }
         __pipeline_commit();
     };
@@ -316,15 +362,16 @@ __global__ __launch_bounds__(THREADS, 1) void wgrad_kernel(
         if (start + KC < r_end) load(start + KC, buffer ^ 1); else __pipeline_commit();
         __pipeline_wait_prior(1);
         __syncthreads();
-        const float* tile = stages + buffer * KC * STRIDE;
+        const float* tile = stages + buffer * KC * W_STRIDE;
         const int count = min(KC, r_end - start);
-#pragma unroll 4
-        for (int k = 0; k < count; ++k) rank1(tile + k * STRIDE + r0, bmat + size_t(start + k) * HIDDEN, lane, acc);
-        if (bias_block)  // each warp sums every eighth dz row, already in L1
+#pragma unroll 16
+        for (int k = 0; k < count; ++k)
+            rank1<true>(tile + k * W_STRIDE + r0, tile + k * W_STRIDE + ROWS, lane, acc);
+        if (bias_block)
             for (int k = warp; k < count; k += THREADS / 32)
 #pragma unroll
                 for (int j = 0; j < COLS / 2; ++j) {
-                    const float2 p = pair_of(bmat + size_t(start + k) * HIDDEN, lane, j);
+                    const float2 p = pair_of<true>(tile + k * W_STRIDE + ROWS, lane, j);
                     bias[2 * j] += p.x;
                     bias[2 * j + 1] += p.y;
                 }
@@ -354,7 +401,7 @@ template <bool SAVE>
 ffi::Error forward(cudaStream_t stream, ffi::Buffer<ffi::F32> x, ffi::Buffer<ffi::F32> w0, ffi::Buffer<ffi::F32> b0,
                    ffi::Buffer<ffi::F32> w, ffi::Buffer<ffi::F32> b, ffi::Buffer<ffi::F32> wo,
                    ffi::Buffer<ffi::F32> bo, ffi::Buffer<ffi::S32> valid, ffi::Result<ffi::Buffer<ffi::F32>> out,
-                   float* h_in, float* h_last, float* saved_t) {
+                   float* h_in, float* saved_t) {
     const auto wd = w.dimensions();
     if (x.dimensions().back() != FEATURES || wd.size() != 4 || wd[2] != HIDDEN || wd[3] != HIDDEN)
         return ffi::Error::InvalidArgument("fused multiplier expects 4 features and width 320");
@@ -363,7 +410,7 @@ ffi::Error forward(cudaStream_t stream, ffi::Buffer<ffi::F32> x, ffi::Buffer<ffi
     cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM);
     kernel<<<dim3((rows + ROWS - 1) / ROWS, mlps), THREADS, SMEM, stream>>>(
         x.typed_data(), w0.typed_data(), b0.typed_data(), w.typed_data(), b.typed_data(), wo.typed_data(),
-        bo.typed_data(), valid.typed_data(), out->typed_data(), h_in, h_last, saved_t, rows, mlps, layers);
+        bo.typed_data(), valid.typed_data(), out->typed_data(), h_in, saved_t, rows, mlps, layers);
     return launched();
 }
 
@@ -371,29 +418,29 @@ ffi::Error forward_only(cudaStream_t stream, ffi::Buffer<ffi::F32> x, ffi::Buffe
                         ffi::Buffer<ffi::F32> b0, ffi::Buffer<ffi::F32> w, ffi::Buffer<ffi::F32> b,
                         ffi::Buffer<ffi::F32> wo, ffi::Buffer<ffi::F32> bo, ffi::Buffer<ffi::S32> valid,
                         ffi::Result<ffi::Buffer<ffi::F32>> out) {
-    return forward<false>(stream, x, w0, b0, w, b, wo, bo, valid, out, nullptr, nullptr, nullptr);
+    return forward<false>(stream, x, w0, b0, w, b, wo, bo, valid, out, nullptr, nullptr);
 }
 
 ffi::Error forward_saving(cudaStream_t stream, ffi::Buffer<ffi::F32> x, ffi::Buffer<ffi::F32> w0,
                           ffi::Buffer<ffi::F32> b0, ffi::Buffer<ffi::F32> w, ffi::Buffer<ffi::F32> b,
                           ffi::Buffer<ffi::F32> wo, ffi::Buffer<ffi::F32> bo, ffi::Buffer<ffi::S32> valid,
                           ffi::Result<ffi::Buffer<ffi::F32>> out, ffi::Result<ffi::Buffer<ffi::F32>> h_in,
-                          ffi::Result<ffi::Buffer<ffi::F32>> h_last, ffi::Result<ffi::Buffer<ffi::F32>> saved_t) {
-    return forward<true>(stream, x, w0, b0, w, b, wo, bo, valid, out, h_in->typed_data(), h_last->typed_data(),
+                          ffi::Result<ffi::Buffer<ffi::F32>> saved_t) {
+    return forward<true>(stream, x, w0, b0, w, b, wo, bo, valid, out, h_in->typed_data(),
                          saved_t->typed_data());
 }
 
-ffi::Error backward(cudaStream_t stream, ffi::Buffer<ffi::F32> gout, ffi::Buffer<ffi::F32> w0,
+ffi::Error backward(cudaStream_t stream, ffi::Buffer<ffi::F32> gout, ffi::Buffer<ffi::F32> x, ffi::Buffer<ffi::F32> w0,
                     ffi::Buffer<ffi::F32> wt, ffi::Buffer<ffi::F32> wo, ffi::Buffer<ffi::F32> h_in,
                     ffi::Buffer<ffi::F32> saved_t, ffi::Buffer<ffi::S32> valid,
-                    ffi::Result<ffi::Buffer<ffi::F32>> dz_res, ffi::Result<ffi::Buffer<ffi::F32>> dz_first,
+                    ffi::Result<ffi::Buffer<ffi::F32>> dz_res, ffi::Result<ffi::Buffer<ffi::F32>> end_grads,
                     ffi::Result<ffi::Buffer<ffi::F32>> dx) {
     const auto wd = wt.dimensions();
     const int rows = gout.dimensions()[0], layers = wd[0], mlps = wd[1];
     cudaFuncSetAttribute(backward_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM);
     backward_kernel<<<dim3((rows + ROWS - 1) / ROWS, mlps), THREADS, SMEM, stream>>>(
-        gout.typed_data(), w0.typed_data(), wt.typed_data(), wo.typed_data(), h_in.typed_data(),
-        saved_t.typed_data(), valid.typed_data(), dz_res->typed_data(), dz_first->typed_data(), dx->typed_data(),
+        gout.typed_data(), x.typed_data(), w0.typed_data(), wt.typed_data(), wo.typed_data(), h_in.typed_data(),
+        saved_t.typed_data(), valid.typed_data(), dz_res->typed_data(), end_grads->typed_data(), dx->typed_data(),
         rows, mlps, layers);
     return launched();
 }
@@ -418,10 +465,10 @@ ffi::Error wgrad(cudaStream_t stream, ffi::Buffer<ffi::F32> h_in, ffi::Buffer<ff
 #define FORWARD_ARGS BIND.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.S32_ARG.F32_RET
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(dno_mlp_forward, forward_only, FORWARD_ARGS, {ffi::Traits::kCmdBufferCompatible});
-XLA_FFI_DEFINE_HANDLER_SYMBOL(dno_mlp_forward_saving, forward_saving, FORWARD_ARGS.F32_RET.F32_RET.F32_RET,
+XLA_FFI_DEFINE_HANDLER_SYMBOL(dno_mlp_forward_saving, forward_saving, FORWARD_ARGS.F32_RET.F32_RET,
                               {ffi::Traits::kCmdBufferCompatible});
 XLA_FFI_DEFINE_HANDLER_SYMBOL(dno_mlp_backward, backward,
-                              BIND.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.S32_ARG.F32_RET.F32_RET.F32_RET,
+                              BIND.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.F32_ARG.S32_ARG.F32_RET.F32_RET.F32_RET,
                               {ffi::Traits::kCmdBufferCompatible});
 XLA_FFI_DEFINE_HANDLER_SYMBOL(dno_mlp_wgrad, wgrad, BIND.F32_ARG.F32_ARG.S32_ARG.F32_RET.F32_RET,
                               {ffi::Traits::kCmdBufferCompatible});

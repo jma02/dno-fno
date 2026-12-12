@@ -333,7 +333,8 @@ def test_duplicate_filter_depths_preserve_predictions_and_parameter_gradients() 
     )
 
     def loss(p: dict[str, Any], targets: jax.Array, rows: jax.Array | None) -> jax.Array:
-        return component(p, inputs[..., 0], inputs[..., 1], targets, depth, jnp.ones(16), filter_rows=rows)[0]
+        filters = None if rows is None else trainer.batch_depth_filters(model, p, depth, nx, rows, fused=False)
+        return component(p, inputs[..., 0], inputs[..., 1], targets, depth, jnp.ones(16), prepared_filters=filters)[0]
 
     assert loss(params, ref, packed) < 1e-6
     evaluate = jax.jit(jax.value_and_grad(loss))

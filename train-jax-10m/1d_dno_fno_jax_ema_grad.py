@@ -321,6 +321,21 @@ def depth_filters(
             filters("m_inner", model.n_blocks - model.nested_blocks) if model.nested_blocks else None)
 
 
+def batch_depth_filters(
+    model: CraigSulemDNO | FNO1d | MLP1d, params: FlatParams, depth: jax.Array, nx: int, filter_rows: jax.Array,
+    *, fused: bool,
+) -> DepthFilters | None:
+    if not isinstance(model, CraigSulemDNO):
+        return None
+    if not filter_rows.shape[-1]:
+        return depth_filters(model, params, depth, nx, fused=fused)
+    # Each shard carries its representative row IDs followed by a lookup in original batch order.
+    rows = filter_rows[0]
+    representatives, inverse = rows[:-depth.shape[0]], rows[-depth.shape[0]:]
+    filters = depth_filters(model, params, depth[representatives], nx, fused=fused, valid_depths=jnp.max(inverse) + 1)
+    return jax.tree.map(lambda x: x[inverse], filters)
+
+
 def build_apply_model(
     model: CraigSulemDNO | FNO1d | MLP1d, fused_multiplier: bool = False,
 ) -> Callable[..., Any]:
@@ -397,20 +412,12 @@ def build_loss_functions(
         family: jax.Array,
         *,
         row_weight: jax.Array | None = None,
-        filter_rows: jax.Array | None = None,
+        prepared_filters: DepthFilters | None = None,
         collect_family_metrics: bool = False,
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, tuple[jax.Array, ...]]:
         eta, xi, gxi, batch_depth = map(training_dtype, (eta, xi, gxi, batch_depth))
         batch_targets = norm_targets_jax(gxi)
-        predict = apply_model
-        if cs_model is not None and filter_rows is not None and filter_rows.shape[-1]:
-            # Each shard carries its representative row IDs followed by a lookup in original batch order.
-            rows = filter_rows[0]
-            representatives, inverse = rows[:-eta.shape[0]], rows[-eta.shape[0]:]
-            # The fused kernels skip the padded representative slots past the batch's distinct depths.
-            filters = depth_filters(cs_model, current_params, batch_depth[representatives], nx,
-                                    fused=args.cs_fused_multiplier, valid_depths=jnp.max(inverse) + 1)
-            predict = partial(apply_model, prepared_filters=jax.tree.map(lambda x: x[inverse], filters))
+        predict = apply_model if prepared_filters is None else partial(apply_model, prepared_filters=prepared_filters)
         predictions, baseline = predict(
             {"params": current_params}, norm_inputs_jax(eta, xi), batch_depth, return_baseline=True,
         )
@@ -785,20 +792,33 @@ def main() -> None:
         rollout_scheduled: bool,
         hadamard_scheduled: bool,
     ) -> tuple[WeightEMATrainState, jax.Array, dict[str, jax.Array]]:
-        rollout_batch = None
-        if args.rollout_training_weight > 0:
-            n_rollout = min(args.rollout_training_microbatch // n_devices, eta.shape[0])
-            rollout_depth = batch_depth[:n_rollout]
-            source_fields = (eta[:n_rollout], xi[:n_rollout], gxi[:n_rollout])
-
-            def generate_rollout_batch(_: None) -> tuple[jax.Array, ...]:
-                frozen_params = jax.tree_util.tree_map(jax.lax.stop_gradient, current_state.params)
+        def compute_training_loss(
+            current_params: FlatParams,
+        ) -> tuple[jax.Array, dict[str, jax.Array]]:
+            # Only the trajectory is detached. Both losses differentiate the same filter evaluation.
+            filters = batch_depth_filters(model, current_params, training_dtype(batch_depth), nx, filter_rows,
+                                          fused=args.cs_fused_multiplier)
+            data_loss, mode_loss, tangent_loss, mechanism_loss, tangent_fraction, full_l2_loss, _ = compute_loss_components(
+                current_params, eta, xi, gxi, batch_depth, family, row_weight=row_weight,
+                prepared_filters=filters,
+            )
+            physics_loss = jnp.asarray(0.0, dtype=training_dtype)
+            mode_weight = args.mode_balanced_weight * jnp.minimum(
+                jnp.asarray(current_state.step, dtype=training_dtype)
+                / max(args.mode_balanced_warmup_steps, 1),
+                1.0,
+            )
+            metrics: dict[str, jax.Array] = {
+                "train_l2_loss": full_l2_loss, "train_data_loss": data_loss,
+            }
+            if rollout_scheduled:
+                n_rollout = min(args.rollout_training_microbatch // n_devices, eta.shape[0])
+                rollout_depth = batch_depth[:n_rollout]
+                source_fields = (eta[:n_rollout], xi[:n_rollout], gxi[:n_rollout])
+                rollout_filters = jax.tree.map(lambda x: x[:n_rollout], filters)
+                frozen_params = jax.tree.map(jax.lax.stop_gradient, current_params)
+                frozen_filters = jax.tree.map(jax.lax.stop_gradient, rollout_filters)
                 depth = jnp.exp(rollout_depth.astype(jnp.float64))
-                frozen_filters = (
-                    depth_filters(model, frozen_params, training_dtype(rollout_depth), nx,
-                                  fused=args.cs_fused_multiplier)
-                    if isinstance(model, CraigSulemDNO) else None
-                )
 
                 def predict_frozen(eta_phys: jax.Array, xi_phys: jax.Array) -> jax.Array:
                     prediction = apply_model(
@@ -840,44 +860,21 @@ def main() -> None:
                 )
                 valid &= jnp.all(jnp.isfinite(jnp.stack(generated_fields)), axis=(0, 2))
                 valid &= jnp.all(eta_new + depth > 0, axis=-1)
-                fields = tuple(
-                    jax.lax.stop_gradient(cast(jax.Array, jnp.where(valid[:, None], generated, original)))
+                eta_sub, xi_sub, target_sub = (
+                    jax.lax.stop_gradient(jnp.where(valid[:, None], generated, original))
                     for generated, original in zip(generated_fields, source_fields)
                 )
-                return *fields, jnp.mean(valid.astype(jnp.float32))
-
-            rollout_fields = jax.lax.cond(
-                rollout_scheduled, generate_rollout_batch,
-                lambda _: (*map(jax.lax.stop_gradient, source_fields), jnp.float32(0.0)), None,
-            )
-            rollout_batch = (
-                rollout_scheduled, rollout_depth, family[:n_rollout], row_weight[:n_rollout], *rollout_fields,
-            )
-
-        def compute_training_loss(
-            current_params: FlatParams,
-        ) -> tuple[jax.Array, dict[str, jax.Array]]:
-            data_loss, mode_loss, tangent_loss, mechanism_loss, tangent_fraction, full_l2_loss, _ = compute_loss_components(
-                current_params, eta, xi, gxi, batch_depth, family, row_weight=row_weight, filter_rows=filter_rows,
-            )
-            physics_loss = jnp.asarray(0.0, dtype=training_dtype)
-            mode_weight = args.mode_balanced_weight * jnp.minimum(
-                jnp.asarray(current_state.step, dtype=training_dtype)
-                / max(args.mode_balanced_warmup_steps, 1),
-                1.0,
-            )
-            metrics: dict[str, jax.Array] = {
-                "train_l2_loss": full_l2_loss, "train_data_loss": data_loss,
-            }
-            if rollout_batch is not None:
-                scheduled, depth_sub, family_sub, weight_sub, eta_sub, xi_sub, target_sub, valid_fraction = rollout_batch
-                rollout_loss, rollout_mode_loss, rollout_tangent_loss, rollout_mechanism_loss = jax.lax.cond(
-                    scheduled,
-                    lambda p: tuple(map(jnp.float64, compute_loss_components(
-                        p, eta_sub, xi_sub, target_sub, depth_sub, family_sub, row_weight=weight_sub,
-                    )[:4])),
-                    lambda _: (jnp.float64(0.0),) * 4, current_params,
+                valid_fraction = jnp.mean(valid.astype(jnp.float32))
+                rollout_loss, rollout_mode_loss, rollout_tangent_loss, rollout_mechanism_loss = map(
+                    jnp.float64, compute_loss_components(
+                        current_params, eta_sub, xi_sub, target_sub, rollout_depth, family[:n_rollout],
+                        row_weight=row_weight[:n_rollout], prepared_filters=rollout_filters,
+                    )[:4],
                 )
+            else:
+                valid_fraction = jnp.float32(0.0)
+                rollout_loss = rollout_mode_loss = rollout_tangent_loss = rollout_mechanism_loss = jnp.float64(0.0)
+            if args.rollout_training_weight > 0:
                 rollout_weight = args.rollout_training_weight * (
                     jnp.clip(
                         (current_state.step - (args.rollout_training_start_epoch - 1) * train_steps_per_epoch)
@@ -895,7 +892,7 @@ def main() -> None:
                     rollout_mode_balanced_loss=rollout_mode_loss,
                     rollout_translation_tangent_loss=rollout_tangent_loss,
                     rollout_phase_mechanism_loss=rollout_mechanism_loss,
-                    rollout_active=jnp.float32(scheduled), rollout_weight=rollout_weight * scheduled,
+                    rollout_active=jnp.float32(rollout_scheduled), rollout_weight=rollout_weight * rollout_scheduled,
                 )
             if args.mode_balanced_weight > 0.0:
                 physics_loss += mode_weight * mode_loss
@@ -968,6 +965,7 @@ def main() -> None:
         gxi: jax.Array,
         batch_depth: jax.Array,
         family: jax.Array,
+        filter_rows: jax.Array,
         *,
         run_hadamard: bool,
     ) -> jax.Array:
@@ -977,8 +975,10 @@ def main() -> None:
                 jax.random.fold_in(jax.random.fold_in(rng_key, batch_index), jax.lax.axis_index("batch")),
                 current_params, eta, xi, batch_depth,
             ))
+        filters = batch_depth_filters(model, current_params, training_dtype(batch_depth), nx, filter_rows,
+                                      fused=args.cs_fused_multiplier)
         data_loss, mode_loss, tangent_loss, mechanism_loss, tangent_fraction, full_l2_loss, family_metrics = compute_loss_components(
-            current_params, eta, xi, gxi, batch_depth, family, collect_family_metrics=True,
+            current_params, eta, xi, gxi, batch_depth, family, prepared_filters=filters, collect_family_metrics=True,
         )
         return jnp.stack(jax.lax.pmean(
             (data_loss, mode_loss, tangent_loss, hadamard_loss, tangent_fraction, full_l2_loss, mechanism_loss, *family_metrics),
@@ -990,7 +990,7 @@ def main() -> None:
             shard_map(
                 partial(eval_step, run_hadamard=run_hadamard),
                 mesh=mesh,
-                in_specs=(P(), P(), P(), partition, partition, partition, partition, partition),
+                in_specs=(P(), P(), P(), partition, partition, partition, partition, partition, partition),
                 out_specs=P(),
                 check_rep=False,
             )
@@ -1061,9 +1061,6 @@ def main() -> None:
             device_count=n_devices,
         ):
             batch = (eta, xi, gxi, depth, family_ids[rows], row_weights[rows])
-            if rng is None:
-                yield batch
-                continue
             clip = model.h_clip_max if isinstance(model, CraigSulemDNO) and model.mult_layers > 1 else None
             yield (*batch, pack_filter_rows(depth, n_devices, clip))
 
@@ -1078,7 +1075,7 @@ def main() -> None:
         val_batch_losses: list[np.ndarray] = []
         val_batch_sizes: list[int] = []
         pending_val_losses: list[jax.Array] = []
-        for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b, _) in enumerate(
+        for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b, _, filter_rows) in enumerate(
             device_prefetch(host_batches(val_indices, None), sharding=data_sharding)
         ):
             val_batch_sizes.append(int(eta_b.shape[0]))
@@ -1088,7 +1085,7 @@ def main() -> None:
             ]
             batch_val_losses = compiled_eval_step(
                 current_params, validation_rng, batch_index,
-                eta_b, xi_b, gxi_b, depth_b, family_b,
+                eta_b, xi_b, gxi_b, depth_b, family_b, filter_rows,
             )
             pending_val_losses.append(batch_val_losses)
             if len(pending_val_losses) == args.metric_interval:
