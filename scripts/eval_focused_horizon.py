@@ -6,6 +6,9 @@ run on a GPU:
     uv run --no-sync temp-paper-plots/held_out_errors.py --family focused
     uv run --no-sync temp-paper-plots/held_out_profiles.py --family focused --plot-only
 
+Use --optimized for the runtime figure: score the timed, unpadded M1-M6 implementations
+against the same pad-8 M6 reference, separately from the pad-8 truncation study.
+
 The shared horizon ends one saved frame before the first M6 failure. The second comparison
 uses the highest sampled M6 crest within each uninterrupted valid prefix, not a peak of the
 prediction, and not necessarily the imposed linear focus. Neither endpoint uses model errors.
@@ -44,6 +47,7 @@ OUT = ROOT / "outputs/focused_horizon_32"
 TAG = "s004_c45_had0_normuon_fb_d384_e10_f32"
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--reference-only", action="store_true", help="Build the shortened panel without running predictors.")
+parser.add_argument("--optimized", action="store_true", help="Score the batch-one CUDA classical solvers used for timing.")
 args = parser.parse_args()
 cfg = HELD_OUT_FAMILY_CONFIGS["focused"]
 nx, length = 1024, 2 * np.pi
@@ -118,7 +122,7 @@ print(f"All {len(ics)} references valid to {times[end]:g}; highest valid crests 
 if args.reference_only:
     sys.exit(0)
 
-# Use the paper model and pad-8 classical methods from the same frame-zero states, once for both scores.
+# Use the same frame-zero states and one rollout per method for both scores.
 grid = jnp.asarray(times[:max(end, int(peak.max()))+1])
 h = jnp.asarray(depths)
 initial = ti.State(jnp.asarray(fields["eta"][0]), jnp.asarray(fields["xi"][0]))
@@ -126,17 +130,21 @@ hero = pad_trunk(load_run(ROOT / f"outputs/c27_nested_b16_{TAG}", checkpoint="be
                           checkpoint_dir=ROOT / f"outputs/jonswap_slope_panel_20261114/{TAG}_ckpts/epoch10"))
 
 
-@jax.jit
-def predict(state: ti.State, depth: jax.Array) -> jax.Array:
-    p = ti.make_solver_params(nx, length, depth[:, None], dno_order=1, pad_factor=1, filter_fraction=cfg.filter_fraction)
-    saved = partial(classical_hat, k=p.k[:513], g0=p.g0[..., :513], nx=nx, order=1, pad_factor=1,
+@partial(jax.jit, static_argnames=("method",))
+def predict(state: ti.State, depth: jax.Array, method: str) -> jax.Array:
+    order = 1 if method == "hero" else int(method)
+    p = ti.make_solver_params(nx, length, depth[:, None], dno_order=order, pad_factor=1, filter_fraction=cfg.filter_fraction)
+    saved = partial(classical_hat, k=p.k[:513], g0=p.g0[..., :513], nx=nx, order=order, pad_factor=1,
                     backend="interleaved_cufftdx", precision="fp64")
+    network = hero_network(hero, jnp.log(depth)) if method == "hero" else None
     return optimized_rollout(state, grid, params=p, substeps=cfg.substeps, predict_hat=saved,
-                             network=hero_network(hero, jnp.log(depth)), nnet=64)["eta"][:, 0]
+                             network=network, nnet=64)["eta"][:, 0]
 
 
-for method in ("hero", "3", "1", "2", "4", "5"):
-    folder = OUT / (TAG if method == "hero" else "classical")
+classical = "classical_optimized" if args.optimized else "classical"
+methods = ("hero", "3", "1", "2", "4", "5") + (("6",) if args.optimized else ())
+for method in methods:
+    folder = OUT / (TAG if method == "hero" else classical)
     folder.mkdir(exist_ok=True)
     path = folder / "focused.json"
     scores: dict[str, Any] = json.loads(path.read_text()) if path.exists() else dict(
@@ -144,10 +152,11 @@ for method in ("hero", "3", "1", "2", "4", "5"):
     if method in scores["orders"]:
         continue
     tic = time.monotonic()
-    if method == "hero":
-        eta = np.stack([np.asarray(predict(ti.State(initial.eta[i:i+1], initial.xi[i:i+1]), h[i:i+1]))
+    if method == "hero" or args.optimized:
+        eta = np.stack([np.asarray(predict(ti.State(initial.eta[i:i+1], initial.xi[i:i+1]), h[i:i+1], method))
                         for i in ids], axis=1)
-        np.save(OUT / TAG / "eta.npy", eta)
+        if method == "hero":
+            np.save(OUT / TAG / "eta.npy", eta)
     else:
         params = ti.make_solver_params(nx, length, h[:, None], dno_order=int(method), pad_factor=8,
                                        filter_fraction=cfg.filter_fraction)

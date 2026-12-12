@@ -39,7 +39,7 @@ from scripts.benchmark_classical import classical_hat  # noqa: E402
 from scripts.benchmark_cufft_library import graph_fft  # noqa: E402
 from scripts.classical_optimized import HERO, hero_network, optimized_rollout, pad_trunk  # noqa: E402
 from scripts.benchmark_surrogate_rhs import physical_from_spectral, rhs_nonlinear_if_spectral, rollout_if_trial, shared_m1_hat  # noqa: E402
-from solver.evals.eval_suite import FAMILY_CONFIGS  # noqa: E402
+from solver.evals.eval_suite import FAMILY_CONFIGS, HELD_OUT_FAMILY_CONFIGS  # noqa: E402
 from solver.evals.model_rollout import Predictor, build_predict_gxi_batched, load_run, rollout_surrogate  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
 
@@ -141,13 +141,15 @@ def check_exclusive_gpu(enabled: bool) -> None:
 
 
 if __name__ == "__main__":
+    configs = FAMILY_CONFIGS | HELD_OUT_FAMILY_CONFIGS
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--matmul-precision", choices=("default", "highest"), default="default",
                         help="Precision for both cached multipliers and runtime matrix products.")
-    parser.add_argument("--families", nargs="+", choices=FAMILY_CONFIGS, default=list(FAMILY_CONFIGS))
+    parser.add_argument("--families", nargs="+", choices=configs, default=list(FAMILY_CONFIGS))
     parser.add_argument("--steps", type=int, default=0, help="0 uses each family's full saved trajectory.")
     parser.add_argument("--trajectories", type=Path, help="Directory of <family>_trajs.npz to time instead of the saved test cohort;"
                         " substeps follow its frame spacing.")
+    parser.add_argument("--case-index", type=int, default=0, help="Zero-based first case in the trajectory archive.")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--batch-size", type=int, choices=range(1, 33), default=1)
     parser.add_argument("--require-idle-gpu", action="store_true", help="Exit 75 if another process uses the selected GPU before or during timings.")
@@ -185,6 +187,11 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=ROOT / "outputs/single_rollout_timing_20260923.json")
     args = parser.parse_args()
     jax.config.update("jax_default_matmul_precision", args.matmul_precision)
+    if not args.trajectories and any(family in HELD_OUT_FAMILY_CONFIGS for family in args.families):
+        parser.error("held-out families require --trajectories")
+    if args.case_index < 0:
+        parser.error("case-index must be nonnegative")
+    cases = slice(args.case_index, args.case_index + args.batch_size)
     if args.steps < 0 or args.repeats < 1 or args.pad_factor < 1:
         parser.error("steps must be nonnegative; repeats and pad-factor must be positive")
     if args.unroll_substeps < 1:
@@ -255,22 +262,24 @@ if __name__ == "__main__":
         "families": {},
     }
     for family in args.families:
-        cfg = FAMILY_CONFIGS[family]
+        cfg = configs[family]
         if args.steps and (args.steps % cfg.substeps or args.steps * 0.01 > cfg.tmax):
             parser.error("steps must fit the saved trajectory and be divisible by the family's substeps")
         source = (args.trajectories / f"{family}_trajs.npz" if args.trajectories else
                   next(RUNS["full"].glob(f"eval_best_current_test_stratified_n32*/{family}_trajs.npz")))
         with np.load(source) as saved:
             cfg = replace(cfg, substeps=round(float(saved["times"][1] - saved["times"][0]) / 0.01))
-            if len(saved["simulation_ids"]) < args.batch_size:
-                parser.error(f"{family} has fewer than {args.batch_size} saved cases")
+            if len(saved["simulation_ids"]) < cases.stop:
+                parser.error(f"{family} does not have {args.batch_size} cases starting at index {args.case_index}")
             frames = args.steps // cfg.substeps + 1 if args.steps else len(saved["times"])
+            if frames > len(saved["times"]):
+                parser.error(f"{family} archive ends before the requested {args.steps} steps")
             times = jnp.asarray(saved["times"][:frames])
-            initial = ti.State(jnp.asarray(saved["truth_eta"][0, :args.batch_size]),
-                               jnp.asarray(saved["truth_xi"][0, :args.batch_size]))
-            depth = jnp.asarray(saved["depths"][:args.batch_size])
-            simulation_ids = saved["simulation_ids"][:args.batch_size].tolist()
-            saved_reference = {key: saved[f"truth_{key}"][:frames, :args.batch_size]
+            initial = ti.State(jnp.asarray(saved["truth_eta"][0, cases]),
+                               jnp.asarray(saved["truth_xi"][0, cases]))
+            depth = jnp.asarray(saved["depths"][cases])
+            simulation_ids = saved["simulation_ids"][cases].tolist()
+            saved_reference = {key: saved[f"truth_{key}"][:frames, cases]
                                for key in ("eta", "xi", "gxi")}
         records: dict[str, dict[str, Any]] = {}
         report["families"][family] = {
