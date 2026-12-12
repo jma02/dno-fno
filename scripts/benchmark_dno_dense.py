@@ -251,7 +251,7 @@ def trunk_head(
     return h1, spectrum_input
 
 
-def pack_tail_weights(w_mix: jax.Array, w_head: jax.Array) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
+def pack_tail_weights(w_mix: jax.Array, w_head: jax.Array | np.ndarray) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
     """Exact FP16 copies of the TF32-rounded mix [W, W] and head [W, B] weights for the CUDA tail (W % 32 == 0).
 
     Each 8-column tile's B fragments (k = 8s + t and 8s + t + 4 for lane 4 gi + t) are stored lane-contiguous in

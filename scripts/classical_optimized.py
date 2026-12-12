@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 import ctypes
 from functools import cache, partial
 import os
@@ -78,7 +78,8 @@ def pad_trunk(loaded: Any) -> Any:
     rows, columns, both = ((0, pad), (0, 0)), ((0, 0), (0, pad)), ((0, pad), (0, pad))
     widths = {"eta_feat_proj": columns, "eta_context_in": rows, "eta_context_expand": columns, "eta_feat_mix": both}
     params = {name: ({"kernel": jnp.pad(value["kernel"], widths[name])} if name in widths else
-                     {**value, "phi_proj": {"kernel": jnp.pad(value["phi_proj"]["kernel"], rows)}} if "phi_proj" in value else value)
+                     {**value, "phi_proj": {"kernel": jnp.pad(value["phi_proj"]["kernel"], rows)}}
+                     if name.startswith("cs_block_") and "phi_proj" in value else value)
               for name, value in loaded.params.items()}
     return loaded._replace(model=loaded.model.clone(width=2 * channels), params=params)
 
@@ -92,22 +93,31 @@ def hero_network(loaded: Any, log_depth: jax.Array) -> tuple[jax.Array, ...]:
     from flax import linen as nn
 
     from scripts.benchmark_dno_dense import pack_tail_weights
-    from scripts.benchmark_dno_fusion import DepthAwareMultiplier
+    from dno_net_v2 import DepthAwareMultiplier, spline_filters
 
     model, params, nx = loaded.model, loaded.params, 1024
     k = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float32)
     ops = jnp.stack((1j * k, -(k ** 2), jnp.sqrt(k), -1j * jnp.sign(k))).astype(jnp.complex64)
     log_h = jnp.minimum(log_depth.astype(jnp.float32).reshape(-1, 1), jnp.log(model.h_clip_max))
-    multiplier = DepthAwareMultiplier(model.latent, model.domain_length, model.h_clip_max, model.mult_hidden, model.mult_layers,
-                                      model.mult_residual, model.mult_scaled_inputs, model.mult_depth_film)
     ordinary = model.n_blocks - model.nested_blocks
     # The depth tables are computed once per case, so full-precision GEMMs cost nothing per step; XLA's default TF32
     # GEMMs put errors into the multipliers as large as the model's own Tanaka error (experiments-2026-12-04.md, 23:04).
     with jax.default_matmul_precision("highest"):
-        filters = jnp.concatenate([multiplier.apply({"params": params[f"cs_block_{i}"]["m_shared"]}, log_h,
-                                                    nx // 2 + 1) for i in range(model.n_blocks)], axis=-1)[0].T
-        inner = jnp.concatenate([multiplier.apply({"params": params[f"cs_block_{i}"]["m_inner"]}, log_h, nx // 2 + 1)
-                                 for i in range(ordinary, model.n_blocks)], axis=-1)[0].T
+        if model.depth_tables:
+            bank = spline_filters(params["depth_tables"], log_h, model.h_clip_max)[0].T
+            filters, inner = jnp.split(bank, [model.n_blocks * model.latent], axis=0)
+        else:
+            multiplier = DepthAwareMultiplier(model.latent, model.domain_length, model.h_clip_max, model.mult_hidden,
+                                              model.mult_layers, model.mult_residual, model.mult_scaled_inputs,
+                                              model.mult_depth_film)
+
+            def channels(name: str, start: int) -> jax.Array:
+                return jnp.concatenate([
+                    cast(jax.Array, multiplier.apply({"params": params[f"cs_block_{i}"][name]}, log_h, nx // 2 + 1))
+                    for i in range(start, model.n_blocks)
+                ], axis=-1)[0].T
+
+            filters, inner = channels("m_shared", 0), channels("m_inner", ordinary)
         context_k, context_log_h = jnp.broadcast_arrays(k[None, :], log_h)
         conditioning = jnp.stack((jnp.log1p(context_k), context_log_h, jnp.tanh(jnp.exp(context_log_h) * context_k)),
                                  axis=-1)

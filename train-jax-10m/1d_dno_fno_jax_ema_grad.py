@@ -53,7 +53,7 @@ from hadamard_shape_regularizer import compute_hadamard_loss  # noqa: E402
 from translation_tangent_regularizer import compute_phase_mechanism_loss, compute_translation_tangent_loss  # noqa: E402
 from mode_balanced_regularizer import compute_mode_balanced_loss  # noqa: E402
 
-from dno_net_v2 import CraigSulemBlock, CraigSulemDNO, DepthAwareMultiplier, multiplier_features  # noqa: E402
+from dno_net_v2 import CraigSulemBlock, CraigSulemDNO, DepthAwareMultiplier, multiplier_features, spline_filters  # noqa: E402
 from fno1d import FNO1d, MLP1d  # noqa: E402
 from fused_multiplier import fused_multipliers, register as register_fused_multiplier  # noqa: E402
 from checkpoint_util import (  # noqa: E402
@@ -106,6 +106,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cs_mult_depth_film", action="store_true",
                         help="Depth FiLM in the multiplier MLP: a log-h embedding scales and shifts every hidden "
                         "layer's pre-activation (zero-initialized).")
+    parser.add_argument("--cs_depth_tables", action="store_true",
+                        help="Replace the multiplier MLPs with 129 learned filter tables blended by cubic splines in log h.")
     parser.add_argument("--cs_fused_multiplier", action="store_true",
                         help="Run the multiplier MLPs through the fused CUDA kernels in fused_multiplier.cu "
                         "(residual, width 320, 4 branches, no FiLM).")
@@ -298,6 +300,10 @@ def depth_filters(
     model: CraigSulemDNO, params: dict[str, Any], depth: jax.Array, nx: int, *, fused: bool = False,
     valid_depths: jax.Array | None = None,
 ) -> DepthFilters:
+    if model.depth_tables:
+        bank = spline_filters(params["depth_tables"], depth, model.h_clip_max)
+        shared = model.n_blocks * model.latent
+        return bank[..., :shared], bank[..., shared:] if model.nested_blocks else None
     log_depth = jnp.minimum(depth, jnp.log(model.h_clip_max))
     n_freq = nx // 2 + 1
     if fused:
@@ -553,6 +559,8 @@ def main() -> None:
     schedule_epochs = args.schedule_epochs or args.epochs
     if args.model in ("cs_dno", "mlp") and args.norm != "scale":
         parser.error("CS residual normalization requires --norm scale")
+    if args.cs_depth_tables and (args.model != "cs_dno" or args.cs_fused_multiplier):
+        parser.error("--cs_depth_tables requires cs_dno without --cs_fused_multiplier")
     start_time = perf_counter()
 
     training_dtype = jnp.float32
@@ -681,6 +689,7 @@ def main() -> None:
             mult_residual=args.cs_mult_residual,
             mult_scaled_inputs=args.cs_mult_scaled_inputs,
             mult_depth_film=args.cs_mult_depth_film,
+            depth_tables=args.cs_depth_tables,
             context_hidden=args.cs_context_hidden,
             domain_length=domain_length,
             xi_scale=xi_scale,

@@ -8,11 +8,32 @@ starts it at order eta^2, one order above the analytic G0+G1.
 """
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 from flax import linen as nn
 
 LOG_DEPTH_SCALE = 5.0  # log h runs from about -4.8 (shallowest JONSWAP/TMA depth, ~0.008) to log(h_clip_max) = 1.6
 FILM_EMBED = 32  # Width of the depth embedding behind the multiplier networks' FiLM layers.
+TABLE_MIN_DEPTH = 0.008
+TABLE_COUNT = 129
+
+
+def spline_filters(tables: jax.Array, log_depth: jax.Array, h_clip_max: float) -> jax.Array:
+    """Evaluate four local cubic B-spline coefficients per depth, in shared then inner branch order."""
+    last = tables.shape[0] - 1
+    lo, hi = jnp.log(TABLE_MIN_DEPTH), jnp.log(h_clip_max)
+    x = jnp.clip((log_depth.reshape(-1, 1) - lo) * (last / (hi - lo)), 0, last)
+    # Not-a-knot interpolation omits the second and penultimate grid points.
+    knots = jnp.array([0] * 4 + list(range(2, last - 1)) + [last] * 4, dtype=x.dtype)
+    first = jnp.clip(jnp.floor(x).astype(jnp.int32) - 1, 0, last - 3)
+    weights = jnp.ones_like(x)
+    for degree in range(1, 4):
+        i = first + 4 - degree + jnp.arange(degree)
+        right = (x - knots[i]) / (knots[i + degree] - knots[i])
+        weights = (jnp.pad(weights * (1 - right), ((0, 0), (0, 1)))
+                   + jnp.pad(weights * right, ((0, 0), (1, 0))))
+    local = tables[first + jnp.arange(4)]
+    return jnp.sum(weights.astype(tables.dtype)[..., None, None] * local, axis=1)
 
 
 def multiplier_features(log_h: jnp.ndarray, n_freq: int, domain_length: float, scaled_inputs: bool) -> jnp.ndarray:
@@ -82,20 +103,23 @@ class CraigSulemBlock(nn.Module):
     @nn.compact
     def __call__(
         self, eta_features: jnp.ndarray, xi_phys: jnp.ndarray, depth: jnp.ndarray, *, eta_norm: jnp.ndarray,
+        multiplier: jax.Array | None = None, inner_multiplier: jax.Array | None = None,
     ) -> jnp.ndarray:
         grid_size = eta_features.shape[1]
         n_freq = grid_size // 2 + 1
-        multiplier = DepthAwareMultiplier(
-            self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers, self.mult_residual,
-            self.mult_scaled_inputs, self.mult_depth_film, name="m_shared",
-        )(depth, n_freq)
+        if multiplier is None:
+            multiplier = DepthAwareMultiplier(
+                self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers, self.mult_residual,
+                self.mult_scaled_inputs, self.mult_depth_film, name="m_shared",
+            )(depth, n_freq)
         xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward")
         filtered_xi = jnp.fft.irfft(multiplier * xi_hat[..., None], n=grid_size, axis=1, norm="forward")
         if self.nested:
-            inner_multiplier = DepthAwareMultiplier(
-                self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers,
-                self.mult_residual, self.mult_scaled_inputs, self.mult_depth_film, name="m_inner",
-            )(depth, n_freq)
+            if inner_multiplier is None:
+                inner_multiplier = DepthAwareMultiplier(
+                    self.n_branches, self.domain_length, self.h_clip_max, self.mult_hidden, self.mult_layers,
+                    self.mult_residual, self.mult_scaled_inputs, self.mult_depth_film, name="m_inner",
+                )(depth, n_freq)
             surface = eta_norm[..., None]
             inner_hat = jnp.fft.rfft(surface * filtered_xi, axis=1, norm="forward")
             inner_field = jnp.fft.irfft(inner_multiplier * inner_hat, n=grid_size, axis=1, norm="forward")
@@ -134,6 +158,7 @@ class CraigSulemDNO(nn.Module):
     eta_scale: float = 1.0
     target_scale: float = 1.0
     h_clip_max: float = 5.0           # Learned filters see depth clipped here; the baseline does not.
+    depth_tables: bool = False
 
     def _g0_apply(
         self, x_phys: jnp.ndarray, h: jnp.ndarray, grid_size: int,
@@ -226,7 +251,21 @@ class CraigSulemDNO(nn.Module):
         # Sum parallel correction groups; nested eta factors keep the raw training-RMS scaling.
         correction = jnp.zeros((batch_size, grid_size), dtype=xi_phys.dtype)
         nested_surface = eta_norm / self.surface_feature_scales[0]
+        bank = None
+        if self.depth_tables:
+            def init_tables(key: jax.Array, shape: tuple[int, int, int]) -> jax.Array:
+                # Start with smooth random filters. Each coefficient then trains independently.
+                log_h = jnp.linspace(jnp.log(TABLE_MIN_DEPTH), jnp.log(self.h_clip_max), shape[0])[:, None]
+                features = multiplier_features(log_h, shape[1], self.domain_length, True)
+                return features.astype(jnp.float32) @ jax.random.normal(key, (4, shape[2]), dtype=jnp.float32)
+
+            shape = (TABLE_COUNT, grid_size // 2 + 1, (self.n_blocks + self.nested_blocks) * self.latent)
+            tables = self.param("depth_tables", init_tables, shape)
+            bank = spline_filters(tables, clipped_log_depth, self.h_clip_max)
         for block_idx in range(self.n_blocks):
+            nested = block_idx >= self.n_blocks - self.nested_blocks
+            start = block_idx * self.latent
+            inner = start + self.nested_blocks * self.latent
             correction = correction + CraigSulemBlock(
                 n_branches=self.latent,
                 domain_length=self.domain_length,
@@ -236,9 +275,11 @@ class CraigSulemDNO(nn.Module):
                 mult_residual=self.mult_residual,
                 mult_scaled_inputs=self.mult_scaled_inputs,
                 mult_depth_film=self.mult_depth_film,
-                nested=block_idx >= self.n_blocks - self.nested_blocks,
+                nested=nested,
                 name=f"cs_block_{block_idx}",
-            )(eta_features, xi_phys, clipped_log_depth, eta_norm=nested_surface)
+            )(eta_features, xi_phys, clipped_log_depth, eta_norm=nested_surface,
+              multiplier=bank[..., start:start + self.latent] if bank is not None else None,
+              inner_multiplier=bank[..., inner:inner + self.latent] if bank is not None and nested else None)
 
         # Divide by sqrt(total branches), then convert to the target's normalized units.
         correction = correction / float(self.n_blocks * self.latent) ** 0.5
