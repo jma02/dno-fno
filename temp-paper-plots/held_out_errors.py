@@ -17,7 +17,8 @@ from style import BLUE, GRID, INK_2, TEXT_WIDTH, plt  # noqa: E402
 
 TAG = "s004_c45_had0_normuon_fb_d384_e10_f32"
 PANELS = {"hump": "hump_shallow_test_panel_32_T200", "focused": "focused_test_panel_32_T200"}
-ORDER_GRAYS = {"1": "#d4d3cc", "2": "#b3b2aa", "3": "#8f8e86", "4": "#6b6a63", "5": "#474641", "6": "#1f1f1c"}
+# M6 is the reference operator (only its padding differs), so it matches the reference to ~1e-12 and is left out.
+ORDER_GRAYS = {"1": "#d4d3cc", "2": "#b3b2aa", "3": "#8f8e86", "4": "#6b6a63", "5": "#2e2d29"}
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--family", default="hump", choices=["hump", "focused"])
