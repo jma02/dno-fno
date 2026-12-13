@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 from matplotlib import patheffects
 from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
 from matplotlib.ticker import FixedLocator, LogLocator, NullLocator
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,7 +51,7 @@ for sweep, draw in SWEEPS:
     record = {**json.loads((sweep / "classical/jonswap_tma.json").read_text())["orders"],
               **json.loads((sweep / MODEL / "jonswap_tma.json").read_text())["orders"]}
     for name, values in errors.items():
-        values.append(100 * np.asarray([np.inf if e is None else e for e in record[name]["terminal_eta_errors"]]))
+        values.append(np.asarray([np.inf if e is None else e for e in record[name]["terminal_eta_errors"]]))
 level, direction, sea = map(np.concatenate, (level, direction, sea))
 slope = np.asarray(slope)
 errors = {name: np.concatenate(values) for name, values in errors.items()}
@@ -89,7 +90,7 @@ for (top, bottom), (title, members) in zip(axes.T, columns, strict=True):
     bottom.axhline(1, color=AXIS, ls="--", lw=0.8, zorder=1)
 axes[0, 0].set_xlim(0.018, 0.09)
 axes[1, 0].xaxis.set_major_locator(FixedLocator([0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09]))
-axes[0, 0].set_ylabel(r"median error of $\eta$ at $T = 200$ (%)")
+axes[0, 0].set_ylabel(r"median relative error of $\eta$ at $T = 200$")
 axes[1, 0].set_ylabel(r"model error / $M = 3$ error")
 fig.supxlabel(r"per-direction RMS slope $s$", fontsize=8.5, y=0.015)
 fig.legend(handles=[
@@ -97,7 +98,7 @@ fig.legend(handles=[
     Line2D([], [], color=BLUE, lw=1.5, marker="*", ms=8, mec="white", mew=0.5, label=r"learned surrogate $G_\theta$"),
     Line2D([], [], color=BLUE, alpha=0.3, lw=0.7, marker="o", ms=2, label="one sea"),
     Line2D([], [], color=INK, lw=1.4, label="median ratio"),
-    plt.Rectangle((0, 0), 1, 1, color=GRID, alpha=0.7, lw=0, label="training range of $s$"),
+    Rectangle((0, 0), 1, 1, color=GRID, alpha=0.7, lw=0, label="training range of $s$"),
 ], loc="upper center", ncol=5, bbox_to_anchor=(0.5, 0.995), handlelength=2.2, columnspacing=1.5)
 out = Path(__file__).resolve().parent / "jonswap-steepness"
 for extension in ("pdf", "png"):

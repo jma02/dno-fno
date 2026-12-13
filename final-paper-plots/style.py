@@ -13,6 +13,15 @@ INK, INK_2, MUTED = "#0b0b0b", "#52514e", "#898781"
 AXIS, GRID = "#c3c2b7", "#e1e0d9"
 BLUE, ORANGE, AQUA, VIOLET = "#2a78d6", "#eb6834", "#1baf7a", "#6250d6"
 
+
+def error_label(value: float) -> str:
+    """Two significant digits for a raw relative error, suitable for a mathtext label."""
+    if 0 < value < 0.001:
+        mantissa, exponent = f"{value:.1e}".split("e")
+        return rf"{mantissa}\times10^{{{int(exponent)}}}"
+    return f"{value:.2g}"
+
+
 plt.rcParams.update({
     "font.family": "STIXGeneral", "mathtext.fontset": "stix", "font.size": 8.5,
     "axes.titlesize": 8.5, "axes.labelsize": 8.5, "xtick.labelsize": 7.5, "ytick.labelsize": 7.5,
