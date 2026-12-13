@@ -5,6 +5,7 @@ import json
 import numpy as np
 from matplotlib import patheffects
 from matplotlib.axes import Axes
+from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.ticker import LogLocator, NullLocator
@@ -16,6 +17,8 @@ from style import (
 
 HALO = [patheffects.withStroke(linewidth=5.6, foreground="white")]
 CS = ("#949494", "#797979", "#606060", "#434343", "#272727")
+DRIFT_CS = ("#749a86", "#598872", "#38745a", "#245f48", "#124633")
+DRIFT_REFERENCE = "#898781"
 
 
 def log_axis(ax: Axes) -> None:
@@ -81,15 +84,16 @@ def histories() -> None:
         ("error-vs-time", "", r"Mean relative error in $\eta$"),
         ("hamiltonian-drift", "_energy", r"Mean relative drift $|H(t)-H(0)|\,/\,H(0)$"),
     ):
+        colors = DRIFT_CS if suffix else CS
         fig, axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
         fig.subplots_adjust(left=0.101, right=0.931, top=0.86, bottom=0.112, hspace=0.32, wspace=0.365)
         for ax, letter, (family, title) in zip(axes.flat, "abcd", FAMILIES, strict=True):
             panel_title(ax, letter, title)
             log_axis(ax)
             labels = []
-            methods = [(str(m), color) for m, color in enumerate(CS, 1)]
+            methods = [(str(m), color) for m, color in enumerate(colors, 1)]
             if suffix:
-                methods.append(("reference", RED))
+                methods.append(("reference", DRIFT_REFERENCE))
             methods.append((model, BLUE))
             for method, color in methods:
                 values = np.abs(data[f"{family}_{method}{suffix}"][1:]).mean(axis=1)
@@ -112,13 +116,16 @@ def histories() -> None:
             for (end, label, color), y in zip(ends, levels, strict=True):
                 ax.annotate(label, (times[-1], 10 ** end), xytext=(1.055, 10 ** y),
                             textcoords=("axes fraction", "data"), va="center", fontsize=13,
-                            color=GRAY if color in CS else color, annotation_clip=False,
+                            color=GRAY if color in colors else color, annotation_clip=False,
                             arrowprops=dict(arrowstyle="-", color=color, lw=1.1, shrinkA=2, shrinkB=1))
-        handles = [Line2D([], [], color=GRAY, label="Craig–Sulem series (M1–M5)"),
-                   Line2D([], [], color=BLUE, lw=3.2, label=r"Learned surrogate $G_\theta$")]
+        series = tuple(Line2D([], [], color=c) for c in colors) if suffix else Line2D([], [], color=GRAY)
+        handles = [series, Line2D([], [], color=BLUE, lw=3.2)]
+        legend = ["Craig–Sulem series (M1–M5)", r"Learned surrogate $G_\theta$"]
         if suffix:
-            handles.append(Line2D([], [], color=RED, ls="--", label="Reference (M6)"))
-        fig.legend(handles=handles, loc="upper center", ncol=len(handles), bbox_to_anchor=(0.51, 0.993))
+            handles.append(Line2D([], [], color=DRIFT_REFERENCE, ls="--"))
+            legend.append("Reference (M6)")
+        fig.legend(handles=handles, labels=legend, handler_map={tuple: HandlerTuple(ndivide=None, pad=0)},
+                   loc="upper center", ncol=len(handles), bbox_to_anchor=(0.51, 0.993))
         fig.supxlabel("Time $t$", y=0.018, fontsize=17)
         fig.supylabel(ylabel, x=0.012, y=0.49, fontsize=17)
         save(fig, name)
