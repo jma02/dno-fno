@@ -11,6 +11,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 
 from translation import translations  # noqa: E402
 from comparisons import histories, mode_shares, runtime, steepness  # noqa: E402
+from mode_balance import mode_balance_weights  # noqa: E402
 from profiles import examples, snapshots  # noqa: E402
 from style import FAMILIES, OUT  # noqa: E402
 
@@ -23,6 +24,8 @@ def gallery() -> None:
         "hamiltonian-drift": "Hamiltonian drift",
         "jonswap-steepness": "JONSWAP/TMA steepness",
         "mode_share_growth": "Changes in Fourier mode shares",
+        "mode-balance-weights-benjamin-feir": "Mode weights in a Benjamin–Feir run",
+        "mode-balance-weights-two-way-sea": "Mode weights in a two-way sea",
         "tanaka_translation": "Translation of a Tanaka wave",
         "mlp_tangent_experiment": "MLP crest shift",
         "profiles/wave-profile-examples": "Wave families",
@@ -45,4 +48,5 @@ if __name__ == "__main__":
     snapshots(True)
     snapshots(False)
     translations()
+    mode_balance_weights()
     gallery()
