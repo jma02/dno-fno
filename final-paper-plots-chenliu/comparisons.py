@@ -28,11 +28,11 @@ def log_axis(ax: Axes) -> None:
 
 
 def runtime() -> None:
-    for device, timings, classical, learned, limits, suffix in (
-        ("RTX 6000 Ada", DATA / "ada_e10_timing_T200_exact_w128", PANEL / "classical",
+    for device, timings, learned, limits, suffix in (
+        ("RTX 6000 Ada", DATA / "ada_e10_timing_T200_exact_w128",
          DATA / "ada_e10_test_panel_T200_exact_w128", (0.8, 3.8), ""),
-        ("H100", DATA / "modal_h100_timing_T200_lag_cluster", DATA / "final_paper_classical_kernel_T200_lag",
-         DATA / "modal_h100_lag_model_panel/model_panel", (0.9, 2.8), "-h100"),
+        ("H100", DATA / "modal_h100_timing_T200_exact_w128_e10",
+         DATA / "modal_h100_e10_test_panel_T200_exact_w128", (0.9, 2.8), "-h100"),
     ):
         fig, axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
         fig.subplots_adjust(left=0.103, right=0.985, top=0.86, bottom=0.112, hspace=0.32, wspace=0.21)
@@ -43,7 +43,7 @@ def runtime() -> None:
             records = timing["families"][family]["methods"]
             seconds = {"model" if k == method else k.split("_")[0]: float(np.median(v["seconds"]))
                        for k, v in records.items()}
-            series = json.loads((classical / f"{family}.json").read_text())["orders"]
+            series = json.loads((PANEL / "classical" / f"{family}.json").read_text())["orders"]
             model = json.loads((learned / f"{family}.json").read_text())["orders"]["hero"]
             orders = range(1, 6)
             results = [series[str(m)] for m in orders] + [model]
@@ -63,9 +63,7 @@ def runtime() -> None:
                             ha="right" if m == 2 else "left", color=GRAY, fontsize=14)
             ax.plot(seconds["model"], model_error, "*", color=BLUE, ms=18, mec="white", mew=0.8, zorder=4)
             ax.annotate(f"${scientific(model_error)}$", (seconds["model"], model_error),
-                        xytext=(-4, -12) if suffix else (0, -12), textcoords="offset points",
-                        ha="right" if suffix else "center",
-                        va="top", color=BLUE)
+                        xytext=(0, -12), textcoords="offset points", ha="center", va="top", color=BLUE)
         fig.legend(handles=[
             Line2D([], [], color=GRAY, marker="o", mfc="white", mew=2, ms=9, label="Craig–Sulem series"),
             Line2D([], [], color=BLUE, marker="*", ls="", ms=19, label=r"Learned surrogate $G_\theta$"),

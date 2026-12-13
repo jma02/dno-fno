@@ -1,8 +1,8 @@
 """Surface error against single-rollout runtime: learned surrogate vs Craig-Sulem orders M1-M5.
 
-Ada errors are median terminal relative L2 errors in eta over the same 32 s004 test cases per family,
-against FP64 pad-8 M6. Both scoring and timing use the epoch-10 weight EMA of s004_c45_had0_normuon_fb_d384_e10_f32.
-Runtimes use a separate reference case per family, not the 32 accuracy cases. Each x coordinate is the median
+The Ada and H100 plots report median terminal relative L2 errors in eta over the same 32 s004 test cases
+per family against FP64 pad-8 M6. Each GPU scores and times the epoch-10 weight EMA of
+s004_c45_had0_normuon_fb_d384_e10_f32. Runtimes use a separate case per family. Each x coordinate is the median
 of three synchronized warm batch-one rollouts (1024 grid points, 20,000 steps, 251 saved frames) with the
 exact 128-channel cooperative kernel or the unpadded classical kernel. The dotted line times unpadded M6.
 
@@ -16,11 +16,11 @@ The crest errors themselves use each case's own highest valid M6 crest, not the 
     uv run --no-sync scripts/eval_focused_horizon.py --optimized
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --focused
 
-H100, whose build uses the hardware tanh.approx in the network's GELU and thread-block clusters for the solver's
-stage-local exchanges; the series' trajectories match the RTX 6000 Ada's, and the model's panel is run on the H100:
+The H100 build uses tanh.approx in GELU and thread-block clusters for the solver's stage-local exchanges.
+Both plots use the same classical errors.
 
-    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_lag_cluster \
-        --classical outputs/final_paper_classical_kernel_T200_lag --model outputs/modal_h100_lag_model_panel/model_panel \
+    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_exact_w128_e10 \
+        --model outputs/modal_h100_e10_test_panel_T200_exact_w128 \
         --xlim 0.8 2.9 --output accuracy-vs-runtime-h100
 """
 import argparse
@@ -90,7 +90,8 @@ else:
     for family, title in FAMILIES:
         path, = timings.glob(f"*_{family}.json")
         panels.append((family, title, json.loads(path.read_text()), "terminal", slice(None), (0.8, 3.8)))
-    fig.supxlabel("wall-clock seconds per rollout", fontsize=8.5, y=0.015)
+    device = panels[0][2]["device"]
+    fig.supxlabel(f"wall-clock seconds per rollout on {device}", fontsize=8.5, y=0.015)
     fig.supylabel(r"median relative error of $\eta$ at dimensionless time $T = 200$", fontsize=8.5, x=0.012)
 
 labels = []

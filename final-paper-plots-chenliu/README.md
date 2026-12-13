@@ -4,8 +4,6 @@
 
 From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.py`. The build reads local data from `outputs/` and `paper-plots/plot-data.npz`. It recomputes the first-order Tanaka trajectory on CPU.
 
-The figures retain their original runs and statistics.
-
-- The Ada timing plot reports median terminal errors for the epoch-10 model. The H100 plot uses its own model evaluation and timings. The time histories report means. Wall-clock runtimes are in seconds and simulation time is dimensionless.
+- The Ada and H100 plots use the epoch-10 weight EMA. Each GPU runs the same 32 test cases per family for the surrogate's median terminal error. Both plots use the same classical errors. For runtime, each GPU runs one separate case per family three times after warmup. The plots show median wall-clock seconds to reach dimensionless time $T=200$. The time histories report means.
 - The eight snapshot figures use epoch 3. Each inset magnifies the largest pointwise gap near the worst grid point using Fourier interpolation. The panel label reports relative L² error over the full surface.
 - The Fourier bars show changes in fractional shares. The Tanaka translation plot shows a single wave compared with M6. The separate MLP plot shows the median-error example among completed cases.
