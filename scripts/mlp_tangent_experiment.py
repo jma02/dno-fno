@@ -25,7 +25,7 @@ if __name__ == "__main__":
     parser.add_argument("--gpu", default="0")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--plot-only", action="store_true")
-    parser.add_argument("--figure", type=Path, default=Path("final-paper-plots/mlp_tangent_experiment"))
+    parser.add_argument("--figure", type=Path, default=Path("temp-paper-plots/mlp_tangent_experiment"))
     args = parser.parse_args()
     destination = args.run_dir.resolve() / "tangent_experiment"
     archive_path = destination / "rollouts.npz"

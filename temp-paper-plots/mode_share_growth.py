@@ -9,15 +9,17 @@ The plots show, from the 32-case test panel, the Benjamin–Feir case and the sh
 For each family, print the weight redistributed across modes and the number
 of simulations with a mode whose share grows from under 0.01 to at least 0.05.
 
-    uv run --no-sync final-paper-plots/mode_share_growth.py
+    uv run --no-sync temp-paper-plots/mode_share_growth.py
 """
+import sys
 from pathlib import Path
 
 import numpy as np
 
-from style import BLUE, GRID, INK_2, MUTED, TEXT_WIDTH, plt
-
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "final-paper-plots"))
+from style import BLUE, GRID, INK_2, MUTED, TEXT_WIDTH, plt  # noqa: E402
+
 REFERENCE = ROOT / "outputs/test_panel_x2_32_T200"
 PANELS = (("benjamin_feir", 30, "Benjamin–Feir", 45), ("jonswap_tma", 24, "JONSWAP/TMA, shallow", 100))
 K = np.arange(1, 129)

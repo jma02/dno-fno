@@ -57,6 +57,8 @@ def translations() -> None:
     fig.legend(loc="upper center", ncols=3)
     save(fig, "tanaka_translation")
 
+
+def mlp_translation() -> None:
     with np.load(ROOT / "outputs/mlp_tanaka_tangent_20261118/tangent_experiment/rollouts.npz") as data:
         x, length = data["x"], float(data["length"])
         completed = np.flatnonzero(data["completed"])
@@ -86,4 +88,4 @@ def translations() -> None:
     crest.plot(x, moved, color=TEAL, ls="--", label="MLP moved back by $s$")
     crest.set(xlim=window, ylim=(0.25 * top, 1.04 * top), yticks=(0.025, 0.05, 0.075), xlabel="Position $x$")
     fig.legend(loc="upper center", ncols=3)
-    save(fig, "mlp_tangent_experiment")
+    save(fig, "../temp-paper-plots/chenliu/mlp_tangent_experiment")

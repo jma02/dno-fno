@@ -25,6 +25,7 @@ Both plots use the same classical errors.
 """
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -36,14 +37,14 @@ from matplotlib.ticker import LogLocator, NullLocator
 from style import AXIS, BLUE, INK_2, MUTED, TEXT_WIDTH, error_label, plt
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from scripts.held_out_figures import FOCUSED, TAG, focused_panels, runtime_samples  # noqa: E402
+
 ADA_TIMINGS = ROOT / "outputs/ada_e10_timing_T200_exact_w128"
 TEST_PANEL = ROOT / "outputs/test_panel_s004_32_T200"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
 ORDERS = range(1, 6)
 MODEL = ROOT / "outputs/ada_e10_test_panel_T200_exact_w128"
-FOCUSED = ROOT / "outputs/focused_horizon_32"
-DEPTHS = (("finite", "Finite depth"), ("deep", "Deep water"))
-
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--focused", action="store_true", help="Plot the two focused-wave depths at both evaluation times.")
 parser.add_argument("--timings", type=Path, help="Batch-one time_single_rollouts.py output directory.")
@@ -56,68 +57,42 @@ args = parser.parse_args()
 
 timings = args.timings or (FOCUSED / "ada_timings" if args.focused else ADA_TIMINGS)
 classical_dir = args.classical or (FOCUSED / "classical_optimized" if args.focused else TEST_PANEL / "classical")
-model_dir = args.model or (FOCUSED / "s004_c45_had0_normuon_fb_d384_e10_f32" if args.focused else MODEL)
+model_dir = args.model or (FOCUSED / TAG if args.focused else MODEL)
 
 fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 5.1 if args.focused else 4.6))
 fig.subplots_adjust(left=0.09, right=0.985, top=0.89 if args.focused else 0.88,
                     bottom=0.19 if args.focused else 0.1, hspace=0.42, wspace=0.2)
-panels = []
 if args.focused:
-    summary = json.loads((FOCUSED / "focused_summary.json").read_text())
-    source = summary["evaluation_source"]
-    groups = np.asarray(source["selected_parameter_group_ids"])
-    crest_times = np.array([source["cases_by_simulation_id"][str(i)]["crest_t"] for i in range(len(groups))])
-    for endpoint in ("terminal", "crest"):
-        for name, depth in DEPTHS:
-            path = timings / f"{name}_{endpoint}.json"
-            members = groups == name
-            horizon = summary["tmax"] if endpoint == "terminal" else np.median(crest_times[members])
-            timing = json.loads(path.read_text())
-            if not np.isclose(timing["families"]["focused"]["horizon"], horizon):
-                raise ValueError(f"{path}: expected timings to T={horizon:g}")
-            title = rf"{depth},  $T = {horizon:g}$" if endpoint == "terminal" else f"{depth},  highest valid M6 crest"
-            xlim = (0.2, 1.04) if endpoint == "terminal" else (0.3, 1.55)
-            panels.append(("focused", title, timing, endpoint, members, xlim))
-    finite_t, deep_t = (np.median(crest_times[groups == name]) for name, _ in DEPTHS)
+    panels = focused_panels(timings, classical_dir, model_dir)
     fig.supxlabel("wall-clock seconds per rollout on RTX 6000 Ada", fontsize=8.5, y=0.11)
     fig.supylabel(r"median relative $L^2$ error of $\eta$ against padded M6", fontsize=8.5, x=0.012, y=0.54)
-    fig.text(0.09, 0.06, rf"Focused rogue waves, {groups.size // len(DEPTHS)} per depth. Shortening "
-             rf"$T = {summary['original_tmax']:g}$ to ${summary['tmax']:g}$ keeps all {groups.size} padded M6 references valid.",
+    fig.text(0.09, 0.06, r"Focused waves, 16 per depth. All 32 padded M6 references remain valid through $T=53.6$.",
              fontsize=7.5, color=INK_2)
-    fig.text(0.09, 0.028, rf"Crest errors use each case's M6 crest time. Runtimes use the median horizon "
-             rf"(${finite_t:g}$ finite, ${deep_t:g}$ deep).", fontsize=7.5, color=INK_2)
+    fig.text(0.09, 0.028, r"Bottom row errors use each wave's highest valid M6 crest. Timings use the median crest time "
+             r"($76.8$ finite, $80$ deep).", fontsize=7.5, color=INK_2)
 else:
+    panels = []
     for family, title in FAMILIES:
         path, = timings.glob(f"*_{family}.json")
-        panels.append((family, title, json.loads(path.read_text()), "terminal", slice(None), (0.8, 3.8)))
-    device = panels[0][2]["device"]
-    fig.supxlabel(f"wall-clock seconds per rollout on {device}", fontsize=8.5, y=0.015)
+        timing = json.loads(path.read_text())
+        if not panels:
+            fig.supxlabel(f"wall-clock seconds per rollout on {timing['device']}", fontsize=8.5, y=0.015)
+        seconds, samples = runtime_samples(timing, family, classical_dir, model_dir, "terminal")
+        panels.append((title, seconds, samples, (0.8, 3.8)))
     fig.supylabel(r"median relative error of $\eta$ at dimensionless time $T = 200$", fontsize=8.5, x=0.012)
 
 labels = []
-for ax, (family, title, timing, endpoint, members, xlim) in zip(axes.flat, panels, strict=True):
-    if timing["batch_size"] != 1:
-        raise ValueError(f"{title}: expected batch-one rollout timings, got batch size {timing['batch_size']}")
-    model_method, = timing["neural_runs"]
-    methods = timing["families"][family]["methods"]
-    seconds = {"model" if name == model_method else name.split("_")[0]: float(np.median(record["seconds"]))
-               for name, record in methods.items()}
-    sweep = json.loads((classical_dir / f"{family}.json").read_text())["orders"]
-    model = json.loads((model_dir / f"{family}.json").read_text())["orders"]["hero"]
-    metric = f"{endpoint}_eta_errors"
-    records = [sweep[str(m)] for m in ORDERS] + [model]
-    samples = np.asarray([record[metric] for record in records], dtype=float)[:, members]
-    *errors, model_error = np.nanmedian(samples, axis=1)
+for ax, (title, seconds, samples, xlim) in zip(axes.flat, panels, strict=True):
+    errors = np.nanmedian(samples[:5], axis=1)
+    model_error = np.nanmedian(samples[-1])
     finite = np.isfinite(samples).sum(axis=1)
     n = samples.shape[1]
     times = [seconds[f"M{m}"] for m in ORDERS]
     ax.axvline(seconds["M6"], color=AXIS, ls=":", lw=1, zorder=1)
-    if args.focused:
-        m6_finite = np.isfinite(np.asarray(sweep["6"][metric], dtype=float)[members]).sum()
-        if m6_finite < n:
-            ax.annotate(f"unpadded M6: {m6_finite}/{n} finite", (seconds["M6"], 1),
-                        xycoords=("data", "axes fraction"), xytext=(-4, -4), textcoords="offset points",
-                        ha="right", va="top", color=INK_2, fontsize=7)
+    if args.focused and finite[5] < n:
+        ax.annotate(f"unpadded M6 failed in {n - finite[5]}/{n} cases", (seconds["M6"], 1),
+                    xycoords=("data", "axes fraction"), xytext=(-4, -4), textcoords="offset points",
+                    ha="right", va="top", color=INK_2, fontsize=7)
     ax.plot(times, errors, color=MUTED, lw=1, zorder=2)
     ax.scatter(times, errors, s=22, color="white", edgecolors=MUTED, linewidths=1, zorder=3)
     row = [ax.annotate(f"$M = {m}$" + ("" if finite[m-1] == n else f" ({finite[m-1]}/{n})"),
@@ -133,6 +108,11 @@ for ax, (family, title, timing, endpoint, members, xlim) in zip(axes.flat, panel
     ax.yaxis.set_minor_locator(NullLocator())
     ax.set_xlim(*(args.xlim or xlim))
     ax.set_ylim(min(*errors, model_error) / 4, max(errors) * 8)
+if args.focused:
+    for pair in axes:
+        bounds = np.asarray([ax.get_ylim() for ax in pair])
+        for ax in pair:
+            ax.set_ylim(bounds[:, 0].min(), bounds[:, 1].max())
 fig.legend(handles=[
     Line2D([], [], color=MUTED, lw=1, marker="o", mfc="white", mec=MUTED, ms=4.5, label="Craig–Sulem series, order $M$"),
     Line2D([], [], color=BLUE, marker="*", ls="none", ms=9, mec="white", mew=0.6, label=r"learned surrogate $G_\theta$"),
@@ -171,7 +151,7 @@ for ax, row, model_label, points, star in labels:
     else:
         model_label.xyann = (-6, -3)
         model_label.set(ha="right", va="top")
-default = ROOT / "temp-paper-plots/focused-accuracy-vs-runtime" if args.focused else "accuracy-vs-runtime"
+default = "accuracy-vs-runtime-focused" if args.focused else "accuracy-vs-runtime"
 out = Path(__file__).resolve().parent / (args.output or default)
 fig.savefig(out.with_suffix(".pdf"), metadata={"CreationDate": None})
 fig.savefig(out.with_suffix(".png"))

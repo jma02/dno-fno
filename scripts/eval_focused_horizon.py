@@ -4,7 +4,7 @@ After scripts/build_test_panel.py --family focused --n-ics 32 --output outputs/f
 run on a GPU:
     uv run --no-sync scripts/eval_focused_horizon.py
     uv run --no-sync temp-paper-plots/held_out_errors.py --family focused
-    uv run --no-sync temp-paper-plots/held_out_profiles.py --family focused --plot-only
+    uv run --no-sync final-paper-plots/held_out_profiles.py --family focused --plot-only
 
 Use --optimized for the runtime figure: score the timed, unpadded M1-M6 implementations
 against the same pad-8 M6 reference, separately from the pad-8 truncation study.

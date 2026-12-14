@@ -5,11 +5,13 @@ import json
 import numpy as np
 from matplotlib import patheffects
 from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from matplotlib.ticker import LogLocator, NullLocator
+from matplotlib.ticker import LogLocator, MultipleLocator, NullLocator
 
+from scripts.held_out_figures import focused_panels, runtime_samples
 from style import (
     BLUE, DATA, FAMILIES, GRAY, GREEN, INK, LIGHT, PANEL, RED, SKY, WIDTH,
     panel_title, plt, save, scientific,
@@ -27,6 +29,35 @@ def log_axis(ax: Axes) -> None:
     ax.yaxis.set_minor_locator(NullLocator())
 
 
+def runtime_panel(ax: Axes, letter: str, title: str, seconds: dict[str, float], samples: np.ndarray) -> None:
+    """Use M6 only for its runtime. The padded M6 solver supplies the reference trajectories."""
+    orders = range(1, 6)
+    errors = np.nanmedian(samples[:5], axis=1)
+    model_error = np.nanmedian(samples[-1])
+    wall = [seconds[f"M{m}"] for m in orders]
+    panel_title(ax, letter, title)
+    log_axis(ax)
+    ax.set(ylim=(min(*errors, model_error) / 4, max(errors) * 7))
+    ax.axvline(seconds["M6"], color="#767676", ls=":", lw=2.3)
+    ax.plot(wall, errors, "-o", lw=2.6, color=GRAY, ms=7.5, mfc="white", mew=2.2)
+    for m, t, e in zip(orders, wall, errors, strict=True):
+        n = np.isfinite(samples[m - 1]).sum()
+        label = f"$M={m}$" + ("" if n == samples.shape[1] else f" ({n}/{samples.shape[1]})")
+        ax.annotate(label, (t, e), xytext=(-10, -3) if m == 2 else (8, 6), textcoords="offset points",
+                    ha="right" if m == 2 else "left", color=GRAY, fontsize=14)
+    ax.plot(seconds["model"], model_error, "*", color=BLUE, ms=18, mec="white", mew=0.8, zorder=4)
+    ax.annotate(f"${scientific(model_error)}$", (seconds["model"], model_error),
+                xytext=(0, -12), textcoords="offset points", ha="center", va="top", color=BLUE)
+
+
+def runtime_legend(fig: Figure, m6_label: str) -> None:
+    fig.legend(handles=[
+        Line2D([], [], color=GRAY, marker="o", mfc="white", mew=2, ms=9, label="Craig–Sulem series"),
+        Line2D([], [], color=BLUE, marker="*", ls="", ms=19, label=r"Learned surrogate $G_\theta$"),
+        Line2D([], [], color="#767676", ls=":", label=m6_label),
+    ], loc="upper center", ncol=3, bbox_to_anchor=(0.53, 0.993))
+
+
 def runtime() -> None:
     for device, timings, learned, limits, suffix in (
         ("RTX 6000 Ada", DATA / "ada_e10_timing_T200_exact_w128",
@@ -39,39 +70,40 @@ def runtime() -> None:
         for ax, letter, (family, title) in zip(axes.flat, "abcd", FAMILIES, strict=True):
             path, = timings.glob(f"*_{family}.json")
             timing = json.loads(path.read_text())
-            method, = timing["neural_runs"]
-            records = timing["families"][family]["methods"]
-            seconds = {"model" if k == method else k.split("_")[0]: float(np.median(v["seconds"]))
-                       for k, v in records.items()}
-            series = json.loads((PANEL / "classical" / f"{family}.json").read_text())["orders"]
-            model = json.loads((learned / f"{family}.json").read_text())["orders"]["hero"]
-            orders = range(1, 6)
-            results = [series[str(m)] for m in orders] + [model]
-            samples = np.array([v["terminal_eta_errors"] for v in results], dtype=float)
-            *errors, model_error = np.nanmedian(samples, axis=1)
-            wall = [seconds[f"M{m}"] for m in orders]
-            panel_title(ax, letter, title)
-            log_axis(ax)
-            ax.set(xlim=limits, ylim=(min(*errors, model_error) / 4, max(errors) * 7))
+            seconds, samples = runtime_samples(timing, family, PANEL / "classical", learned, "terminal")
+            runtime_panel(ax, letter, title, seconds, samples)
+            ax.set_xlim(limits)
             ax.set_xticks(np.arange(1, limits[1], 0.5))
-            ax.axvline(seconds["M6"], color="#767676", ls=":", lw=2.3)
-            ax.plot(wall, errors, "-o", lw=2.6, color=GRAY, ms=7.5, mfc="white", mew=2.2)
-            for m, t, e in zip(orders, wall, errors, strict=True):
-                n = np.isfinite(samples[m - 1]).sum()
-                label = f"$M={m}$" + ("" if n == samples.shape[1] else f" ({n}/{samples.shape[1]})")
-                ax.annotate(label, (t, e), xytext=(-10, -3) if m == 2 else (8, 6), textcoords="offset points",
-                            ha="right" if m == 2 else "left", color=GRAY, fontsize=14)
-            ax.plot(seconds["model"], model_error, "*", color=BLUE, ms=18, mec="white", mew=0.8, zorder=4)
-            ax.annotate(f"${scientific(model_error)}$", (seconds["model"], model_error),
-                        xytext=(0, -12), textcoords="offset points", ha="center", va="top", color=BLUE)
-        fig.legend(handles=[
-            Line2D([], [], color=GRAY, marker="o", mfc="white", mew=2, ms=9, label="Craig–Sulem series"),
-            Line2D([], [], color=BLUE, marker="*", ls="", ms=19, label=r"Learned surrogate $G_\theta$"),
-            Line2D([], [], color="#767676", ls=":", label=r"Reference runtime ($M=6$)"),
-        ], loc="upper center", ncol=3, bbox_to_anchor=(0.53, 0.993))
+        runtime_legend(fig, r"Reference runtime ($M=6$)")
         fig.supxlabel(f"Wall-clock seconds per rollout on {device}", y=0.018, fontsize=17)
         fig.supylabel(r"Median relative error in $\eta$ at $T=200$", x=0.012, y=0.49, fontsize=17)
         save(fig, "accuracy-vs-runtime" + suffix)
+
+
+def focused_runtime() -> None:
+    fig, axes = plt.subplots(2, 2, figsize=(WIDTH, 9.6))
+    fig.subplots_adjust(left=0.103, right=0.985, top=0.865, bottom=0.205, hspace=0.42, wspace=0.21)
+    for ax, letter, (title, seconds, samples, limits) in zip(axes.flat, "abcd", focused_panels(), strict=True):
+        runtime_panel(ax, letter, title, seconds, samples)
+        ax.set_xlim(limits)
+        ax.xaxis.set_major_locator(MultipleLocator(0.2))
+        n = np.isfinite(samples[5]).sum()
+        if n < samples.shape[1]:
+            ax.annotate(f"Unpadded M6 failed in {samples.shape[1] - n}/{samples.shape[1]} cases", (seconds["M6"], 1),
+                        xycoords=("data", "axes fraction"), xytext=(-8, -6), textcoords="offset points",
+                        ha="right", va="top", color=GRAY, fontsize=13)
+    for row in axes:
+        low, high = zip(*(ax.get_ylim() for ax in row), strict=True)
+        for ax in row:
+            ax.set_ylim(min(low) / 1.7, max(high))
+    runtime_legend(fig, r"Unpadded $M=6$ runtime")
+    fig.supxlabel("Wall-clock seconds per rollout on RTX 6000 Ada", y=0.119, fontsize=17)
+    fig.supylabel(r"Median relative error in $\eta$ against padded M6", x=0.012, y=0.535, fontsize=17)
+    fig.text(0.103, 0.068, r"The padded M6 reference stays valid through $T=53.6$ for all 32 focused wave groups (16 per depth).",
+             fontsize=14, color=GRAY)
+    fig.text(0.103, 0.032, r"Crest errors use each group's highest valid M6 crest. Timings use the median crest time "
+             r"($76.8$ at finite depth, $80$ in deep water).", fontsize=14, color=GRAY)
+    save(fig, "accuracy-vs-runtime-focused")
 
 
 def histories() -> None:
@@ -154,7 +186,7 @@ def mode_shares() -> None:
     fig.legend(handles=[Patch(facecolor=SKY, label="Increased share"), Patch(facecolor=RED, label="Decreased share")],
                ncol=2, loc="upper center", bbox_to_anchor=(0.53, 1.01), handlelength=1.2)
     axes[0].set_ylabel(r"Change in share of $S_k$, $t=0$ to $200$")
-    save(fig, "mode_share_growth")
+    save(fig, "../temp-paper-plots/chenliu/mode_share_growth")
 
 
 def steepness() -> None:

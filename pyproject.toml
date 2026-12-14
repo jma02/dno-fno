@@ -48,7 +48,8 @@ exclude = ["outputs", "**/.*", "**/__pycache__"]
 extraPaths = ["models/fno-jax", "models/dno-net"]
 executionEnvironments = [
     { root = "train-jax-10m", extraPaths = [".", "train-jax-10m", "models/fno-jax", "models/dno-net"] },
-    { root = "scripts", extraPaths = [".", "train-jax-10m", "solver/evals", "models/fno-jax", "models/dno-net"] },
+    { root = "scripts", extraPaths = [".", "train-jax-10m", "solver/evals", "models/fno-jax", "models/dno-net", "final-paper-plots"] },
+    { root = "temp-paper-plots", extraPaths = [".", "final-paper-plots"] },
     { root = "solver/evals", extraPaths = [".", "models/fno-jax", "models/dno-net"] },
     { root = ".", extraPaths = [".", "models/fno-jax", "models/dno-net"] },
 ]

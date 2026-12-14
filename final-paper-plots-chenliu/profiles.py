@@ -9,6 +9,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import ConnectionPatch
 from matplotlib.ticker import MaxNLocator
 
+from scripts.held_out_figures import profile_snapshots
 from style import (
     BLUE, DATA, FAMILIES, GRAY, INK, LIGHT, PANEL, RED, SKY, WIDTH, panel_title, plt, save, scientific,
 )
@@ -126,46 +127,74 @@ def snapshots(severe: bool) -> None:
         for i, (t, frame) in enumerate(zip(times, frames, strict=True)):
             if round(100 * saved_times[frame]) != round(100 * t):
                 reference[i], model[i] = surrogate[f"{family}_{round(100 * t)}"]
-        nx = reference.shape[-1]
-        x = PERIOD * np.arange(nx) / nx
-        low, high = min(reference.min(), model.min()), max(reference.max(), model.max())
-        envelope = None
-        if severe and family == "benjamin_feir":
-            spectrum = np.fft.rfft(reference)
-            k = np.arange(spectrum.shape[-1])
-            envelope = abs(np.fft.ifft(2 * spectrum * ((7 <= k) & (k <= 19)), n=nx))
-            high = max(high, envelope.max())
-        span = high - low
-        fig, axes = plt.subplots(3, 2, figsize=(WIDTH, 11.8), sharex=True, sharey=True)
-        fig.subplots_adjust(left=0.096, right=0.978, top=0.853, bottom=0.076, hspace=0.325, wspace=0.095)
-        fig.text(0.094, 0.955, f"{title}  ·  {description}", va="center", fontsize=21, weight="bold")
-        fig.text(0.978, 0.955, f"$h={depth:.3g}$", va="center", ha="right", fontsize=18)
-        handles = [Line2D([], [], color=INK, lw=3.2, label=r"Craig–Sulem reference $\eta$ ($M=6$)"),
-                   Line2D([], [], color=SKY, lw=2.8, ls=DASH, label=r"Learned surrogate $\eta_\theta$")]
+        draw_snapshots(f"profiles/profile-snapshots-{family.replace('_', '-')}{suffix}",
+                       f"{title}  ·  {description}", f"$h={depth:.3g}$", np.asarray(times), reference, model,
+                       peak if severe else None, event, carrier_envelope=severe and family == "benjamin_feir")
+
+
+def held_out_snapshots() -> None:
+    for family in ("focused", "hump"):
+        for group, (case, times, ref, model) in profile_snapshots(family).items():
+            parameters = rf"$h={case['depth']:.3g}$"
+            note = ""
+            if family == "focused":
+                regime = "Finite depth" if group == "finite" else "Deep water"
+                title = f"Focused wave group {case['case_id']}  ·  {regime}"
+                parameters += rf"    $k_p={case['peak_wavenumber']:.3g}$    $k_p A={case['peak_wavenumber'] * case['amplitude']:.2f}$"
+                note = (rf"All 32 M6 references remain valid through $t=53.6$. "
+                        rf"For this case the last valid frame is at $t={case['last_valid_t']:g}$.")
+            else:
+                title = "Gaussian hump released from rest  ·  Shallow water"
+                parameters += rf"    $\sigma={case['width']:.3g}$    $A={case['amplitude']:.3g}$"
+            draw_snapshots(f"profiles/{family}-profiles-{group}", title, parameters, times, ref, model,
+                           case.get("crest_t"), "M6 crest", note=note)
+
+
+def draw_snapshots(stem: str, title: str, parameters: str, times: np.ndarray, reference: np.ndarray,
+                   model: np.ndarray, peak: float | None, event: str, *, carrier_envelope: bool = False,
+                   note: str = "") -> None:
+    nx = reference.shape[-1]
+    x = PERIOD * np.arange(nx) / nx
+    low, high = min(reference.min(), model.min()), max(reference.max(), model.max())
+    envelope = None
+    if carrier_envelope:
+        spectrum = np.fft.rfft(reference)
+        k = np.arange(spectrum.shape[-1])
+        envelope = abs(np.fft.ifft(2 * spectrum * ((7 <= k) & (k <= 19)), n=nx))
+        high = max(high, envelope.max())
+    span = high - low
+    fig, axes = plt.subplots(3, 2, figsize=(WIDTH, 11.8), sharex=True, sharey=True)
+    fig.subplots_adjust(left=0.096, right=0.978, top=0.824 if note else 0.853, bottom=0.076, hspace=0.325, wspace=0.095)
+    fig.text(0.094, 0.955, title, va="center", fontsize=21, weight="bold")
+    fig.text(0.978, 0.955, parameters, va="center", ha="right", fontsize=18)
+    handles = [Line2D([], [], color=INK, lw=3.2, label=r"Craig–Sulem reference $\eta$ ($M=6$)"),
+               Line2D([], [], color=SKY, lw=2.8, ls=DASH, label=r"Learned surrogate $\eta_\theta$")]
+    if envelope is not None:
+        handles.append(Line2D([], [], color=RED, lw=2, ls=":", label="M6 carrier envelope"))
+    fig.legend(handles=handles, ncol=len(handles), loc="upper left", bbox_to_anchor=(0.083, 0.935))
+    if note:
+        fig.text(0.094, 0.872, note, color=GRAY, fontsize=14)
+    for i, (ax, t, ref, pred) in enumerate(zip(axes.flat, times, reference, model, strict=True)):
+        ax.axhline(0, color=LIGHT, lw=1.2, zorder=0)
         if envelope is not None:
-            handles.append(Line2D([], [], color=RED, lw=2, ls=":", label="M6 carrier envelope"))
-        fig.legend(handles=handles, ncol=len(handles), loc="upper left", bbox_to_anchor=(0.083, 0.935))
-        for i, (ax, t, ref, pred) in enumerate(zip(axes.flat, times, reference, model, strict=True)):
-            ax.axhline(0, color=LIGHT, lw=1.2, zorder=0)
-            if envelope is not None:
-                ax.plot(x, envelope[i], color=RED, lw=2, ls=":")
-            ax.plot(x, ref, color=INK, lw=3.2)
-            ax.plot(x, pred, color=SKY, lw=2.8, ls=DASH)
-            label = f"$t={t:g}$" + (f"   {event}" if severe and t == peak else "")
-            panel_title(ax, ascii_lowercase[i], label, size=16)
-            detail = "Initial state"
-            if t:
-                error = float(np.linalg.norm(pred - ref) / np.linalg.norm(ref))
-                value = scientific(error) if error < 0.001 else f"{error:.2g}"
-                detail = rf"Rel. $L^2$ error  ${value}$"
-                zoom(ax, x, ref, pred)
-            ax.text(1, 1.045, detail, transform=ax.transAxes, ha="right", va="bottom", fontsize=14, color=GRAY)
-            ax.spines["left"].set_bounds(low - 0.08 * span, high + 0.08 * span)
-        axes[0, 0].set_ylim(low - 0.08 * span, high + 0.815 * span)
-        ticks = MaxNLocator(3, steps=[1, 2, 2.5, 5, 10]).tick_values(low, high)
-        axes[0, 0].set_yticks(ticks[(ticks >= low - 1e-12) & (ticks <= high + 1e-12)])
-        for ax in axes[:, 0]:
-            ax.set_ylabel(r"$\eta$", y=0.31)
-        for ax in axes[-1]:
-            domain(ax)
-        save(fig, f"profiles/profile-snapshots-{family.replace('_', '-')}{suffix}")
+            ax.plot(x, envelope[i], color=RED, lw=2, ls=":")
+        ax.plot(x, ref, color=INK, lw=3.2)
+        ax.plot(x, pred, color=SKY, lw=2.8, ls=DASH)
+        label = f"$t={t:g}$" + (f"   {event}" if t == peak else "")
+        panel_title(ax, ascii_lowercase[i], label, size=16)
+        detail = "Initial state"
+        if t:
+            error = float(np.linalg.norm(pred - ref) / np.linalg.norm(ref))
+            value = scientific(error) if error < 0.001 else f"{error:.2g}"
+            detail = rf"Rel. $L^2$ error  ${value}$"
+            zoom(ax, x, ref, pred)
+        ax.text(1, 1.045, detail, transform=ax.transAxes, ha="right", va="bottom", fontsize=14, color=GRAY)
+        ax.spines["left"].set_bounds(low - 0.08 * span, high + 0.08 * span)
+    axes[0, 0].set_ylim(low - 0.08 * span, high + 0.815 * span)
+    ticks = MaxNLocator(3, steps=[1, 2, 2.5, 5, 10]).tick_values(low, high)
+    axes[0, 0].set_yticks(ticks[(ticks >= low - 1e-12) & (ticks <= high + 1e-12)])
+    for ax in axes[:, 0]:
+        ax.set_ylabel(r"$\eta$", y=0.31)
+    for ax in axes[-1]:
+        domain(ax)
+    save(fig, stem)
