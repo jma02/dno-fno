@@ -27,12 +27,14 @@ RUN = ROOT / "outputs/c27_nested_b16_s004_c45_had0_normuon_fb_d384_e10_f32"
 OUT = ROOT / "outputs/pointwise_test_fb384_e10"
 BATCH = 120
 
-if __name__ == "__main__":
+
+def score_pointwise(run_dir: Path, split: DatasetSplit, out: Path) -> None:
+    """Score the EMA in native arithmetic and with common FP64 analytic terms."""
     jax.config.update("jax_default_matmul_precision", "highest")
-    run = load_run(RUN, checkpoint="weight_ema")
+    run = load_run(run_dir, checkpoint="weight_ema")
     dataset = ROOT / run.config["dataset"]
     data = load_dataset_arrays(dataset)
-    rows = np.flatnonzero(data["dataset_split"] == DatasetSplit.TEST.value)
+    rows = np.flatnonzero(data["dataset_split"] == split.value)
     family = np.load(dataset / "family_id.npy", mmap_mode="r")[rows]
     nx = len(data["x"])
     normalize, _, _ = make_normalizers(run.stats, run.norm_mode)
@@ -66,7 +68,7 @@ if __name__ == "__main__":
         target = coeff[:, -1:]
         return jnp.linalg.norm(coeff[:, :-1] - target, axis=-1) / jnp.linalg.norm(target, axis=-1)
 
-    print(f"Epoch {run.epoch} EMA, {len(rows)} test snapshots", flush=True)
+    print(f"Epoch {run.epoch} EMA, {len(rows)} {split.value} snapshots", flush=True)
     start = time.perf_counter()
     errors = np.empty((len(rows), 3))
     for i in range(0, len(rows), BATCH):
@@ -78,12 +80,16 @@ if __name__ == "__main__":
         if i % (1000 * BATCH) == 0:
             print(f"{i + len(idx)}/{len(rows)} in {time.perf_counter() - start:.1f} s", flush=True)
     if not np.isfinite(errors).all() or (errors <= 0).any():
-        raise FloatingPointError("Invalid test error for the paired comparison")
-    OUT.mkdir(exist_ok=True)
-    np.savez(OUT / "paired.npz", rows=rows, family=family, training=errors[:, 0], learned=errors[:, 1], m3=errors[:, 2])
+        raise FloatingPointError(f"Invalid {split.value} error for the paired comparison")
+    out.mkdir(exist_ok=True)
+    np.savez(out / "paired.npz", rows=rows, family=family, training=errors[:, 0], learned=errors[:, 1], m3=errors[:, 2])
     print("family count training-mean shared-baseline-mean median p95 M3-mean M3-median geometric-mean-ratio wins")
     for group in [*PhysicalFamilyId, None]:
         original, learned, ref = (errors if group is None else errors[family == group]).T
         print(group.name if group else "ALL", len(ref), original.mean(), learned.mean(), np.median(learned),
               np.quantile(learned, 0.95), ref.mean(), np.median(ref), np.exp(np.log(learned / ref).mean()),
               np.sum(learned < ref))
+
+
+if __name__ == "__main__":
+    score_pointwise(RUN, DatasetSplit.TEST, OUT)

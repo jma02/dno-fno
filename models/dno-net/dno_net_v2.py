@@ -159,6 +159,7 @@ class CraigSulemDNO(nn.Module):
     target_scale: float = 1.0
     h_clip_max: float = 5.0           # Learned filters see depth clipped here; the baseline does not.
     depth_tables: bool = False
+    g0_fp64: bool = False
 
     def _g0_apply(
         self, x_phys: jnp.ndarray, h: jnp.ndarray, grid_size: int,
@@ -172,7 +173,11 @@ class CraigSulemDNO(nn.Module):
     def _linear_baseline(self, xi_norm: jnp.ndarray, depth: jnp.ndarray) -> jnp.ndarray:
         grid_size = xi_norm.shape[1]
         xi_phys = xi_norm * self.xi_scale
-        return (self._g0_apply(xi_phys, jnp.exp(depth), grid_size) / self.target_scale).astype(xi_norm.dtype)
+        h = jnp.exp(depth)
+        if self.g0_fp64:
+            # Promote only the standalone G0, on the same physical inputs as G1.
+            xi_phys, h = xi_phys.astype(jnp.float64), h.astype(jnp.float64)
+        return (self._g0_apply(xi_phys, h, grid_size) / self.target_scale).astype(xi_norm.dtype)
 
     def _g1_baseline(
         self, eta_norm: jnp.ndarray, xi_norm: jnp.ndarray, depth: jnp.ndarray,

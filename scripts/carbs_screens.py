@@ -54,13 +54,13 @@ def errors(path: Path, order: str) -> np.ndarray:
     return np.asarray(json.loads(path.read_text())["orders"][order]["terminal_eta_errors"], dtype=float)
 
 
-def screen(run: Path, gpu: int, inputs: ParamDictType) -> dict[str, float]:
+def screen(run: Path, gpu: int, inputs: ParamDictType, *extra_flags: str) -> dict[str, float]:
     # train_paper.sh auto-resumes by run name. Reserve a new, empty directory instead.
     run.mkdir(parents=True)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), XLA_PYTHON_CLIENT_MEM_FRACTION="0.40",
                XLA_PYTHON_CLIENT_PREALLOCATE="false", DATASET=CENTER["dataset"], OUTPUT_ROOT=str(run.parent),
                RUN_NAME=run.name, STOP_AFTER_EPOCH="1")
-    flags = [f"--{name}={inputs[name]}" for name in RANGES]
+    flags = [f"--{name}={inputs[name]}" for name in RANGES] + list(extra_flags)
     print(f"{time.strftime('%F %H:%M')} GPU {gpu} start {run.name} {' '.join(flags)}", flush=True)
     subprocess.run([ROOT / "scripts/train_paper.sh", "--epochs=1", "--schedule_epochs=1", "--early_stopping_patience=0",
                     "--cs_mult_residual", "--cs_fused_multiplier", "--normuon",
