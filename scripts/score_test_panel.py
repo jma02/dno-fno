@@ -1,0 +1,70 @@
+"""Score one family with the paper's epoch-10 EMA and M1–M5, then bootstrap whole waves."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+MODEL = "s004_c45_had0_normuon_fb_d384_e10_f32"
+FAMILIES = {"stokes": "Stokes", "tanaka": "Tanaka", "benjamin_feir": "Benjamin–Feir", "jonswap_tma": "JONSWAP/TMA"}
+
+
+def interval(estimate: float, samples: np.ndarray) -> str:
+    lo, hi = np.quantile(samples, (0.025, 0.975))
+    return f"{estimate:.4g} [{lo:.4g}, {hi:.4g}]"
+
+
+def summarize(panel: Path, family: str) -> str:
+    with np.load(panel / f"{family}_histories.npz") as saved:
+        data = dict(saved)
+    baseline = data[f"{family}_3"][-1]
+    valid_m3 = (data[f"{family}_3_valid"] & np.isfinite(baseline) & (baseline > 0)
+                & np.isfinite(data[f"{family}_3_energy"][-1]))
+    lines = [
+        f"# {FAMILIES[family]} at T = {data['times'][-1]:g}",
+        "",
+        "Surface errors are relative L² errors against M6. Drift is the absolute relative change in the M6 Hamiltonian.",
+        "The ×M3 column gives the geometric mean of within-wave error ratios. Smaller is better.",
+        "Brackets show 95% percentile intervals from 10,000 bootstrap samples of the selected waves.",
+        "Each sample keeps both methods on the same waves. These intervals describe case variation for one trained model.",
+        "",
+        "| Method | Valid | Median surface error | Mean drift | Paired with M3 | ×M3 |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for method in (MODEL, 1, 2, 3, 4, 5):
+        key = f"{family}_{method}"
+        errors = data[key][-1]
+        drift = abs(data[f"{key}_energy"][-1])
+        valid = data[f"{key}_valid"] & np.isfinite(errors) & np.isfinite(drift)
+        paired = valid & valid_m3
+        median = energy = ratio = "—"
+        if valid.any():
+            indices = np.random.default_rng(20261213).choice(np.flatnonzero(valid), (10_000, valid.sum()))
+            median = interval(float(np.median(errors[valid])), np.median(errors[indices], axis=1))
+            energy = interval(float(drift[valid].mean()), drift[indices].mean(axis=1))
+        if paired.any():
+            indices = np.random.default_rng(20261213).choice(np.flatnonzero(paired), (10_000, paired.sum()))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                log_ratio = np.log(errors / baseline)
+            ratio = interval(float(np.exp(log_ratio[paired].mean())), np.exp(log_ratio[indices].mean(axis=1)))
+        label = "Epoch 10 EMA" if method == MODEL else f"M{method}"
+        lines.append(f"| {label} | {valid.sum()}/{valid.size} | {median} | {energy} | {paired.sum()} | {ratio} |")
+    lines += ["", "A valid run stays finite with positive water depth at every saved time and has finite terminal metrics.",
+              "The paired comparison additionally requires a valid M3 run with positive terminal error."]
+    return "\n".join(lines) + "\n"
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reference", type=Path, required=True)
+    parser.add_argument("--family", choices=FAMILIES, required=True)
+    args = parser.parse_args()
+    subprocess.run([sys.executable, str(ROOT / "final-paper-plots/error_vs_time.py"),
+                    "--gpu", os.environ["CUDA_VISIBLE_DEVICES"], "--reference", str(args.reference),
+                    "--score-family", args.family], check=True)
+    report = summarize(args.reference, args.family)
+    (args.reference / f"{args.family}_scores.md").write_text(report)
+    print(report)

@@ -3,8 +3,9 @@ spread evenly over parameter groups (--selection stratified) or in proportion to
 with the paper's reference protocol (FP64 GL2, four iterations, M6 with 8x padding: eval_suite's default truth
 backend) in batches of --batch cases, saved in eval_suite's <family>_trajs.npz layout so the panel scorers
 (scripts/eval_classical_panel.py, final-paper-plots/error_vs_time.py) read it unchanged. The cases of an earlier panel
-(--exclude) are left out of the selection. Cases whose truth fails eval_suite's validity gate (non-finite, or |H(t) - H(0)| / H(0) > 1e-3) are dropped
-and listed in <family>_summary.json. Each finished batch is saved under <output>/<family>_chunks, so rerunning a build
+(--exclude) are left out of the selection. Nonfinite references and those with relative energy drift above 1e-3
+are dropped and listed in <family>_summary.json. With --refill, also reject a vanishing water column and replace
+each rejected wave within its parameter group. Each finished batch is saved under <output>/<family>_chunks, so rerunning a build
 that died resumes after its last finished batch; the folder is removed once the panel is written.
 The test-only families draw from their samplers (--seed) on the dataset grid instead of reading a dataset: hump, the
 shallow-water Gaussian humps released from rest (solver/gen_data/hump_sampling.py), and focused, the focused rogue-wave groups
@@ -49,10 +50,15 @@ parser.add_argument("--n-ics", type=int, default=1024)
 parser.add_argument("--exclude", type=Path, nargs="*", default=[],
                     help="Earlier panels' <family>_trajs.npz; their cases are not selected.")
 parser.add_argument("--batch", type=int, default=16, help="Cases per pad-8 truth rollout (32 runs out of memory).")
+parser.add_argument("--refill", action="store_true",
+                    help="Replace invalid dataset references within their original parameter groups.")
 parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
 cfg = (FAMILY_CONFIGS | HELD_OUT_FAMILY_CONFIGS)[args.family]
+excluded = np.concatenate([np.load(path)["simulation_ids"] for path in args.exclude]) if args.exclude else ()
 if args.family in HELD_OUT_FAMILY_CONFIGS:
+    if args.refill:
+        parser.error("--refill requires a dataset family")
     nx, length = 1024, 2 * np.pi
     cases, etas, xis = {"hump": sample_humps, "focused": sample_focused_groups}[args.family](
         args.n_ics, args.seed, nx, length)
@@ -63,9 +69,7 @@ if args.family in HELD_OUT_FAMILY_CONFIGS:
               "cases_by_simulation_id": dict(enumerate(cases))}
 else:
     ics, source, nx, length = _load_paper_dataset_ics(
-        args.dataset, args.family, args.n_ics, args.selection,
-        exclude_simulation_ids=np.concatenate([np.load(path)["simulation_ids"] for path in args.exclude])
-        if args.exclude else (), split=args.split)
+        args.dataset, args.family, args.n_ics, args.selection, exclude_simulation_ids=excluded, split=args.split)
 times = np.arange(0.0, cfg.tmax + 0.5 * cfg.dt, cfg.dt)
 print(f"[{args.family}] {len(ics)} cases, {len(times)} frames", flush=True)
 chunks = []
@@ -83,7 +87,35 @@ for start in range(0, len(ics), args.batch):
           f"{sum(chunk['wall_s'] for chunk in chunks):.0f} s", flush=True)
 fields = {name: np.concatenate([chunk[name] for chunk in chunks], axis=1) for name in ("eta", "xi", "gxi")}
 wall = sum(chunk["wall_s"] for chunk in chunks)
-gate = compute_metrics(fields, fields, times, length)["_arrays"]  # the truth validity gate; truth stands in as pred
+rejected = []
+while True:
+    gate = compute_metrics(fields, fields, times, length)["_arrays"]  # the truth validity gate; truth stands in as pred
+    if args.refill:
+        gate["truth_valid"] &= fields["eta"].min(axis=(0, 2)) > -np.array([ic.depth for ic in ics])
+    failed = np.flatnonzero(~gate["truth_valid"])
+    if not args.refill or not failed.size:
+        rejected.extend(ics[i].simulation_id for i in failed)
+        break
+    # Draw replacements using M6 alone, before any surrogate or lower orders are scored.
+    reserves, groups, _, _ = _load_paper_dataset_ics(
+        args.dataset, args.family, args.n_ics, "stratified", split=args.split,
+        exclude_simulation_ids=np.asarray([*excluded, *rejected, *(ic.simulation_id for ic in ics)]))
+    slots = []
+    selected_groups = np.asarray(source["selected_parameter_group_ids"])
+    for reserve, group in zip(reserves, np.asarray(groups["selected_parameter_group_ids"]), strict=True):
+        slot = next((i for i in failed if i not in slots and selected_groups[i] == group), None)
+        if slot is not None:
+            rejected.append(ics[slot].simulation_id)
+            ics[slot] = reserve
+            slots.append(slot)
+            if len(slots) == args.batch or len(slots) == len(failed):
+                break
+    if not slots:
+        raise ValueError("No unused references in the failed parameter groups")
+    new = truth_rollout_batched([ics[i] for i in slots], jnp.asarray(times), nx, length, cfg)
+    wall += new["wall_s"]
+    for name in fields:
+        fields[name][:, slots] = new[name]
 keep = np.flatnonzero(gate["truth_valid"])
 kept = [ics[i] for i in keep]
 args.output.mkdir(parents=True, exist_ok=True)
@@ -95,8 +127,9 @@ np.savez(args.output / f"{args.family}_trajs.npz", allow_pickle=False, times=tim
          truth_protocol_json=np.asarray(_truth_protocol(args.family, cfg, nx=nx, length=length, ics=kept)))
 source["selected_parameter_group_ids"] = np.asarray(source["selected_parameter_group_ids"])[keep].tolist()
 (args.output / f"{args.family}_summary.json").write_text(json.dumps({
-    "evaluation_source": source, "excluded_panels": [str(path) for path in args.exclude], "n_ics_selected": len(ics),
-    "truth_invalid_simulation_ids": [ics[i].simulation_id for i in np.flatnonzero(~gate["truth_valid"])],
+    "evaluation_source": source, "excluded_panels": [str(path) for path in args.exclude],
+    "n_ics_selected": int(keep.size) + len(rejected),
+    "truth_invalid_simulation_ids": rejected,
     "truth_wall_s": wall}, indent=1))
 shutil.rmtree(args.output / f"{args.family}_chunks")
 print(f"[{args.family}] kept {keep.size}/{len(ics)} truth-valid cases, truth wall {wall:.0f} s", flush=True)

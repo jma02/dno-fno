@@ -27,8 +27,18 @@ METHODS = (PAPER, 1, 2, 3, 4, 5)
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--gpu", default="1")
 parser.add_argument("--plot-only", action="store_true")
+parser.add_argument("--score-family", choices=[family for family, _ in FAMILIES],
+                    help="Save one family's histories separately without updating any paper figures.")
+parser.add_argument("--reference", type=Path, help="Reference panel directory for --score-family.")
 args = parser.parse_args()
-cache = REFERENCE / "error_vs_time.npz"
+if args.score_family:
+    if args.reference is None or args.plot_only:
+        parser.error("--score-family needs --reference and computes trajectories")
+    REFERENCE = args.reference
+    cache = REFERENCE / f"{args.score_family}_histories.npz"
+    METHODS = (PAPER, 3, 1, 2, 4, 5)
+else:
+    cache = REFERENCE / "error_vs_time.npz"
 data = dict(np.load(cache)) if cache.exists() else {}
 
 if not args.plot_only:
@@ -61,6 +71,8 @@ if not args.plot_only:
     hero = pad_trunk(load_run(ROOT / f"outputs/c27_nested_b16_{PAPER}", checkpoint="best_weight_ema",
                               checkpoint_dir=PANEL / f"{PAPER}_ckpts/epoch10"))
     for family, _ in FAMILIES:
+        if args.score_family and family != args.score_family:
+            continue
         with np.load(REFERENCE / f"{family}_trajs.npz") as saved:
             times, depths, truth, truth_xi = saved["times"], saved["depths"], saved["truth_eta"], saved["truth_xi"]
         initial = ti.State(eta=jnp.asarray(truth[0]), xi=jnp.asarray(truth_xi[0]))
@@ -86,18 +98,28 @@ if not args.plot_only:
                                            network=network, nnet=64)
                 return result["eta"][:, 0], result["xi"][:, 0]
 
-            errors, drifts = [], []
+            errors, drifts, valid = [], [], []
             for case, h in enumerate(depths):
                 print(f"{family} {method}: case {case + 1}/{len(depths)}", flush=True)
                 state = ti.State(initial.eta[case:case + 1], initial.xi[case:case + 1])
                 eta, xi = case_rollout(state, jnp.asarray(depths[case:case + 1]))
                 actual = truth[:, case]
-                errors.append(np.linalg.norm(np.asarray(eta) - actual, axis=-1) / np.linalg.norm(actual, axis=-1))
+                surface = np.asarray(eta)
+                errors.append(np.linalg.norm(surface - actual, axis=-1) / np.linalg.norm(actual, axis=-1))
+                if args.score_family:
+                    valid.append(np.isfinite(surface).all() and np.isfinite(np.asarray(xi)).all() and surface.min() > -h)
                 drifts.append(np.asarray(drift(eta, xi, jnp.asarray(h))))
             data[f"{family}_{method}"] = np.stack(errors, axis=1)
             data[f"{family}_{method}_energy"] = np.stack(drifts, axis=1)
+            if args.score_family:
+                data[f"{family}_{method}_valid"] = np.asarray(valid)
             data["times"] = times
-            np.savez_compressed(cache, **data)
+            temp = cache.with_suffix(".tmp.npz")
+            np.savez_compressed(temp, **data)
+            temp.replace(cache)
+
+if args.score_family:
+    sys.exit(0)
 
 from style import BLUE, GRID, INK, INK_2, MUTED, TEXT_WIDTH, plt  # noqa: E402
 from matplotlib import patheffects  # noqa: E402
