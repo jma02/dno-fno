@@ -144,7 +144,8 @@ def snapshots(severe: bool) -> None:
         span = high - low
         fig, axes = plt.subplots(3, 2, figsize=(WIDTH, 11.8), sharex=True, sharey=True)
         fig.subplots_adjust(left=0.096, right=0.978, top=0.853, bottom=0.076, hspace=0.325, wspace=0.095)
-        fig.text(0.094, 0.955, f"{title}  ·  {description}", va="center", fontsize=21, weight="bold")
+        heading = title if severe else f"{title}  ·  {description}"
+        fig.text(0.094, 0.955, heading, va="center", fontsize=21, weight="bold")
         fig.text(0.978, 0.955, f"$h={depth:.3g}$", va="center", ha="right", fontsize=18)
         handles = [Line2D([], [], color=INK, lw=3.2, label=r"Craig–Sulem reference $\eta$ ($M=6$)"),
                    Line2D([], [], color=SKY, lw=2.8, ls=DASH, label=r"Learned surrogate $\eta_\theta$")]
@@ -157,7 +158,7 @@ def snapshots(severe: bool) -> None:
                 ax.plot(x, envelope[i], color=RED, lw=2, ls=":")
             ax.plot(x, ref, color=INK, lw=3.2)
             ax.plot(x, pred, color=SKY, lw=2.8, ls=DASH)
-            label = f"$t={t:g}$" + (f"   {event}" if severe and t == peak else "")
+            label = f"$t={t:g}$"
             panel_title(ax, ascii_lowercase[i], label, size=16)
             detail = "Initial state"
             if t:
