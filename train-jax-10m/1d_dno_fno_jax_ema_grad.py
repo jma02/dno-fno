@@ -108,8 +108,6 @@ def build_parser() -> argparse.ArgumentParser:
                         "layer's pre-activation (zero-initialized).")
     parser.add_argument("--cs_depth_tables", action="store_true",
                         help="Replace the multiplier MLPs with 129 learned filter tables blended by cubic splines in log h.")
-    parser.add_argument("--cs_g0_fp64", action=argparse.BooleanOptionalAction, default=CraigSulemDNO.g0_fp64,
-                        help="Compute standalone G0(xi) in float64 by default, casting back before adding G1.")
     parser.add_argument("--cs_fused_multiplier", action="store_true",
                         help="Run the multiplier MLPs through the fused CUDA kernels in fused_multiplier.cu "
                         "(residual, width 320, 4 branches, no FiLM).")
@@ -692,7 +690,6 @@ def main() -> None:
             mult_scaled_inputs=args.cs_mult_scaled_inputs,
             mult_depth_film=args.cs_mult_depth_film,
             depth_tables=args.cs_depth_tables,
-            g0_fp64=args.cs_g0_fp64,
             context_hidden=args.cs_context_hidden,
             domain_length=domain_length,
             xi_scale=xi_scale,

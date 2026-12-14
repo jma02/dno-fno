@@ -251,31 +251,27 @@ def test_true_depth_analytic_baseline_and_zero_initial_correction() -> None:
             assert jnp.allclose(correction, clipped_correction, rtol=1e-9, atol=1e-14)
 
 
-def test_fp64_g0_keeps_g1_and_learned_correction_unchanged() -> None:
+def test_linear_baseline_matches_double_precision_fft_before_fp32_sum() -> None:
     nx = 256
     eta, xi, _ = _state(nx)
     inputs = jnp.broadcast_to(jnp.stack((eta, xi), axis=-1), (2, nx, 2)).astype(jnp.float32)
     eta, xi = inputs[..., 0], inputs[..., 1]
     depth = jnp.log(jnp.asarray([[.04], [12.]], dtype=jnp.float32))
-    wide = _model(nested_blocks=1).clone(domain_length=8 * pi, xi_scale=.08, target_scale=.13)
-    control = wide.clone(g0_fp64=False)
-    variables = _activate_residual(control.init(jax.random.key(17), inputs, depth))
+    model = _model(nested_blocks=1).clone(domain_length=8 * pi, xi_scale=.08, target_scale=.13)
+    variables = _activate_residual(model.init(jax.random.key(17), inputs, depth))
 
     # Independent two-sided Fourier reference, including the Nyquist component of the rounded input.
     k = .25 * jnp.fft.fftfreq(nx, d=1 / nx, dtype=jnp.float64)
     symbol = k * jnp.tanh(jnp.exp(depth).astype(jnp.float64) * k)
-    spectrum = jnp.fft.fft((xi * control.xi_scale).astype(jnp.float64))
-    expected = (jnp.fft.ifft(symbol * spectrum).real / control.target_scale).astype(jnp.float32)
-    linear = wide._linear_baseline(xi, depth)
+    spectrum = jnp.fft.fft((xi * model.xi_scale).astype(jnp.float64))
+    expected = (jnp.fft.ifft(symbol * spectrum).real / model.target_scale).astype(jnp.float32)
+    linear = model._linear_baseline(xi, depth)
     assert linear.dtype == xi.dtype
     assert jnp.allclose(linear, expected, rtol=0, atol=1e-12)
-    assert not jnp.array_equal(linear, control._linear_baseline(xi, depth))
-    g1 = control._g1_baseline(eta, xi, depth)
-    assert jnp.array_equal(wide._g1_baseline(eta, xi, depth), g1)
-    correction = _learned_residual(control, variables, eta, xi, depth)
+    g1 = model._g1_baseline(eta, xi, depth)
+    correction = _learned_residual(model, variables, eta, xi, depth)
     assert jnp.linalg.norm(correction) > 0
-    assert jnp.array_equal(_learned_residual(wide, variables, eta, xi, depth), correction)
-    prediction = cast(jax.Array, wide.apply(variables, inputs, depth))
+    prediction = cast(jax.Array, model.apply(variables, inputs, depth))
     assert prediction.dtype == inputs.dtype
     assert jnp.array_equal(prediction[..., 0], linear + g1 + correction)
 

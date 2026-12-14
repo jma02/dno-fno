@@ -1,4 +1,4 @@
-"""One independent fb384 screen against CARBS trial 000. Queue with bash scripts/queue_g0_precision.sh."""
+"""Compare a fresh fb384 screen to trial 000 and its archived pointwise_fp32/paired.npz."""
 import json
 import os
 import subprocess
@@ -37,7 +37,7 @@ def paired(name: str, a: np.ndarray, b: np.ndarray, m3: np.ndarray) -> str:
 if __name__ == "__main__":
     gpu = int(os.environ["CUDA_VISIBLE_DEVICES"])
     # Only the hyperparameters come from the control; screen creates a new run and never calls CARBS.observe.
-    screen(ARM, gpu, json.loads((CONTROL / "config.json").read_text()), "--cs_g0_fp64")
+    screen(ARM, gpu, json.loads((CONTROL / "config.json").read_text()))
 
     # Time both before opening a JAX context here, so the benchmark has the device to itself.
     uuid = subprocess.check_output(["nvidia-smi", "-i", str(gpu), "--query-gpu=uuid", "--format=csv,noheader"],
@@ -55,9 +55,8 @@ if __name__ == "__main__":
             time.sleep(30)
         result.check_returncode()
 
-    for name, run in RUNS.items():
-        print(f"Pointwise validation: {name}", flush=True)
-        score_pointwise(run, DatasetSplit.VALIDATION, OUT / f"pointwise_{name}")
+    # Re-evaluating the historical control now would use FP64 G0, not its original arithmetic.
+    score_pointwise(ARM, DatasetSplit.VALIDATION, OUT / "pointwise_fp64")
 
     header = ("| Family | N | Finite | Paired | Mean | Median | p95 | Geomean / M3 | FP64 / FP32 | FP64 wins |\n"
               "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")

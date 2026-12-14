@@ -159,24 +159,20 @@ class CraigSulemDNO(nn.Module):
     target_scale: float = 1.0
     h_clip_max: float = 5.0           # Learned filters see depth clipped here; the baseline does not.
     depth_tables: bool = False
-    g0_fp64: bool = True
 
     def _g0_apply(
         self, x_phys: jnp.ndarray, h: jnp.ndarray, grid_size: int,
     ) -> jnp.ndarray:
         """Apply the flat-surface DNO by multiplying Fourier modes by k * tanh(h*k)."""
-        k = (2.0 * jnp.pi / self.domain_length) * jnp.arange(grid_size // 2 + 1)
+        k = (2.0 * jnp.pi / self.domain_length) * jnp.arange(grid_size // 2 + 1, dtype=jnp.float64)
         g0 = k[None, :] * jnp.tanh(h * k[None, :])
         x_fft = jnp.fft.rfft(x_phys, axis=-1)
         return jnp.fft.irfft(g0 * x_fft, n=grid_size, axis=-1)
 
     def _linear_baseline(self, xi_norm: jnp.ndarray, depth: jnp.ndarray) -> jnp.ndarray:
         grid_size = xi_norm.shape[1]
-        xi_phys = xi_norm * self.xi_scale
-        h = jnp.exp(depth)
-        if self.g0_fp64:
-            # Promote only the standalone G0, on the same physical inputs as G1.
-            xi_phys, h = xi_phys.astype(jnp.float64), h.astype(jnp.float64)
+        xi_phys = (xi_norm * self.xi_scale).astype(jnp.float64)
+        h = jnp.exp(depth).astype(jnp.float64)
         return (self._g0_apply(xi_phys, h, grid_size) / self.target_scale).astype(xi_norm.dtype)
 
     def _g1_baseline(
