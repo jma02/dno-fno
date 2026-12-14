@@ -54,6 +54,7 @@ parser.add_argument("--tmax", type=int, help="Terminal time. Reduce the output s
 parser.add_argument("--exclude", type=Path, nargs="*", default=[],
                     help="Earlier panels' <family>_trajs.npz; their cases are not selected.")
 parser.add_argument("--extend", type=Path, help="Draw additional test cases using this panel's selection and exclusions.")
+parser.add_argument("--export-ics", type=Path, help="Save the selected initial states for remote reference batches and exit.")
 parser.add_argument("--batch", type=int, default=16, help="Cases per pad-8 truth rollout (32 runs out of memory).")
 parser.add_argument("--refill", action="store_true",
                     help="Replace invalid dataset references within their original parameter groups.")
@@ -88,6 +89,11 @@ else:
         args.dataset, args.family, args.n_ics, args.selection, exclude_simulation_ids=excluded, split=args.split)
 times = np.arange(0.0, cfg.tmax + 0.5 * cfg.dt, cfg.dt)
 print(f"[{args.family}] {len(ics)} cases, {len(times)} frames", flush=True)
+if args.export_ics:
+    np.savez(args.export_ics, times=times, length=length, substeps=cfg.substeps, filter_fraction=cfg.filter_fraction,
+             simulation_ids=[ic.simulation_id for ic in ics], depths=[ic.depth for ic in ics],
+             eta=np.stack([ic.eta for ic in ics]), xi=np.stack([ic.xi for ic in ics]))
+    sys.exit(0)
 chunks = []
 suffix = f"_T{args.tmax}" if args.tmax is not None else ""
 for start in range(0, len(ics), args.batch):
