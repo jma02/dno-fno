@@ -11,9 +11,9 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.ticker import LogLocator, NullLocator
 
-from scripts.held_out_figures import held_out_panels, runtime_seconds, terminal_errors
+from scripts.held_out_figures import TAG, held_out_panels, runtime_seconds, test_errors, test_histories
 from style import (
-    BLUE, DATA, FAMILIES, GRAY, GREEN, INK, LIGHT, PANEL, RED, SKY, WIDTH,
+    BLUE, DATA, FAMILIES, GRAY, GREEN, INK, LIGHT, RED, SKY, WIDTH,
     panel_title, plt, save, scientific,
 )
 
@@ -59,26 +59,18 @@ def runtime_legend(fig: Figure, m6_label: str) -> None:
 
 
 def runtime() -> None:
-    for device, timings, learned, limits, suffix in (
-        ("RTX 6000 Ada", DATA / "ada_e10_timing_T200_exact_w128",
-         DATA / "ada_e10_test_panel_T200_exact_w128", (0.8, 3.8), ""),
-        ("H100", DATA / "modal_h100_timing_T200_exact_w128_e10",
-         DATA / "modal_h100_e10_test_panel_T200_exact_w128", (0.9, 2.8), "-h100"),
-    ):
-        fig, axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
-        fig.subplots_adjust(left=0.103, right=0.985, top=0.86, bottom=0.112, hspace=0.32, wspace=0.21)
-        for ax, letter, (family, title) in zip(axes.flat, "abcd", FAMILIES, strict=True):
-            path, = timings.glob(f"*_{family}.json")
-            timing = json.loads(path.read_text())
-            seconds = runtime_seconds(timing, family)
-            samples = terminal_errors(family, PANEL / "classical", learned)
-            runtime_panel(ax, letter, title, seconds, samples)
-            ax.set_xlim(limits)
-            ax.set_xticks(np.arange(1, limits[1], 0.5))
-        runtime_legend(fig, r"Reference runtime ($M=6$)")
-        fig.supxlabel(f"Wall-clock seconds per rollout on {device}", y=0.018, fontsize=17)
-        fig.supylabel(r"Median relative error in $\eta$ at $T=200$", x=0.012, y=0.49, fontsize=17)
-        save(fig, "accuracy-vs-runtime" + suffix)
+    timings = DATA / "ada_e10_timing_T200_exact_w128"
+    fig, axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
+    fig.subplots_adjust(left=0.103, right=0.985, top=0.86, bottom=0.112, hspace=0.32, wspace=0.21)
+    for ax, letter, (family, title) in zip(axes.flat, "abcd", FAMILIES, strict=True):
+        timing = json.loads((timings / f"ada_{family}.json").read_text())
+        runtime_panel(ax, letter, title, runtime_seconds(timing, family), test_errors(family))
+        ax.set_xlim(0.8, 3.8)
+        ax.set_xticks(np.arange(1, 3.8, 0.5))
+    runtime_legend(fig, r"Unpadded $M=6$ runtime")
+    fig.supxlabel("Wall-clock seconds per rollout on RTX 6000 Ada", y=0.018, fontsize=17)
+    fig.supylabel(r"Median relative error in $\eta$ at $T=200$", x=0.012, y=0.49, fontsize=17)
+    save(fig, "accuracy-vs-runtime")
 
 
 def held_out_runtime() -> None:
@@ -105,9 +97,9 @@ def held_out_runtime() -> None:
 
 
 def histories() -> None:
-    data = dict(np.load(PANEL / "error_vs_time.npz"))
+    data = test_histories(FAMILIES)
     times = data["times"][1:]  # The common initial state has exactly zero error and drift.
-    model = "s004_c45_had0_normuon_fb_d384_e10_f32"
+    model = TAG
     for name, suffix, ylabel in (
         ("error-vs-time", "", r"Mean relative error in $\eta$"),
         ("hamiltonian-drift", "_energy", r"Mean relative drift $|H(t)-H(0)|\,/\,H(0)$"),

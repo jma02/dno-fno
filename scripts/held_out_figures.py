@@ -6,9 +6,31 @@ from typing import Any
 import numpy as np
 
 DATA = Path(__file__).resolve().parents[1] / "outputs"
+TEST_PANEL = DATA / "test_panel_s004_128_T200"
 FOCUSED = DATA / "focused_test_panel_32_T50"
 HUMP = DATA / "hump_shallow_test_panel_32_T200"
 TAG = "s004_c45_had0_normuon_fb_d384_e10_f32"
+
+
+def test_histories(families: tuple[tuple[str, str], ...], panel: Path = TEST_PANEL) -> dict[str, np.ndarray]:
+    """Read the per-family archives produced by the panel scorer."""
+    data = {}
+    for family, _ in families:
+        with np.load(panel / f"{family}_histories.npz") as histories:
+            data.update(histories)
+    return data
+
+
+def test_errors(family: str) -> np.ndarray:
+    """Terminal errors on the same waves for M1 through M5 and the epoch-10 EMA."""
+    with np.load(TEST_PANEL / f"{family}_histories.npz") as histories:
+        return np.stack([histories[f"{family}_{method}"][-1] for method in (1, 2, 3, 4, 5, TAG)])
+
+
+def median_case(family: str) -> int:
+    """Select the upper median by surrogate error at T=200."""
+    errors = test_errors(family)[-1]
+    return int(np.argsort(errors)[len(errors) // 2])
 
 
 def runtime_seconds(timing: dict[str, Any], family: str) -> dict[str, float]:

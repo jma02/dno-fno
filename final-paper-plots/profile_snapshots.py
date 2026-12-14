@@ -1,7 +1,7 @@
 """Surface profiles of the Craig-Sulem reference and the learned surrogate superimposed at six times, one figure per
 family (after Fig. 2 of Mohaghegh et al., Applied Ocean Research 117, 2021).
 
-Each family shows the upper median (rank 17 of 32) by terminal error of the epoch-10 EMA (the s004 panel of
+Each family shows the upper median (rank 65 of 128) by terminal error of the epoch-10 EMA (the s004 panel of
 accuracy_vs_runtime.py). The reference is the FP64 pad-8 M6 trajectory of that panel; the surrogate is the same
 rollout as the panel scorer (scripts/eval_classical_panel.py --hero-nnet 64), with every saved frame kept. After
 t = 0, each panel carries a zoom on its largest pointwise gap, drawn from both profiles' Fourier interpolants. The
@@ -15,7 +15,6 @@ crest. The Benjamin–Feir wave comes from the wider test split. Its envelope is
 analytic signal restricted to the carrier band (modes 7–19 around carrier 13).
 """
 import argparse
-import json
 import os
 import sys
 from functools import partial
@@ -28,8 +27,9 @@ from matplotlib.ticker import MaxNLocator
 from style import AXIS, BLUE, GRID, INK, INK_2, MUTED, TEXT_WIDTH, error_label, plt
 
 ROOT = Path(__file__).resolve().parents[1]
-PANEL = ROOT / "outputs/test_panel_s004_32_T200"
-TAG = "s004_c45_had0_normuon_fb_d384_e10_f32"
+sys.path.insert(0, str(ROOT))
+from scripts.held_out_figures import TAG, TEST_PANEL, median_case  # noqa: E402
+
 RUN = ROOT / f"outputs/c27_nested_b16_{TAG}"
 CHECKPOINT = ROOT / f"outputs/jonswap_slope_panel_20261114/{TAG}_ckpts/epoch10"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
@@ -49,15 +49,10 @@ parser.add_argument("--plot-only", action="store_true")
 parser.add_argument("--severe", action="store_true")
 args = parser.parse_args()
 suffix = "-severe" if args.severe else ""
+PANEL = ROOT / "outputs/test_panel_s004_32_T200" if args.severe else TEST_PANEL
 cache = PANEL / TAG / f"profile_snapshots{suffix}.npz"
-cases = {}
+cases = {family: SEVERE[family][0] if args.severe else median_case(family) for family, _ in FAMILIES}
 archives = {family: PANEL / f"{family}_trajs.npz" for family, _ in FAMILIES}
-for family, _ in FAMILIES:
-    if args.severe:
-        cases[family] = SEVERE[family][0]
-        continue
-    errors = json.loads((PANEL / TAG / f"{family}.json").read_text())["orders"]["hero"]["terminal_eta_errors"]
-    cases[family] = int(np.argsort(errors)[len(errors) // 2])
 if args.severe:
     archives["benjamin_feir"] = PANEL / "bf_profile_3711768.npz"
 
@@ -65,7 +60,6 @@ if not args.plot_only:
     os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
     os.environ["JAX_PLATFORMS"] = "cuda"
     os.environ["XLA_FLAGS"] = os.environ.get("XLA_FLAGS", "") + " --xla_gpu_autotune_level=0"  # as the panel scorer
-    sys.path.insert(0, str(ROOT))
     import jax
     import jax.numpy as jnp
 
@@ -123,6 +117,7 @@ if not args.plot_only:
                                    save_gxi=False, substeps_per_interval=n, implicit_iterations=4,
                                    zero_mean_xi=True, method="gl2_if")
             surrogate[f"{family}_{step}"] = np.stack([local_ref["eta"][-1, 0], model[step]])
+    cache.parent.mkdir(exist_ok=True)
     np.savez(cache, **surrogate)
 
 surrogate = dict(np.load(cache))

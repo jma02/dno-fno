@@ -1,4 +1,4 @@
-"""Mean relative error of eta and Hamiltonian drift on the 32 s004 test cases per family:
+"""Mean relative error of eta and Hamiltonian drift on the 128 s004 test cases per family:
 epoch-10 fb_d384 weight EMA (128-channel Ada kernel) and orders M1-M5.
 
 Same rollouts as the panel scorer (scripts/eval_classical_panel.py --optimized, one case at a time) against the pad-8
@@ -6,7 +6,7 @@ M6 reference archives, keeping every saved frame. The Hamiltonian H = (xi G(eta)
 domain, uses the reference operator (order 6, 8x padding) on every trajectory, rather than each method's own
 operator. The per-frame results are cached next to the panel, and methods already in the cache are skipped.
 
-    uv run --no-sync final-paper-plots/error_vs_time.py --gpu 1
+    uv run --no-sync final-paper-plots/error_vs_time.py --plot-only
 """
 import argparse
 import os
@@ -18,35 +18,28 @@ from typing import Any
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from scripts.held_out_figures import TAG as PAPER, TEST_PANEL, test_histories  # noqa: E402
+
 PANEL = ROOT / "outputs/jonswap_slope_panel_20261114"  # checkpoints
-REFERENCE = ROOT / "outputs/test_panel_s004_32_T200"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
-PAPER = "s004_c45_had0_normuon_fb_d384_e10_f32"
-METHODS = (PAPER, 1, 2, 3, 4, 5)
+METHODS = (PAPER, 3, 1, 2, 4, 5)
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--gpu", default="1")
 parser.add_argument("--plot-only", action="store_true")
 parser.add_argument("--score-family", choices=[family for family, _ in FAMILIES],
                     help="Save one family's histories separately without updating any paper figures.")
-parser.add_argument("--reference", type=Path, help="Reference panel directory for --score-family.")
+parser.add_argument("--reference", type=Path, default=TEST_PANEL, help="Reference trajectories and per-family histories.")
 args = parser.parse_args()
-if args.score_family:
-    if args.reference is None or args.plot_only:
-        parser.error("--score-family needs --reference and computes trajectories")
-    REFERENCE = args.reference
-    cache = REFERENCE / f"{args.score_family}_histories.npz"
-    METHODS = (PAPER, 3, 1, 2, 4, 5)
-else:
-    cache = REFERENCE / "error_vs_time.npz"
-data = dict(np.load(cache)) if cache.exists() else {}
+if args.score_family and args.plot_only:
+    parser.error("--score-family computes trajectories and cannot be used with --plot-only")
 
 if not args.plot_only:
     os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
     os.environ["JAX_PLATFORMS"] = "cuda"
     os.environ["XLA_FLAGS"] = os.environ.get("XLA_FLAGS", "") + " --xla_gpu_autotune_level=0"  # match panel scorer
     os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "platform")  # the per-case executables outgrow a shared GPU under BFC
-    sys.path.insert(0, str(ROOT))
     import jax
     import jax.numpy as jnp
 
@@ -73,7 +66,9 @@ if not args.plot_only:
     for family, _ in FAMILIES:
         if args.score_family and family != args.score_family:
             continue
-        with np.load(REFERENCE / f"{family}_trajs.npz") as saved:
+        cache = args.reference / f"{family}_histories.npz"
+        data = dict(np.load(cache)) if cache.exists() else {}
+        with np.load(args.reference / f"{family}_trajs.npz") as saved:
             times, depths, truth, truth_xi = saved["times"], saved["depths"], saved["truth_eta"], saved["truth_xi"]
         initial = ti.State(eta=jnp.asarray(truth[0]), xi=jnp.asarray(truth_xi[0]))
         if f"{family}_reference_energy" not in data:
@@ -106,13 +101,11 @@ if not args.plot_only:
                 actual = truth[:, case]
                 surface = np.asarray(eta)
                 errors.append(np.linalg.norm(surface - actual, axis=-1) / np.linalg.norm(actual, axis=-1))
-                if args.score_family:
-                    valid.append(np.isfinite(surface).all() and np.isfinite(np.asarray(xi)).all() and surface.min() > -h)
+                valid.append(np.isfinite(surface).all() and np.isfinite(np.asarray(xi)).all() and surface.min() > -h)
                 drifts.append(np.asarray(drift(eta, xi, jnp.asarray(h))))
             data[f"{family}_{method}"] = np.stack(errors, axis=1)
             data[f"{family}_{method}_energy"] = np.stack(drifts, axis=1)
-            if args.score_family:
-                data[f"{family}_{method}_valid"] = np.asarray(valid)
+            data[f"{family}_{method}_valid"] = np.asarray(valid)
             data["times"] = times
             temp = cache.with_suffix(".tmp.npz")
             np.savez_compressed(temp, **data)
@@ -128,7 +121,8 @@ from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.ticker import FixedLocator, LogLocator, NullLocator  # noqa: E402
 
 # The first frame is the initial condition, where every error and drift is zero.
-times = data["times"][1:]
+data = test_histories(FAMILIES, args.reference)
+plot_times = data["times"][1:]
 GREENS = ("#749a86", "#598872", "#38745a", "#245f48", "#124633")  # M = 1 ... 5, light to dark
 DASHED = (0, (2.6, 1.8))
 halo = [patheffects.withStroke(linewidth=3.2, foreground="white")]
@@ -147,21 +141,20 @@ for name, suffix, ylabel, reference in (
                        dict(color=BLUE, lw=1.7, path_effects=halo, zorder=4)))
         curves = [(label, np.abs(values[1:]).mean(axis=1), style) for label, values, style in curves]
         for _, mean, style in curves:
-            ax.plot(times, mean, solid_capstyle="butt", **style)
+            ax.plot(plot_times, mean, solid_capstyle="butt", **style)
         low, high = np.log10([min(mean[mean > 0].min() for _, mean, _ in curves),
                               max(mean.max() for _, mean, _ in curves)])
-        ax.set(xlim=(0, times[-1]), yscale="log", ylim=(10 ** (low - 0.06 * (high - low)), 10 ** (high + 0.06 * (high - low))))
+        ax.set(xlim=(0, plot_times[-1]), yscale="log", ylim=(10 ** (low - 0.06 * (high - low)), 10 ** (high + 0.06 * (high - low))))
         ax.yaxis.set_major_locator(LogLocator(base=10, numticks=6))
         ax.yaxis.set_minor_locator(NullLocator())
         ax.xaxis.set_major_locator(FixedLocator([0, 50, 100, 150, 200]))
         ax.grid(axis="y", color=GRID, lw=0.5)
         ax.set_axisbelow(True)
         ax.set_title(title, loc="left", pad=4, fontsize=9.5, color=INK)
-        # Direct labels at the right edge, each at its curve's level over the last 5% of the run (the drift curves
-        # oscillate), pushed apart so that none overlap; a hairline leads from the curve's end to its label.
+        # Separate the end labels in log space and connect each to its value at T=200.
         bottom, top = np.log10(ax.get_ylim())
         gap = 0.1 * (top - bottom)
-        ends = sorted((float(np.mean(np.log10(mean[-len(mean) // 20:]))), i) for i, (_, mean, _) in enumerate(curves))
+        ends = sorted((float(np.log10(mean[-1])), i) for i, (_, mean, _) in enumerate(curves))
         placed = [ends[0][0]]
         for level, _ in ends[1:]:
             placed.append(max(level, placed[-1] + gap))
@@ -171,7 +164,7 @@ for name, suffix, ylabel, reference in (
             placed[j] = min(placed[j], placed[j + 1] - gap)
         for (level, i), y in zip(ends, placed, strict=True):
             label, _, style = curves[i]
-            ax.annotate(label, xy=(times[-1], 10 ** level), xytext=(1.04, 10 ** y),
+            ax.annotate(label, xy=(plot_times[-1], 10 ** level), xytext=(1.04, 10 ** y),
                         textcoords=("axes fraction", "data"), va="center", ha="left", fontsize=7,
                         color=INK if style["color"] == BLUE else INK_2, annotation_clip=False,
                         arrowprops=dict(arrowstyle="-", color="#b9b8b0", lw=0.45, shrinkA=1, shrinkB=1.5))

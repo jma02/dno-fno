@@ -1,7 +1,7 @@
 """Surface error against single-rollout runtime: learned surrogate vs Craig-Sulem orders M1-M5.
 
-The Ada and H100 plots report median terminal relative L2 errors in eta over the same 32 s004 test cases
-per family against FP64 pad-8 M6. Each GPU scores and times the epoch-10 weight EMA of
+The Ada plot reports median terminal relative L2 errors in eta over 128 s004 test cases
+per family against FP64 pad-8 M6. The surrogate is the epoch-10 weight EMA of
 s004_c45_had0_normuon_fb_d384_e10_f32. Runtimes use a separate case per family. Each x coordinate is the median
 of three synchronized warm batch-one rollouts (1024 grid points, 20,000 steps, 251 saved frames) with the
 exact 128-channel cooperative kernel or the unpadded classical kernel. The dotted line times unpadded M6.
@@ -15,7 +15,7 @@ See final-paper-plots-chenliu/README.md for the evaluation commands.
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --held-out
 
 The H100 build uses tanh.approx in GELU and thread-block clusters for the solver's stage-local exchanges.
-Both plots use the same classical errors.
+The separate H100 comparison uses its original 32 cases per family for both methods.
 
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --timings outputs/modal_h100_timing_T200_exact_w128_e10 \
         --model outputs/modal_h100_e10_test_panel_T200_exact_w128 \
@@ -36,13 +36,11 @@ from style import AXIS, BLUE, INK_2, MUTED, TEXT_WIDTH, error_label, plt
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.held_out_figures import held_out_panels, runtime_seconds, terminal_errors  # noqa: E402
+from scripts.held_out_figures import held_out_panels, runtime_seconds, terminal_errors, test_errors  # noqa: E402
 
 ADA_TIMINGS = ROOT / "outputs/ada_e10_timing_T200_exact_w128"
-TEST_PANEL = ROOT / "outputs/test_panel_s004_32_T200"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
 ORDERS = range(1, 6)
-MODEL = ROOT / "outputs/ada_e10_test_panel_T200_exact_w128"
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--held-out", action="store_true", help="Compare focused waves and shallow-water humps.")
 parser.add_argument("--timings", type=Path, help="Batch-one time_single_rollouts.py output directory.")
@@ -52,6 +50,8 @@ parser.add_argument("--model", type=Path, help="Panel of the model ('hero' order
 parser.add_argument("--output", help="Name of the PDF and PNG, relative to this script or absolute.")
 parser.add_argument("--xlim", type=float, nargs=2, help="Runtime axis range in the displayed units.")
 args = parser.parse_args()
+if args.classical and not args.model:
+    parser.error("--classical requires --model for the same test cases")
 
 if args.held_out:
     panels = held_out_panels()
@@ -63,8 +63,7 @@ if args.held_out:
              "Times are medians across the four training families.", fontsize=7.5, color=INK_2)
 else:
     timings = args.timings or ADA_TIMINGS
-    classical_dir = args.classical or TEST_PANEL / "classical"
-    model_dir = args.model or MODEL
+    classical_dir = args.classical or ROOT / "outputs/test_panel_s004_32_T200/classical"
     fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 4.6))
     fig.subplots_adjust(left=0.09, right=0.985, top=0.88, bottom=0.1, hspace=0.42, wspace=0.2)
     panels = []
@@ -74,7 +73,7 @@ else:
         if not panels:
             fig.supxlabel(f"wall-clock seconds per rollout on {timing['device']}", fontsize=8.5, y=0.015)
         seconds = runtime_seconds(timing, family)
-        samples = terminal_errors(family, classical_dir, model_dir)
+        samples = terminal_errors(family, classical_dir, args.model) if args.model else test_errors(family)
         panels.append((title, seconds, samples, (0.8, 3.8)))
     fig.supylabel(r"median relative error of $\eta$ at dimensionless time $T = 200$", fontsize=8.5, x=0.012)
 
@@ -116,7 +115,7 @@ fig.legend(handles=[
     Line2D([], [], color=MUTED, lw=1, marker="o", mfc="white", mec=MUTED, ms=4.5, label="Craig–Sulem series, order $M$"),
     Line2D([], [], color=BLUE, marker="*", ls="none", ms=9, mec="white", mew=0.6, label=r"learned surrogate $G_\theta$"),
     Line2D([], [], color=AXIS, ls=":", lw=1,
-           label="unpadded $M = 6$ (time only)" if args.held_out else "reference solver ($M = 6$)"),
+           label="unpadded $M = 6$ (time only)"),
 ], loc="upper center", ncol=3, bbox_to_anchor=(0.5, 0.995))
 fig.canvas.draw()
 

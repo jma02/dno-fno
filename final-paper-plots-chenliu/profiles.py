@@ -1,6 +1,5 @@
 """Wave examples and the near-median and severe cases for the epoch-10 EMA."""
 
-import json
 from string import ascii_lowercase
 
 import numpy as np
@@ -9,12 +8,11 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import ConnectionPatch
 from matplotlib.ticker import MaxNLocator
 
-from scripts.held_out_figures import profile_snapshots
+from scripts.held_out_figures import TAG, TEST_PANEL, median_case, profile_snapshots
 from style import (
     BLUE, DATA, FAMILIES, GRAY, INK, LIGHT, PANEL, RED, SKY, WIDTH, panel_title, plt, save, scientific,
 )
 
-SNAPSHOTS = PANEL / "s004_c45_had0_normuon_fb_d384_e10_f32"
 # Row in the reference archive, saved times, event time and labels.
 SEVERE = {
     "stokes": (23, (0, 40, 80, 127.2, 160, 200), 127.2, "Steepest face", "Steep travelling wave"),
@@ -106,13 +104,13 @@ def zoom(ax: Axes, x: np.ndarray, ref: np.ndarray, prediction: np.ndarray) -> No
 
 def snapshots(severe: bool) -> None:
     suffix = "-severe" if severe else ""
-    surrogate = dict(np.load(SNAPSHOTS / f"profile_snapshots{suffix}.npz"))
+    panel = PANEL if severe else TEST_PANEL
+    surrogate = dict(np.load(panel / TAG / f"profile_snapshots{suffix}.npz"))
     for family, title in FAMILIES:
         case, times, peak, event, description = SEVERE[family]
-        archive = PANEL / f"{family}_trajs.npz"
+        archive = panel / f"{family}_trajs.npz"
         if not severe:
-            errors = json.loads((SNAPSHOTS / f"{family}.json").read_text())["orders"]["hero"]["terminal_eta_errors"]
-            case = int(np.argsort(errors)[len(errors) // 2])
+            case = median_case(family)
             times = (0, 40, 80, 120, 160, 200)
             description = "Near-median test case"
         elif family == "benjamin_feir":
