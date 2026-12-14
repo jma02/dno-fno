@@ -1,4 +1,4 @@
-"""Wave examples and the saved median-error and severe cases of the epoch-3 snapshot study."""
+"""Wave examples and the near-median and severe cases for the epoch-10 EMA."""
 
 import json
 from string import ascii_lowercase
@@ -13,7 +13,7 @@ from style import (
     BLUE, DATA, FAMILIES, GRAY, INK, LIGHT, PANEL, RED, SKY, WIDTH, panel_title, plt, save, scientific,
 )
 
-SNAPSHOTS = PANEL / "s004_c45_had0_normuon_fb_d384_e3_f32"
+SNAPSHOTS = PANEL / "s004_c45_had0_normuon_fb_d384_e10_f32"
 # Row in the reference archive, saved times, event time and labels.
 SEVERE = {
     "stokes": (23, (0, 40, 80, 127.2, 160, 200), 127.2, "Steepest face", "Steep travelling wave"),
@@ -113,9 +113,9 @@ def snapshots(severe: bool) -> None:
             errors = json.loads((SNAPSHOTS / f"{family}.json").read_text())["orders"]["hero"]["terminal_eta_errors"]
             case = int(np.argsort(errors)[len(errors) // 2])
             times = (0, 40, 80, 120, 160, 200)
-            description = "Median-error test case"
+            description = "Near-median test case"
         elif family == "benjamin_feir":
-            archive = SNAPSHOTS / "bf_profile_3711768.npz"
+            archive = PANEL / "bf_profile_3711768.npz"
         with np.load(archive) as saved:
             saved_times = saved["times"]
             frames = [int(np.argmin(abs(saved_times - t))) for t in times]

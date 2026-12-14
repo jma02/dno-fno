@@ -27,7 +27,7 @@ def gallery() -> None:
         "mlp_tangent_experiment": "MLP crest shift",
         "profiles/wave-profile-examples": "Wave families",
     }
-    for suffix, group in (("-severe", "Severe"), ("", "Median error")):
+    for suffix, group in (("-severe", "Severe"), ("", "Near-median error")):
         for name, family in FAMILIES:
             pages[f"profiles/profile-snapshots-{name.replace('_', '-')}{suffix}"] = f"{group} · {family}"
     with PdfWriter() as pdf:

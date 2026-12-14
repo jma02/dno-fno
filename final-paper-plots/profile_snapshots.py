@@ -1,7 +1,7 @@
 """Surface profiles of the Craig-Sulem reference and the learned surrogate superimposed at six times, one figure per
 family (after Fig. 2 of Mohaghegh et al., Applied Ocean Research 117, 2021).
 
-Each family shows the s004 test case whose terminal error is the median of the paper model's 32 (the panel of
+Each family shows the upper median (rank 17 of 32) by terminal error of the epoch-10 EMA (the s004 panel of
 accuracy_vs_runtime.py). The reference is the FP64 pad-8 M6 trajectory of that panel; the surrogate is the same
 rollout as the panel scorer (scripts/eval_classical_panel.py --hero-nnet 64), with every saved frame kept. After
 t = 0, each panel carries a zoom on its largest pointwise gap, drawn from both profiles' Fourier interpolants. The
@@ -29,9 +29,9 @@ from style import AXIS, BLUE, GRID, INK, INK_2, MUTED, TEXT_WIDTH, error_label, 
 
 ROOT = Path(__file__).resolve().parents[1]
 PANEL = ROOT / "outputs/test_panel_s004_32_T200"
-TAG = "s004_c45_had0_normuon_fb_d384_e3_f32"
+TAG = "s004_c45_had0_normuon_fb_d384_e10_f32"
 RUN = ROOT / f"outputs/c27_nested_b16_{TAG}"
-CHECKPOINT = ROOT / f"outputs/jonswap_slope_panel_20261114/{TAG}_ckpts/epoch3"
+CHECKPOINT = ROOT / f"outputs/jonswap_slope_panel_20261114/{TAG}_ckpts/epoch10"
 FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benjamin–Feir"), ("jonswap_tma", "JONSWAP/TMA"))
 TIMES = (0, 40, 80, 120, 160, 200)
 # Panel index, display times, and the event labelled on each alternative figure.
@@ -59,7 +59,7 @@ for family, _ in FAMILIES:
     errors = json.loads((PANEL / TAG / f"{family}.json").read_text())["orders"]["hero"]["terminal_eta_errors"]
     cases[family] = int(np.argsort(errors)[len(errors) // 2])
 if args.severe:
-    archives["benjamin_feir"] = PANEL / TAG / "bf_profile_3711768.npz"
+    archives["benjamin_feir"] = PANEL / "bf_profile_3711768.npz"
 
 if not args.plot_only:
     os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
@@ -77,51 +77,52 @@ if not args.plot_only:
 
     jax.config.update("jax_enable_x64", True)
     hero = pad_trunk(load_run(RUN, checkpoint="best_weight_ema", checkpoint_dir=CHECKPOINT))
+    times = jnp.asarray(np.arange(251, dtype=np.float64) * 0.8)
     if args.severe and not archives["benjamin_feir"].exists():
-        source = ROOT / "outputs/dataset_s004_20261202/arrays"
+        source = ROOT / "outputs/dataset_s004_fullband_20261207/arrays"
         row = 8760000  # frame zero of held-out simulation 3711768
         depth = np.load(source / "depth.npy", mmap_mode="r")[row:row + 1].astype(float)
         state = ti.State(*(jnp.asarray(np.load(source / f"{field}.npy", mmap_mode="r")[row:row + 1], dtype=jnp.float64)
                            for field in ("eta", "xi")))
-        times = jnp.arange(251) * 0.8
         params = ti.make_solver_params(1024, 2 * np.pi, jnp.asarray(depth[:, None]), dno_order=6, pad_factor=8,
                                        filter_fraction=FAMILY_CONFIGS["benjamin_feir"].filter_fraction)
         truth = ti.rollout(state, times, params, save_gxi=False, substeps_per_interval=80,
                            method="gl2_if", implicit_iterations=4, zero_mean_xi=True)
         np.savez(archives["benjamin_feir"], times=times, depths=depth, simulation_ids=[3711768],
                  truth_eta=truth["eta"], truth_xi=truth["xi"])
+
+    # Trace depth and fix the time grid as in eval_classical_panel.py. Save every step
+    # for the two events between frames so the model never restarts mid-trajectory.
+    @partial(jax.jit, static_argnames=("fraction", "dense"))
+    def predict(initial: ti.State, depth: jax.Array, fraction: float, dense: bool) -> jax.Array:
+        params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=1, pad_factor=1,
+                                       filter_fraction=fraction)
+        predict_hat = partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024, order=1, pad_factor=1,
+                              backend="interleaved_cufftdx", precision="fp64")
+        return optimized_rollout(initial, times, params=params, predict_hat=predict_hat, substeps=80,
+                                 network=hero_network(hero, jnp.log(depth)), nnet=64, save_every_step=dense)["eta"][:, 0]
+
     surrogate = {}
     for family, _ in FAMILIES:
         case = cases[family]
         with np.load(archives[family]) as saved:
-            times = jnp.asarray(saved["times"][:251])
             ref = ti.State(*(saved[key][:, case:case + 1] for key in ("truth_eta", "truth_xi")))
             state = ti.State(*(jnp.asarray(field[0]) for field in ref))
             depth = jnp.asarray(saved["depths"][case:case + 1])
-        params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=1, pad_factor=1,
-                                       filter_fraction=FAMILY_CONFIGS[family].filter_fraction)
-        predict_hat = partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024, order=1, pad_factor=1,
-                              backend="interleaved_cufftdx", precision="fp64")
-        advance = partial(optimized_rollout, params=params, predict_hat=predict_hat,
-                          network=hero_network(hero, jnp.log(depth)), nnet=64)
-        model = advance(state, times, substeps=80)
-        surrogate[family] = np.asarray(model["eta"][:, 0])
-        if args.severe:
-            # Continue each trajectory from its own last saved state if the event lies between frames.
-            steps = np.rint(np.asarray(times) * 100).astype(int)
-            for t in SEVERE[family][1]:
-                step = round(t * 100)
-                i = steps.searchsorted(step, side="right") - 1
-                n = int(step - steps[i])
-                if n:
-                    interval = jnp.asarray([steps[i], step]) / 100
-                    local = advance(ti.State(model["eta"][i], model["xi"][i]), interval, substeps=n)
-                    params6 = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=6, pad_factor=8,
-                                                    filter_fraction=FAMILY_CONFIGS[family].filter_fraction)
-                    local_ref = ti.rollout(ti.State(*(jnp.asarray(field[i]) for field in ref)), interval, params6,
-                                           save_gxi=False, substeps_per_interval=n, implicit_iterations=4,
-                                           zero_mean_xi=True, method="gl2_if")
-                    surrogate[f"{family}_{step}"] = np.stack([local_ref["eta"][-1, 0], local["eta"][-1, 0]])
+        fraction = FAMILY_CONFIGS[family].filter_fraction
+        step = round(SEVERE[family][2] * 100) if args.severe else 0
+        i, n = divmod(step, 80)
+        model = predict(state, depth, fraction, dense=bool(n))
+        surrogate[family] = np.asarray(model[::80] if n else model)
+        if n:
+            # Advance M6 from its preceding saved frame to the exact event time.
+            interval = jnp.asarray([80 * i, step]) / 100
+            params6 = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=6, pad_factor=8,
+                                            filter_fraction=fraction)
+            local_ref = ti.rollout(ti.State(*(jnp.asarray(field[i]) for field in ref)), interval, params6,
+                                   save_gxi=False, substeps_per_interval=n, implicit_iterations=4,
+                                   zero_mean_xi=True, method="gl2_if")
+            surrogate[f"{family}_{step}"] = np.stack([local_ref["eta"][-1, 0], model[step]])
     np.savez(cache, **surrogate)
 
 surrogate = dict(np.load(cache))
@@ -229,7 +230,7 @@ for family, title in FAMILIES:
         fig.text(0.095, 0.965, f"{title}   ·   {description[family]}", va="center", fontsize=10.5)
         fig.text(0.99, 0.965, rf"$h = {depth:.3g}$", ha="right", va="center", color=INK_2)
     else:
-        fig.text(0.99, 0.975, f"{title}, test case of median error, $h = {depth:.3g}$", ha="right", va="center",
+        fig.text(0.99, 0.975, f"{title}, near-median test case, $h = {depth:.3g}$", ha="right", va="center",
                  color=INK_2, fontsize=7.5)
     out = Path(__file__).resolve().parent / "profiles" / f"profile-snapshots-{family.replace('_', '-')}{suffix}"
     fig.savefig(out.with_suffix(".pdf"))
