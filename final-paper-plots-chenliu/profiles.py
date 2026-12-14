@@ -13,12 +13,12 @@ from style import (
     BLUE, DATA, FAMILIES, GRAY, INK, LIGHT, PANEL, RED, SKY, WIDTH, panel_title, plt, save, scientific,
 )
 
-# Row in the reference archive, saved times, event time and labels.
+# Row in the reference archive and saved times.
 SEVERE = {
-    "stokes": (23, (0, 40, 80, 127.2, 160, 200), 127.2, "Steepest face", "Steep travelling wave"),
-    "tanaka": (3, (0, 0.8, 1.11, 1.6, 3.2, 200), 1.11, "Peak collision", "Head-on collision"),
-    "benjamin_feir": (0, (0, 40, 80, 120, 153.58, 200), 153.58, "Peak envelope", "Wave-packet focusing"),
-    "jonswap_tma": (27, (0, 40, 80, 101.6, 160, 200), 101.6, "Highest crest", "Extreme crest"),
+    "stokes": (23, (0, 40, 80, 127.2, 160, 200)),
+    "tanaka": (3, (0, 0.8, 1.11, 1.6, 3.2, 200)),
+    "benjamin_feir": (0, (0, 40, 80, 120, 153.58, 200)),
+    "jonswap_tma": (27, (0, 40, 80, 101.6, 160, 200)),
 }
 PERIOD = 2 * np.pi
 DASH = (0, (3.0, 2.2))
@@ -38,8 +38,10 @@ def examples() -> None:
             ("JONSWAP/TMA", "finite depth", 13394700), ("JONSWAP/TMA", "deep water", 14294300))
     fig, axes = plt.subplots(4, 2, figsize=(WIDTH, 10.7), sharex=True)
     fig.subplots_adjust(left=0.092, right=0.982, top=0.946, bottom=0.084, hspace=0.59, wspace=0.206)
+    profiles = []
     for ax, letter, (family, description, row) in zip(axes.flat, ascii_lowercase[:8], rows, strict=True):
         profile, h = np.asarray(eta[row], float), float(depth[row])
+        profiles.append(profile)
         details = [f"$h={h:.3g}$"]
         if family == "Stokes":
             details.insert(0, f"$k={1 + np.argmax(abs(np.fft.rfft(profile))[1:])}$")
@@ -50,7 +52,6 @@ def examples() -> None:
         panel_title(ax, letter, f"{family}, {description}", size=16)
         ax.text(1, 1.075, "   ".join(details), transform=ax.transAxes, ha="right", va="bottom", color=GRAY, fontsize=14)
         ax.axhline(0, color=LIGHT, lw=1.2, zorder=0)
-        ax.fill_between(x, profile, 0, color=SKY, alpha=0.16, lw=0)
         ax.plot(x, profile, color=BLUE)
         ax.yaxis.set_major_locator(MaxNLocator(3, steps=[1, 2, 2.5, 5, 10]))
         ax.margins(y=0.13)
@@ -58,6 +59,11 @@ def examples() -> None:
     limits = [ax.get_ylim() for ax in axes[2]]
     for ax in axes[2]:
         ax.set_ylim(min(lo for lo, _ in limits), max(hi for _, hi in limits))
+    # Shade the water below each surface, down to the bottom of its panel.
+    for ax, profile in zip(axes.flat, profiles, strict=True):
+        bottom, top = ax.get_ylim()
+        ax.fill_between(x, profile, bottom, color=SKY, alpha=0.16, lw=0)
+        ax.set_ylim(bottom, top)
     for ax in axes[:, 0]:
         ax.set_ylabel(r"$\eta$")
     for ax in axes[-1]:
@@ -107,12 +113,12 @@ def snapshots(severe: bool) -> None:
     panel = PANEL if severe else TEST_PANEL
     surrogate = dict(np.load(panel / TAG / f"profile_snapshots{suffix}.npz"))
     for family, title in FAMILIES:
-        case, times, peak, event, description = SEVERE[family]
+        case, times = SEVERE[family]
         archive = panel / f"{family}_trajs.npz"
         if not severe:
             case = median_case(family)
             times = (0, 40, 80, 120, 160, 200)
-            description = "Near-median test case"
+            title = f"{title}  ·  Near-median test case"
         elif family == "benjamin_feir":
             archive = PANEL / "bf_profile_3711768.npz"
         with np.load(archive) as saved:
@@ -126,8 +132,8 @@ def snapshots(severe: bool) -> None:
             if round(100 * saved_times[frame]) != round(100 * t):
                 reference[i], model[i] = surrogate[f"{family}_{round(100 * t)}"]
         draw_snapshots(f"profiles/profile-snapshots-{family.replace('_', '-')}{suffix}",
-                       f"{title}  ·  {description}", f"$h={depth:.3g}$", np.asarray(times), reference, model,
-                       peak if severe else None, event, carrier_envelope=severe and family == "benjamin_feir")
+                       title, f"$h={depth:.3g}$", np.asarray(times), reference, model,
+                       carrier_envelope=severe and family == "benjamin_feir")
 
 
 def held_out_snapshots() -> None:
@@ -144,11 +150,11 @@ def held_out_snapshots() -> None:
                 title = "Gaussian hump released from rest  ·  Shallow water"
                 parameters += rf"    $\sigma={case['width']:.3g}$    $A={case['amplitude']:.3g}$"
             draw_snapshots(f"profiles/{family}-profiles-{group}", title, parameters, times, ref, model,
-                           case.get("crest_t"), "M6 crest", note=note)
+                           crest_time=case.get("crest_t"), note=note)
 
 
 def draw_snapshots(stem: str, title: str, parameters: str, times: np.ndarray, reference: np.ndarray,
-                   model: np.ndarray, peak: float | None, event: str, *, carrier_envelope: bool = False,
+                   model: np.ndarray, *, crest_time: float | None = None, carrier_envelope: bool = False,
                    note: str = "") -> None:
     nx = reference.shape[-1]
     x = PERIOD * np.arange(nx) / nx
@@ -173,11 +179,13 @@ def draw_snapshots(stem: str, title: str, parameters: str, times: np.ndarray, re
         fig.text(0.094, 0.872, note, color=GRAY, fontsize=14)
     for i, (ax, t, ref, pred) in enumerate(zip(axes.flat, times, reference, model, strict=True)):
         ax.axhline(0, color=LIGHT, lw=1.2, zorder=0)
+        # Shade the water below the reference surface, down to the bottom of the panel.
+        ax.fill_between(x, ref, low - 0.08 * span, color=SKY, alpha=0.16, lw=0)
         if envelope is not None:
             ax.plot(x, envelope[i], color=RED, lw=2, ls=":")
         ax.plot(x, ref, color=INK, lw=3.2)
         ax.plot(x, pred, color=SKY, lw=2.8, ls=DASH)
-        label = f"$t={t:g}$" + (f"   {event}" if t == peak else "")
+        label = f"$t={t:g}$" + ("   M6 crest" if t == crest_time else "")
         panel_title(ax, ascii_lowercase[i], label, size=16)
         detail = "Initial state"
         if t:
