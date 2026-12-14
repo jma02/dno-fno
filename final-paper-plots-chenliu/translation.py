@@ -6,7 +6,7 @@ import numpy as np
 
 from scripts.analyze_rollout_translation_decomposition import aligned_fields, optimal_displacement
 from solver.solvers.time_integrator import State, make_solver_params, rollout
-from style import BLUE, INK, LIGHT, ROOT, TEAL, WIDTH, panel_title, plt, save
+from style import BLUE, INK, ROOT, TEAL, WIDTH, panel_title, plt, save
 
 
 def translations() -> None:
@@ -56,34 +56,3 @@ def translations() -> None:
                ylim=(0, 0.85), yticks=(0, 0.25, 0.5, 0.75))
     fig.legend(loc="upper center", ncols=3)
     save(fig, "tanaka_translation")
-
-    with np.load(ROOT / "outputs/mlp_tanaka_tangent_20261118/tangent_experiment/rollouts.npz") as data:
-        x, length = data["x"], float(data["length"])
-        completed = np.flatnonzero(data["completed"])
-        raw = data["raw_relative_error"][-1, completed]
-        case = completed[np.argmin(np.abs(raw - np.median(raw)))]
-        ref, predicted = data["truth_eta"][-1, case], data["pred_eta"][-1, case]
-        shift = float(data["shift"][-1, case])
-        depth, time = data["depths"][case], data["times"][-1]
-    moved = np.interp(x, x - shift, predicted, period=length)
-    peak = x[ref.argmax()]
-    window = (peak - 0.42, peak + 0.42)
-    top = 1.06 * max(ref.max(), predicted.max())
-
-    fig, (whole, crest) = plt.subplots(1, 2, figsize=(WIDTH, 5.1), width_ratios=(1.4, 1))
-    fig.subplots_adjust(left=0.09, right=0.975, bottom=0.19, top=0.755, wspace=0.25)
-    panel_title(whole, "a", rf"Isolated Tanaka wave at $t = {time:g}$")
-    panel_title(crest, "b", rf"Crest shift $s = {abs(shift):.3f}$")
-    whole.text(0.96, 0.89, rf"$h = {depth:.3g}$", transform=whole.transAxes, ha="right")
-    whole.axhline(0, color=LIGHT, lw=1, zorder=0)
-    whole.axvspan(*window, color=LIGHT, alpha=0.4, lw=0, zorder=0)
-    whole.set_xticks(np.linspace(0, length, 5), ["0", r"$\pi/2$", r"$\pi$", r"$3\pi/2$", r"$2\pi$"])
-    whole.set(xlim=(0, length), ylim=(-0.06 * top, 1.12 * top), ylabel=r"Elevation $\eta$", xlabel="Position $x$")
-    for field, label, color in ((ref, "M6 reference", INK), (predicted, "MLP rollout", BLUE)):
-        whole.plot(x, field, color=color)
-        crest.plot(x, field, color=color, label=label)
-        crest.vlines(x[field.argmax()], 0, field.max(), color=color, lw=1.4, ls=":")
-    crest.plot(x, moved, color=TEAL, ls="--", label="MLP moved back by $s$")
-    crest.set(xlim=window, ylim=(0.25 * top, 1.04 * top), yticks=(0.025, 0.05, 0.075), xlabel="Position $x$")
-    fig.legend(loc="upper center", ncols=3)
-    save(fig, "mlp_tangent_experiment")
