@@ -56,23 +56,35 @@ def summarize(panel: Path, family: str) -> str:
               "The paired comparison additionally requires a valid M3 run with positive terminal error."]
     if family == "stokes":
         key = f"{family}_{MODEL}"
-        tail = np.abs(data[f"{key}_energy"][-3:])
-        keep = data[f"{key}_valid"] & np.isfinite(data[key][-1]) & np.isfinite(tail).all(axis=0)
+        history = np.abs(data[f"{key}_energy"])
+        keep = data[f"{key}_valid"] & np.isfinite(data[key][-1]) & np.isfinite(history).all(axis=0)
         if keep.any():
             t0, t1, t2 = data["times"][-3:]
-            left, middle, right = tail[:, keep]
+            history = history[:, keep]
+            left, middle, right = history[-3:]
             excess = middle - (left + right) / 2
             draws = np.random.default_rng(20261213).choice(excess, (10_000, len(excess)))
             largest = np.argmax(abs(excess))
             with np.load(panel / "stokes_trajs.npz") as waves:
-                case = waves["simulation_ids"][keep][largest]
+                ids = waves["simulation_ids"][keep]
             lines += ["", "## Epoch 10 Stokes drift near the final time", "",
                       f"At t = {t0:g}, {t1:g} and {t2:g}, the mean drift (n = {len(excess)}) was "
                       f"{left.mean():.4g}, {middle.mean():.4g} and {right.mean():.4g}, respectively.",
                       f"At t = {t1:g} the difference from the average of the neighboring frames was "
                       f"{interval(float(excess.mean()), draws.mean(axis=1))}. "
-                      f"Wave {case} made the largest absolute contribution "
+                      f"Wave {ids[largest]} made the largest absolute contribution "
                       f"({excess[largest] / len(excess):+.4g} in the mean)."]
+            peak = history.mean(axis=1).argmax()
+            lines += ["", f"Median terminal drift was {np.median(right):.4g}. "
+                      "The following contributions use the same waves throughout.",
+                      "", "| Quantity | Mean | Largest absolute contributions to the mean by wave |",
+                      "| --- | ---: | --- |"]
+            for label, values in ((f"Peak at t = {data['times'][peak]:g}", history[peak]),
+                                  (f"Level at t = {t2:g}", right),
+                                  (f"Change from t = {t1:g} to {t2:g}", right - middle)):
+                top = np.argsort(abs(values))[::-1][:2]
+                contributions = ", ".join(f"{ids[i]} ({values[i] / len(ids):+.4g})" for i in top)
+                lines.append(f"| {label} | {values.mean():.4g} | {contributions} |")
     return "\n".join(lines) + "\n"
 
 
