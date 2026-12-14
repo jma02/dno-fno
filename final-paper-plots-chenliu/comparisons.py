@@ -9,9 +9,9 @@ from matplotlib.figure import Figure
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from matplotlib.ticker import LogLocator, MultipleLocator, NullLocator
+from matplotlib.ticker import LogLocator, NullLocator
 
-from scripts.held_out_figures import focused_panels, runtime_samples
+from scripts.held_out_figures import held_out_panels, runtime_seconds, terminal_errors
 from style import (
     BLUE, DATA, FAMILIES, GRAY, GREEN, INK, LIGHT, PANEL, RED, SKY, WIDTH,
     panel_title, plt, save, scientific,
@@ -70,7 +70,8 @@ def runtime() -> None:
         for ax, letter, (family, title) in zip(axes.flat, "abcd", FAMILIES, strict=True):
             path, = timings.glob(f"*_{family}.json")
             timing = json.loads(path.read_text())
-            seconds, samples = runtime_samples(timing, family, PANEL / "classical", learned, "terminal")
+            seconds = runtime_seconds(timing, family)
+            samples = terminal_errors(family, PANEL / "classical", learned)
             runtime_panel(ax, letter, title, seconds, samples)
             ax.set_xlim(limits)
             ax.set_xticks(np.arange(1, limits[1], 0.5))
@@ -80,30 +81,27 @@ def runtime() -> None:
         save(fig, "accuracy-vs-runtime" + suffix)
 
 
-def focused_runtime() -> None:
-    fig, axes = plt.subplots(2, 2, figsize=(WIDTH, 9.6))
-    fig.subplots_adjust(left=0.103, right=0.985, top=0.865, bottom=0.205, hspace=0.42, wspace=0.21)
-    for ax, letter, (title, seconds, samples, limits) in zip(axes.flat, "abcd", focused_panels(), strict=True):
+def held_out_runtime() -> None:
+    fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 5.8))
+    fig.subplots_adjust(left=0.103, right=0.985, top=0.765, bottom=0.245, wspace=0.21)
+    for ax, letter, (title, seconds, samples, limits) in zip(axes, "ab", held_out_panels(), strict=True):
         runtime_panel(ax, letter, title, seconds, samples)
         ax.set_xlim(limits)
-        ax.xaxis.set_major_locator(MultipleLocator(0.2))
+        ax.set_xticks(np.arange(60, 181, 20))
         n = np.isfinite(samples[5]).sum()
         if n < samples.shape[1]:
             ax.annotate(f"Unpadded M6 failed in {samples.shape[1] - n}/{samples.shape[1]} cases", (seconds["M6"], 1),
                         xycoords=("data", "axes fraction"), xytext=(-8, -6), textcoords="offset points",
                         ha="right", va="top", color=GRAY, fontsize=13)
-    for row in axes:
-        low, high = zip(*(ax.get_ylim() for ax in row), strict=True)
-        for ax in row:
-            ax.set_ylim(min(low) / 1.7, max(high))
+    low, high = zip(*(ax.get_ylim() for ax in axes), strict=True)
+    for ax in axes:
+        ax.set_ylim(min(low), max(high))
     runtime_legend(fig, r"Unpadded $M=6$ runtime")
-    fig.supxlabel("Wall-clock seconds per rollout on RTX 6000 Ada", y=0.119, fontsize=17)
-    fig.supylabel(r"Median relative error in $\eta$ against padded M6", x=0.012, y=0.535, fontsize=17)
-    fig.text(0.103, 0.068, r"The padded M6 reference stays valid through $T=53.6$ for all 32 focused wave groups (16 per depth).",
-             fontsize=14, color=GRAY)
-    fig.text(0.103, 0.032, r"Crest errors use each group's highest valid M6 crest. Timings use the median crest time "
-             r"($76.8$ at finite depth, $80$ in deep water).", fontsize=14, color=GRAY)
-    save(fig, "accuracy-vs-runtime-focused")
+    fig.supxlabel("RTX 6000 Ada benchmark (ms per 1,000 steps)", y=0.087, fontsize=17)
+    fig.supylabel(r"Median relative $L^2$ error in $\eta$", x=0.012, y=0.5, fontsize=17)
+    fig.text(0.103, 0.028, "Errors use 32 cases per family and a padded M6 reference. "
+             "Times are medians across the four training families.", fontsize=14, color=GRAY)
+    save(fig, "accuracy-vs-runtime-ood")
 
 
 def histories() -> None:

@@ -1,5 +1,5 @@
 """Truth-only panel: --n-ics cases of one family from the dataset's --split (test, or validation for a tuning panel),
-spread evenly over parameter groups (--selection stratified) or in proportion to them (uniform), rolled out to T = 200
+spread evenly over parameter groups (--selection stratified) or in proportion to them (uniform), rolled out to T = 200 by default
 with the paper's reference protocol (FP64 GL2, four iterations, M6 with 8x padding: eval_suite's default truth
 backend) in batches of --batch cases, saved in eval_suite's <family>_trajs.npz layout so the panel scorers
 (scripts/eval_classical_panel.py, final-paper-plots/error_vs_time.py) read it unchanged. The cases of an earlier panel
@@ -9,8 +9,8 @@ each rejected wave within its parameter group. Each finished batch is saved unde
 that died resumes after its last finished batch; the folder is removed once the panel is written.
 The test-only families draw from their samplers (--seed) on the dataset grid instead of reading a dataset: hump, the
 shallow-water Gaussian humps released from rest (solver/gen_data/hump_sampling.py), and focused, the focused rogue-wave groups
-(solver/gen_data/focused_group_sampling.py). For the 32 focused groups, follow this T=200 build with
-scripts/eval_focused_horizon.py to recover the common valid interval and individual crest times.
+(solver/gen_data/focused_group_sampling.py). The focused comparison uses --tmax 50. The separate study of
+the validity horizon in scripts/eval_focused_horizon.py uses the T=200 archive.
 
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/build_test_panel.py --family jonswap_tma \
         --dataset outputs/twoway_x2_dataset_20261124/arrays --n-ics 1024 \
@@ -18,9 +18,11 @@ scripts/eval_focused_horizon.py to recover the common valid interval and individ
 """
 import argparse
 import json
+import math
 import os
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 os.environ.setdefault("JAX_PLATFORMS", "cuda")
@@ -47,6 +49,7 @@ parser.add_argument("--split", type=DatasetSplit, default=DatasetSplit.TEST,
                     choices=[DatasetSplit.TEST, DatasetSplit.VALIDATION])
 parser.add_argument("--selection", default="stratified", choices=["stratified", "uniform"])
 parser.add_argument("--n-ics", type=int, default=1024)
+parser.add_argument("--tmax", type=int, help="Terminal time. Reduce the output spacing when needed to hit it exactly.")
 parser.add_argument("--exclude", type=Path, nargs="*", default=[],
                     help="Earlier panels' <family>_trajs.npz; their cases are not selected.")
 parser.add_argument("--batch", type=int, default=16, help="Cases per pad-8 truth rollout (32 runs out of memory).")
@@ -55,6 +58,12 @@ parser.add_argument("--refill", action="store_true",
 parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
 cfg = (FAMILY_CONFIGS | HELD_OUT_FAMILY_CONFIGS)[args.family]
+if args.tmax is not None:
+    if args.tmax <= 0:
+        parser.error("--tmax must be positive")
+    step = cfg.dt / cfg.substeps
+    stride = math.gcd(cfg.substeps, round(args.tmax / step))
+    cfg = replace(cfg, tmax=args.tmax, dt=stride * step, substeps=stride)
 excluded = np.concatenate([np.load(path)["simulation_ids"] for path in args.exclude]) if args.exclude else ()
 if args.family in HELD_OUT_FAMILY_CONFIGS:
     if args.refill:
@@ -73,10 +82,11 @@ else:
 times = np.arange(0.0, cfg.tmax + 0.5 * cfg.dt, cfg.dt)
 print(f"[{args.family}] {len(ics)} cases, {len(times)} frames", flush=True)
 chunks = []
+suffix = f"_T{args.tmax}" if args.tmax is not None else ""
 for start in range(0, len(ics), args.batch):
     batch = ics[start:start + args.batch]
     ids = np.asarray([ic.simulation_id for ic in batch])
-    path = args.output / f"{args.family}_chunks/{start:05d}.npz"  # finished batches: a crashed build resumes from them
+    path = args.output / f"{args.family}_chunks/{start:05d}{suffix}.npz"
     chunk = dict(np.load(path)) if path.exists() else {}
     if not np.array_equal(chunk.get("simulation_ids", ()), ids):
         chunk = {"simulation_ids": ids, **truth_rollout_batched(batch, jnp.asarray(times), nx, length, cfg)}

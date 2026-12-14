@@ -1,12 +1,11 @@
 """Surface profiles on a test-only family (hump, the shallow-water Gaussian humps released from rest, or focused, the
 focused rogue-wave groups): the Craig-Sulem reference and the paper model superimposed at
-six times, one figure per depth group. Humps use the median terminal error. Focused groups use the upper median
-crest error and show the shortened common interval plus the case's own highest valid M6 crest. Same zooms as
-final-paper-plots/profile_snapshots.py; each panel has its own vertical scale. The surrogate trajectories are cached
+six times, one figure per depth group. Humps use the median terminal error. Focused groups show the largest
+M6 crest relative to initial significant wave height at each depth through T=50. Same zooms as
+final-paper-plots/profile_snapshots.py. Focused waves use one vertical scale across times. The surrogate trajectories are cached
 next to the panel; --plot-only redraws from the cache.
 
-    uv run --no-sync scripts/eval_focused_horizon.py
-    uv run --no-sync final-paper-plots/held_out_profiles.py --family focused --plot-only
+    uv run --no-sync final-paper-plots/held_out_profiles.py --family focused --gpu 0
     uv run --no-sync final-paper-plots/held_out_profiles.py --family hump --plot-only
 """
 import argparse
@@ -23,7 +22,7 @@ from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 from style import AXIS, BLUE, GRID, INK, INK_2, MUTED, TEXT_WIDTH, error_label, plt  # noqa: E402
 
-from scripts.held_out_figures import HUMP, TAG, profile_cases, profile_snapshots  # noqa: E402
+from scripts.held_out_figures import FOCUSED, HUMP, TAG, profile_cases, profile_snapshots  # noqa: E402
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--family", default="hump", choices=["hump", "focused"])
@@ -32,7 +31,7 @@ parser.add_argument("--plot-only", action="store_true")
 args = parser.parse_args()
 focused = args.family == "focused"
 
-if not focused and not args.plot_only:
+if not args.plot_only:
     os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
     os.environ["JAX_PLATFORMS"] = "cuda"
     os.environ["XLA_FLAGS"] = os.environ.get("XLA_FLAGS", "") + " --xla_gpu_autotune_level=0"  # as the panel scorer
@@ -48,18 +47,29 @@ if not focused and not args.plot_only:
     jax.config.update("jax_enable_x64", True)
     hero = pad_trunk(load_run(ROOT / f"outputs/c27_nested_b16_{TAG}", checkpoint="best_weight_ema",
                               checkpoint_dir=ROOT / f"outputs/jonswap_slope_panel_20261114/{TAG}_ckpts/epoch10"))
-    case = profile_cases("hump")["shallow"]
-    with np.load(HUMP / "hump_trajs.npz") as saved:
-        saved_times = saved["times"]
-        depth = jnp.asarray(saved["depths"][case:case + 1])
-        state = ti.State(jnp.asarray(saved["truth_eta"][:1, case]), jnp.asarray(saved["truth_xi"][:1, case]))
-    params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=1, pad_factor=1,
-                                   filter_fraction=HELD_OUT_FAMILY_CONFIGS[args.family].filter_fraction)
-    predict_hat = partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024, order=1, pad_factor=1,
-                          backend="interleaved_cufftdx", precision="fp64")
-    model = optimized_rollout(state, jnp.asarray(saved_times), params=params, substeps=80, predict_hat=predict_hat,
-                              network=hero_network(hero, jnp.log(depth)), nnet=64)
-    np.savez(HUMP / TAG / "hump_profiles.npz", shallow=np.asarray(model["eta"][:, 0]))
+    panel = FOCUSED if focused else HUMP
+    with np.load(panel / f"{args.family}_trajs.npz") as saved:
+        grid = jnp.asarray(saved["times"])
+        depths, eta, xi = saved["depths"], saved["truth_eta"][0], saved["truth_xi"][0]
+    cfg = HELD_OUT_FAMILY_CONFIGS[args.family]
+    stride = round(float(grid[1] - grid[0]) / 0.01)
+
+    @jax.jit
+    def predict(state: ti.State, depth: jax.Array) -> jax.Array:
+        params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=1, pad_factor=1,
+                                       filter_fraction=cfg.filter_fraction)
+        predict_hat = partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024, order=1, pad_factor=1,
+                              backend="interleaved_cufftdx", precision="fp64")
+        return optimized_rollout(state, grid, params=params, substeps=stride, predict_hat=predict_hat,
+                                 network=hero_network(hero, jnp.log(depth)), nnet=64)["eta"][:, 0]
+
+    profiles = {}
+    for group, i in profile_cases(args.family).items():
+        state = ti.State(jnp.asarray(eta[i:i + 1]), jnp.asarray(xi[i:i + 1]))
+        profiles[group] = np.asarray(predict(state, jnp.asarray(depths[i:i + 1])))
+        if not np.isfinite(profiles[group]).all() or profiles[group].min() + depths[i] <= 0:
+            raise ValueError(f"Invalid {group} rollout for case {i}")
+    np.savez(panel / TAG / f"{args.family}_profiles.npz", **profiles)
 
 x = 2 * np.pi * np.arange(1024) / 1024
 
@@ -84,7 +94,7 @@ for group, (parameters, times, reference, surrogate) in profile_snapshots(args.f
         ax.text(1, 1.0, "initial state" if t == 0 else rf"$e_\theta = {error}$", transform=ax.transAxes,
                 ha="right", va="bottom", color=INK_2, fontsize=7.5)
         # Data in the lower 57% of each panel, the zoom above it.
-        low, high = truth.min(), truth.max()
+        low, high = (reference.min(), reference.max()) if focused else (truth.min(), truth.max())
         span = high - low
         ax.set_ylim(low - 0.08 * span, high + 0.815 * span)
         ax.set_yticks([v for v in MaxNLocator(3, steps=[1, 2, 2.5, 5, 10]).tick_values(low, high)
@@ -132,10 +142,8 @@ for group, (parameters, times, reference, surrogate) in profile_snapshots(args.f
         description = (rf"Focused wave group {parameters['case_id']}, {regime}, "
                        rf"$h = {parameters['depth']:.3g}$, $k_p = {parameters['peak_wavenumber']:.3g}$, "
                        rf"$k_p A = {parameters['peak_wavenumber'] * parameters['amplitude']:.2f}$, "
-                       rf"$A = {parameters['crest_over_hs']:.2f}\,H_s$, linear focus $t_f = {parameters['focus_t']:.0f}$")
-        fig.text(0.1, 0.918, rf"All 32 M6 references remain valid through $t=53.6$. "
-                 rf"For this case the last valid frame is at $t={parameters['last_valid_t']:g}$.",
-                 color=INK_2, fontsize=7.5)
+                       rf"linear focus $t_f = {parameters['focus_t']:.1f}$")
+        fig.text(0.1, 0.918, parameters["crest_note"], color=INK_2, fontsize=7.5)
     else:
         description = (rf"Gaussian hump released from rest in shallow water, "
                        rf"$h = {parameters['depth']:.3g}$, $\sigma = {parameters['width']:.3g}$, "

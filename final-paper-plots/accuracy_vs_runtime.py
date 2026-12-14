@@ -8,13 +8,11 @@ exact 128-channel cooperative kernel or the unpadded classical kernel. The dotte
 
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py
 
-Focused rogue waves (scripts/eval_focused_horizon.py): 16 cases per depth. Time the first available
-case of each depth in the T=200 archive to the shared cutoff and the depth group's median crest time.
-The crest errors themselves use each case's own highest valid M6 crest, not the median time.
+The held-out comparison uses 32 focused groups at T=50 and 32 shallow humps at T=200.
+Both panels use the median time per 1,000 steps in the four isolated Ada benchmarks above.
+See final-paper-plots-chenliu/README.md for the evaluation commands.
 
-    GPU=GPU-<uuid> scripts/time_focused_panel.sh
-    uv run --no-sync scripts/eval_focused_horizon.py --optimized
-    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --focused
+    uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --held-out
 
 The H100 build uses tanh.approx in GELU and thread-block clusters for the solver's stage-local exchanges.
 Both plots use the same classical errors.
@@ -38,7 +36,7 @@ from style import AXIS, BLUE, INK_2, MUTED, TEXT_WIDTH, error_label, plt
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.held_out_figures import FOCUSED, TAG, focused_panels, runtime_samples  # noqa: E402
+from scripts.held_out_figures import held_out_panels, runtime_seconds, terminal_errors  # noqa: E402
 
 ADA_TIMINGS = ROOT / "outputs/ada_e10_timing_T200_exact_w128"
 TEST_PANEL = ROOT / "outputs/test_panel_s004_32_T200"
@@ -46,51 +44,50 @@ FAMILIES = (("stokes", "Stokes"), ("tanaka", "Tanaka"), ("benjamin_feir", "Benja
 ORDERS = range(1, 6)
 MODEL = ROOT / "outputs/ada_e10_test_panel_T200_exact_w128"
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument("--focused", action="store_true", help="Plot the two focused-wave depths at both evaluation times.")
+parser.add_argument("--held-out", action="store_true", help="Compare focused waves and shallow-water humps.")
 parser.add_argument("--timings", type=Path, help="Batch-one time_single_rollouts.py output directory.")
 parser.add_argument("--classical", type=Path,
                     help="Classical panel of the test cases, one <family>.json per family.")
 parser.add_argument("--model", type=Path, help="Panel of the model ('hero' order), one <family>.json per family.")
 parser.add_argument("--output", help="Name of the PDF and PNG, relative to this script or absolute.")
-parser.add_argument("--xlim", type=float, nargs=2, help="Runtime axis range in seconds.")
+parser.add_argument("--xlim", type=float, nargs=2, help="Runtime axis range in the displayed units.")
 args = parser.parse_args()
 
-timings = args.timings or (FOCUSED / "ada_timings" if args.focused else ADA_TIMINGS)
-classical_dir = args.classical or (FOCUSED / "classical_optimized" if args.focused else TEST_PANEL / "classical")
-model_dir = args.model or (FOCUSED / TAG if args.focused else MODEL)
-
-fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 5.1 if args.focused else 4.6))
-fig.subplots_adjust(left=0.09, right=0.985, top=0.89 if args.focused else 0.88,
-                    bottom=0.19 if args.focused else 0.1, hspace=0.42, wspace=0.2)
-if args.focused:
-    panels = focused_panels(timings, classical_dir, model_dir)
-    fig.supxlabel("wall-clock seconds per rollout on RTX 6000 Ada", fontsize=8.5, y=0.11)
-    fig.supylabel(r"median relative $L^2$ error of $\eta$ against padded M6", fontsize=8.5, x=0.012, y=0.54)
-    fig.text(0.09, 0.06, r"Focused waves, 16 per depth. All 32 padded M6 references remain valid through $T=53.6$.",
-             fontsize=7.5, color=INK_2)
-    fig.text(0.09, 0.028, r"Bottom row errors use each wave's highest valid M6 crest. Timings use the median crest time "
-             r"($76.8$ finite, $80$ deep).", fontsize=7.5, color=INK_2)
+if args.held_out:
+    panels = held_out_panels()
+    fig, axes = plt.subplots(1, 2, figsize=(TEXT_WIDTH, 2.95))
+    fig.subplots_adjust(left=0.09, right=0.985, top=0.79, bottom=0.24, wspace=0.20)
+    fig.supxlabel("RTX 6000 Ada benchmark (ms per 1,000 steps)", fontsize=8.5, y=0.084)
+    fig.supylabel(r"median relative $L^2$ error in $\eta$", fontsize=8.5, x=0.012, y=0.51)
+    fig.text(0.09, 0.025, "Errors use 32 cases per family and a padded M6 reference. "
+             "Times are medians across the four training families.", fontsize=7.5, color=INK_2)
 else:
+    timings = args.timings or ADA_TIMINGS
+    classical_dir = args.classical or TEST_PANEL / "classical"
+    model_dir = args.model or MODEL
+    fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 4.6))
+    fig.subplots_adjust(left=0.09, right=0.985, top=0.88, bottom=0.1, hspace=0.42, wspace=0.2)
     panels = []
     for family, title in FAMILIES:
         path, = timings.glob(f"*_{family}.json")
         timing = json.loads(path.read_text())
         if not panels:
             fig.supxlabel(f"wall-clock seconds per rollout on {timing['device']}", fontsize=8.5, y=0.015)
-        seconds, samples = runtime_samples(timing, family, classical_dir, model_dir, "terminal")
+        seconds = runtime_seconds(timing, family)
+        samples = terminal_errors(family, classical_dir, model_dir)
         panels.append((title, seconds, samples, (0.8, 3.8)))
     fig.supylabel(r"median relative error of $\eta$ at dimensionless time $T = 200$", fontsize=8.5, x=0.012)
 
 labels = []
-for ax, (title, seconds, samples, xlim) in zip(axes.flat, panels, strict=True):
+for i, (ax, (title, costs, samples, xlim)) in enumerate(zip(axes.flat, panels, strict=True)):
     errors = np.nanmedian(samples[:5], axis=1)
     model_error = np.nanmedian(samples[-1])
     finite = np.isfinite(samples).sum(axis=1)
     n = samples.shape[1]
-    times = [seconds[f"M{m}"] for m in ORDERS]
-    ax.axvline(seconds["M6"], color=AXIS, ls=":", lw=1, zorder=1)
-    if args.focused and finite[5] < n:
-        ax.annotate(f"unpadded M6 failed in {n - finite[5]}/{n} cases", (seconds["M6"], 1),
+    times = [costs[f"M{m}"] for m in ORDERS]
+    ax.axvline(costs["M6"], color=AXIS, ls=":", lw=1, zorder=1)
+    if args.held_out and finite[5] < n:
+        ax.annotate(f"unpadded M6 failed in {n - finite[5]}/{n} cases", (costs["M6"], 1),
                     xycoords=("data", "axes fraction"), xytext=(-4, -4), textcoords="offset points",
                     ha="right", va="top", color=INK_2, fontsize=7)
     ax.plot(times, errors, color=MUTED, lw=1, zorder=2)
@@ -98,26 +95,28 @@ for ax, (title, seconds, samples, xlim) in zip(axes.flat, panels, strict=True):
     row = [ax.annotate(f"$M = {m}$" + ("" if finite[m-1] == n else f" ({finite[m-1]}/{n})"),
                        (t, e), xytext=(5, 3), textcoords="offset points", color=INK_2, fontsize=7)
            for m, t, e in zip(ORDERS, times, errors, strict=True)]
-    ax.scatter(seconds["model"], model_error, s=90, marker="*", color=BLUE, edgecolors="white", linewidths=0.6, zorder=5)
-    model_label = ax.annotate(f"${error_label(model_error)}$", (seconds["model"], model_error), xytext=(-6, -3),
+    ax.scatter(costs["model"], model_error, s=90, marker="*", color=BLUE, edgecolors="white", linewidths=0.6, zorder=5)
+    model_label = ax.annotate(f"${error_label(model_error)}$", (costs["model"], model_error), xytext=(-6, -3),
                               textcoords="offset points", ha="right", va="top", color=INK_2, fontsize=7)
-    labels.append((ax, row, model_label, list(zip(times, errors)), (seconds["model"], model_error)))
+    labels.append((ax, row, model_label, list(zip(times, errors)), (costs["model"], model_error)))
+    if args.held_out:
+        ax.set_xticks(np.arange(60, 181, 20))
+        title = f"({'ab'[i]})  {title}"
     ax.set_title(title, loc="left", pad=3)
     ax.set_yscale("log")
     ax.yaxis.set_major_locator(LogLocator(base=10, numticks=12))
     ax.yaxis.set_minor_locator(NullLocator())
     ax.set_xlim(*(args.xlim or xlim))
     ax.set_ylim(min(*errors, model_error) / 4, max(errors) * 8)
-if args.focused:
-    for pair in axes:
-        bounds = np.asarray([ax.get_ylim() for ax in pair])
-        for ax in pair:
-            ax.set_ylim(bounds[:, 0].min(), bounds[:, 1].max())
+if args.held_out:
+    bounds = np.asarray([ax.get_ylim() for ax in axes])
+    for ax in axes:
+        ax.set_ylim(bounds[:, 0].min(), bounds[:, 1].max())
 fig.legend(handles=[
     Line2D([], [], color=MUTED, lw=1, marker="o", mfc="white", mec=MUTED, ms=4.5, label="Craig–Sulem series, order $M$"),
     Line2D([], [], color=BLUE, marker="*", ls="none", ms=9, mec="white", mew=0.6, label=r"learned surrogate $G_\theta$"),
     Line2D([], [], color=AXIS, ls=":", lw=1,
-           label="unpadded $M = 6$ (time only)" if args.focused else "reference solver ($M = 6$)"),
+           label="unpadded $M = 6$ (time only)" if args.held_out else "reference solver ($M = 6$)"),
 ], loc="upper center", ncol=3, bbox_to_anchor=(0.5, 0.995))
 fig.canvas.draw()
 
@@ -151,7 +150,7 @@ for ax, row, model_label, points, star in labels:
     else:
         model_label.xyann = (-6, -3)
         model_label.set(ha="right", va="top")
-default = "accuracy-vs-runtime-focused" if args.focused else "accuracy-vs-runtime"
+default = "accuracy-vs-runtime-ood" if args.held_out else "accuracy-vs-runtime"
 out = Path(__file__).resolve().parent / (args.output or default)
 fig.savefig(out.with_suffix(".pdf"), metadata={"CreationDate": None})
 fig.savefig(out.with_suffix(".png"))

@@ -6,88 +6,87 @@ from typing import Any
 import numpy as np
 
 DATA = Path(__file__).resolve().parents[1] / "outputs"
-FOCUSED = DATA / "focused_horizon_32"
+FOCUSED = DATA / "focused_test_panel_32_T50"
 HUMP = DATA / "hump_shallow_test_panel_32_T200"
 TAG = "s004_c45_had0_normuon_fb_d384_e10_f32"
 
 
-def runtime_samples(timing: dict[str, Any], family: str, classical: Path, learned: Path,
-                    endpoint: str) -> tuple[dict[str, float], np.ndarray]:
-    """Median wall times and per-case surface errors, ordered M1 through M6, then the surrogate."""
+def runtime_seconds(timing: dict[str, Any], family: str) -> dict[str, float]:
+    """Median of the warm single-rollout timings for each method."""
     if timing["batch_size"] != 1:
         raise ValueError(f"{family} requires single-rollout timings")
     model_method, = timing["neural_runs"]
     methods = timing["families"][family]["methods"]
-    seconds = {"model" if name == model_method else name.split("_")[0]: float(np.median(record["seconds"]))
-               for name, record in methods.items()}
+    return {"model" if name == model_method else name.split("_")[0]: float(np.median(record["seconds"]))
+            for name, record in methods.items()}
+
+
+def terminal_errors(family: str, classical: Path, learned: Path) -> np.ndarray:
+    """Per-case surface errors, ordered M1 through M6, then the surrogate."""
     sweep = json.loads((classical / f"{family}.json").read_text())["orders"]
     model = json.loads((learned / f"{family}.json").read_text())["orders"]["hero"]
     records = [sweep[str(m)] for m in range(1, 7)] + [model]
-    return seconds, np.asarray([record[f"{endpoint}_eta_errors"] for record in records], dtype=float)
+    return np.asarray([record["terminal_eta_errors"] for record in records], dtype=float)
 
 
-def focused_panels(timings: Path = FOCUSED / "ada_timings", classical: Path = FOCUSED / "classical_optimized",
-                   learned: Path = FOCUSED / TAG) -> list[tuple[str, dict[str, float], np.ndarray, tuple[float, float]]]:
-    summary = json.loads((FOCUSED / "focused_summary.json").read_text())
-    source = summary["evaluation_source"]
-    groups = np.asarray(source["selected_parameter_group_ids"])
-    crest_times = np.array([source["cases_by_simulation_id"][str(i)]["crest_t"] for i in range(len(groups))])
+def held_out_panels() -> list[tuple[str, dict[str, float], np.ndarray, tuple[float, float]]]:
+    """Use the same isolated Ada benchmark for both horizons, in ms per 1,000 steps."""
+    runs = []
+    for family in ("stokes", "tanaka", "benjamin_feir", "jonswap_tma"):
+        path = DATA / "ada_e10_timing_T200_exact_w128" / f"ada_{family}.json"
+        timing = json.loads(path.read_text())
+        steps = timing["families"][family]["steps"]
+        runs.append({m: s * 1e6 / steps for m, s in runtime_seconds(timing, family).items()})
+    costs = {m: float(np.median([run[m] for run in runs])) for m in runs[0]}
     panels = []
-    for endpoint in ("terminal", "crest"):
-        for name, depth in (("finite", "Finite depth"), ("deep", "Deep water")):
-            path = timings / f"{name}_{endpoint}.json"
-            members = groups == name
-            horizon = summary["tmax"] if endpoint == "terminal" else np.median(crest_times[members])
-            timing = json.loads(path.read_text())
-            if not np.isclose(timing["families"]["focused"]["horizon"], horizon):
-                raise ValueError(f"{path} requires timings to T={horizon:g}")
-            title = f"{depth}, $T={horizon:g}$" if endpoint == "terminal" else f"{depth}, highest M6 crest"
-            limits = (0.2, 1.04) if endpoint == "terminal" else (0.3, 1.55)
-            seconds, samples = runtime_samples(timing, "focused", classical, learned, endpoint)
-            panels.append((title, seconds, samples[:, members], limits))
+    for panel, family, title in (
+        (FOCUSED, "focused", "Focused wave groups, $T=50$"),
+        (HUMP, "hump", "Shallow-water humps, $T=200$"),
+    ):
+        errors = terminal_errors(family, panel / "classical_optimized", panel / TAG)
+        panels.append((title, costs, errors, (45, 190)))
     return panels
 
 
 def profile_cases(family: str) -> dict[str, int]:
-    """Upper median by whole-surface error at the M6 crest time or at T=200 for humps."""
-    panel = FOCUSED if family == "focused" else HUMP
-    source = json.loads((panel / f"{family}_summary.json").read_text())["evaluation_source"]
+    """Largest crest relative to initial Hs per depth, or upper median terminal error for humps."""
+    if family == "hump":
+        model = json.loads((HUMP / TAG / "hump.json").read_text())["orders"]["hero"]
+        errors = model["terminal_eta_errors"]
+        return {"shallow": int(np.argsort(errors)[len(errors) // 2])}
+    source = json.loads((FOCUSED / "focused_summary.json").read_text())["evaluation_source"]
     groups = np.asarray(source["selected_parameter_group_ids"])
-    metric = "crest_eta_errors" if family == "focused" else "terminal_eta_errors"
-    errors = np.asarray(json.loads((panel / TAG / f"{family}.json").read_text())["orders"]["hero"][metric])
+    with np.load(FOCUSED / "focused_trajs.npz") as saved:
+        eta = saved["truth_eta"]
+    peaks = eta.max(axis=(0, 2)) / (4 * eta[0].std(axis=1))
     cases = {}
     for group in np.unique(groups):
         members = np.flatnonzero(groups == group)
-        cases[str(group)] = int(members[np.argsort(errors[members])[len(members) // 2]])
+        cases[str(group)] = int(members[peaks[members].argmax()])
     return cases
 
 
 def profile_snapshots(family: str) -> dict[str, tuple[dict[str, Any], np.ndarray, np.ndarray, np.ndarray]]:
     """Six matching times, M6 surfaces and epoch-10 predictions per depth group."""
-    focused = family == "focused"
-    panel = FOCUSED if focused else HUMP
+    panel = FOCUSED if family == "focused" else HUMP
     source = json.loads((panel / f"{family}_summary.json").read_text())["evaluation_source"]
     snapshots = {}
-    with np.load(panel / f"{family}_trajs.npz") as saved:
+    with np.load(panel / f"{family}_trajs.npz") as saved, np.load(panel / TAG / f"{family}_profiles.npz") as cache:
         times, truth = saved["times"], saved["truth_eta"]
-        end = len(times) - 1
         for group, case in profile_cases(family).items():
             case_id = int(saved["simulation_ids"][case])
             params = source["cases_by_simulation_id"][str(case_id)]
             params["case_id"] = case_id
-            if focused:
-                frames = np.linspace(0, end, 5).round().astype(int).tolist()
-                crest = int(saved["crest_frame"][case])
-                if crest in frames:
-                    frames[frames.index(crest)] = end - 1
-                frames.append(crest)
-                t = np.append(times[frames[:-1]], params["crest_t"])
-                ref = np.vstack([truth[frames[:-1], case], saved["crest_eta"][case]])
-                pred = np.load(panel / TAG / "eta.npy", mmap_mode="r")[frames, case]
-                order = np.argsort(t)
-                snapshots[group] = params, t[order], ref[order], pred[order]
+            if family == "focused":
+                crest = int(truth[:, case].max(axis=1).argmax())
+                params["crest_t"] = times[crest]
+                ratio = truth[crest, case].max() / (4 * truth[0, case].std())
+                params["crest_note"] = (
+                    rf"With $8\times$ padding, M6 reaches ${ratio:.2f}$ times the initial $H_s$, "
+                    rf"the highest ratio among the 16 cases in this depth range through $T=50$."
+                )
+                frames = [0, 25, 50, 75, crest, len(times) - 1]
             else:
-                frames = [0, 5, 15, 50, 150, end]
-                with np.load(panel / TAG / "hump_profiles.npz") as cache:
-                    snapshots[group] = params, times[frames], truth[frames, case], cache[group][frames]
+                frames = [0, 5, 15, 50, 150, len(times) - 1]
+            snapshots[group] = params, times[frames], truth[frames, case], cache[group][frames]
     return snapshots

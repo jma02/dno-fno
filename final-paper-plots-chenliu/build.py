@@ -10,7 +10,7 @@ os.environ["JAX_PLATFORMS"] = "cpu"
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 
 from translation import translations  # noqa: E402
-from comparisons import focused_runtime, histories, runtime, steepness  # noqa: E402
+from comparisons import held_out_runtime, histories, runtime, steepness  # noqa: E402
 from mode_balance import mode_balance_weights  # noqa: E402
 from profiles import examples, held_out_snapshots, snapshots  # noqa: E402
 from style import FAMILIES, OUT  # noqa: E402
@@ -20,7 +20,7 @@ def gallery() -> None:
     pages = {
         "accuracy-vs-runtime": "Accuracy and runtime on RTX 6000 Ada",
         "accuracy-vs-runtime-h100": "Accuracy and runtime on H100",
-        "accuracy-vs-runtime-focused": "Focused wave groups · Accuracy and runtime on RTX 6000 Ada",
+        "accuracy-vs-runtime-ood": "Focused waves and shallow-water humps · Accuracy and runtime",
         "error-vs-time": "Surface error over time",
         "hamiltonian-drift": "Hamiltonian drift",
         "jonswap-steepness": "JONSWAP/TMA steepness",
@@ -43,7 +43,7 @@ def gallery() -> None:
 
 if __name__ == "__main__":
     runtime()
-    focused_runtime()
+    held_out_runtime()
     histories()
     steepness()
     examples()

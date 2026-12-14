@@ -141,8 +141,7 @@ def held_out_snapshots() -> None:
                 regime = "Finite depth" if group == "finite" else "Deep water"
                 title = f"Focused wave group {case['case_id']}  ·  {regime}"
                 parameters += rf"    $k_p={case['peak_wavenumber']:.3g}$    $k_p A={case['peak_wavenumber'] * case['amplitude']:.2f}$"
-                note = (rf"All 32 M6 references remain valid through $t=53.6$. "
-                        rf"For this case the last valid frame is at $t={case['last_valid_t']:g}$.")
+                note = case["crest_note"]
             else:
                 title = "Gaussian hump released from rest  ·  Shallow water"
                 parameters += rf"    $\sigma={case['width']:.3g}$    $A={case['amplitude']:.3g}$"
