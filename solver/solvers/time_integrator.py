@@ -1166,16 +1166,18 @@ def rollout(
             }
         )
     if save_gxi:
-        gxi = jax.vmap(
-            lambda eta_row, xi_row: dno_series_eval(
-                eta_row,
-                xi_row,
+        # Keep waves batched, but reuse the padded FFT workspace across saved times.
+        gxi = jax.lax.map(
+            lambda frame: dno_series_eval(
+                frame[0],
+                frame[1],
                 params.k,
                 params.depth,
                 params.dno_order,
                 pad_factor=params.pad_factor,
-            )
-        )(eta, xi)
+            ),
+            (eta, xi),
+        )
         if params.filter_fraction < 1.0:
             # Match the resolved subspace used by the RHS and accepted states;
             # otherwise the order-M series amplifies discarded-mode roundoff.

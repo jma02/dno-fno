@@ -54,6 +54,25 @@ def summarize(panel: Path, family: str) -> str:
         lines.append(f"| {label} | {valid.sum()}/{valid.size} | {median} | {energy} | {paired.sum()} | {ratio} |")
     lines += ["", "A valid run stays finite with positive water depth at every saved time and has finite terminal metrics.",
               "The paired comparison additionally requires a valid M3 run with positive terminal error."]
+    if family == "stokes":
+        key = f"{family}_{MODEL}"
+        tail = np.abs(data[f"{key}_energy"][-3:])
+        keep = data[f"{key}_valid"] & np.isfinite(data[key][-1]) & np.isfinite(tail).all(axis=0)
+        if keep.any():
+            t0, t1, t2 = data["times"][-3:]
+            left, middle, right = tail[:, keep]
+            excess = middle - (left + right) / 2
+            draws = np.random.default_rng(20261213).choice(excess, (10_000, len(excess)))
+            largest = np.argmax(abs(excess))
+            with np.load(panel / "stokes_trajs.npz") as waves:
+                case = waves["simulation_ids"][keep][largest]
+            lines += ["", "## Epoch 10 Stokes drift near the final time", "",
+                      f"At t = {t0:g}, {t1:g} and {t2:g}, the mean drift (n = {len(excess)}) was "
+                      f"{left.mean():.4g}, {middle.mean():.4g} and {right.mean():.4g}, respectively.",
+                      f"At t = {t1:g} the difference from the average of the neighboring frames was "
+                      f"{interval(float(excess.mean()), draws.mean(axis=1))}. "
+                      f"Wave {case} made the largest absolute contribution "
+                      f"({excess[largest] / len(excess):+.4g} in the mean)."]
     return "\n".join(lines) + "\n"
 
 
