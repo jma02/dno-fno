@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO_ROOT / "models" / "dno-net"))
 sys.path.insert(0, str(REPO_ROOT / "train-jax-10m"))
 
 from losses import relative_l2_loss  # noqa: E402
-from dno_net_v2 import CraigSulemDNO, spline_filters  # noqa: E402
+from dno_net_v2 import CraigSulemDNO  # noqa: E402
 from solver.gen_data.pipeline.types import PhysicalFamilyId  # noqa: E402
 from translation_tangent_regularizer import (  # noqa: E402
     compute_phase_mechanism_loss,
@@ -342,25 +342,14 @@ def test_duplicate_filter_depths_preserve_predictions_and_parameter_gradients() 
         np.testing.assert_allclose(a, b, rtol=2e-4, atol=2e-7)
 
 
-def test_depth_tables_match_cubic_spline_including_clipped_depths() -> None:
-    from scipy.interpolate import make_interp_spline
-
-    grid = np.linspace(np.log(0.008), np.log(5.0), 129)
-    values = np.random.default_rng(1).normal(size=(129, 2, 3))
-    spline = make_interp_spline(grid, values)
-    depths = np.r_[np.log(0.004), grid, grid[:-1] + 0.016, np.log(8.0)]
-    actual = jax.jit(spline_filters)(jnp.asarray(spline.c), jnp.asarray(depths[:, None]), 5.0)
-    np.testing.assert_allclose(actual, spline(depths.clip(grid[0], grid[-1])), atol=1e-12)
-
-
 def test_packed_branches_preserve_native_values_and_gradients() -> None:
     nx, branches = 32, 2
     inputs = 0.05 * jax.random.normal(jax.random.PRNGKey(41), (2, nx, 2), dtype=jnp.float32)
     depth = jnp.log(jnp.asarray([[0.8], [8.0]], dtype=jnp.float32))
     probe = jax.random.normal(jax.random.PRNGKey(42), (2, nx, 1), dtype=jnp.float32)
-    for nested, tables in ((0, False), (1, False), (2, False), (1, True)):
+    for nested in (0, 1, 2):
         model = CraigSulemDNO(
-            width=8, n_blocks=2, nested_blocks=nested, latent=branches, mult_hidden=4, depth_tables=tables,
+            width=8, n_blocks=2, nested_blocks=nested, latent=branches, mult_hidden=4,
             surface_context_width=2, surface_feature_scales=(0.3, 0.1, 0.04, 0.7, 2.0, 0.5, 0.3),
             eta_scale=0.13, xi_scale=0.08, target_scale=0.12,
         )
@@ -394,10 +383,6 @@ def test_packed_branches_preserve_native_values_and_gradients() -> None:
             assert actual.dtype == expected.dtype
             np.testing.assert_allclose(actual, expected, rtol=2e-4, atol=2e-7)
             assert bool(jnp.all(jnp.isfinite(actual)))
-        if tables:
-            grad = np.asarray(actual_grad[0]["depth_tables"])
-            assert np.linalg.norm(grad[..., :4]) > 0 and np.linalg.norm(grad[..., 4:]) > 0
-            continue
         for index in range(2 - nested, 2):
             for part in ("gamma", "m_inner", "m_shared"):
                 assert sum(float(jnp.linalg.norm(value)) for value in jax.tree.leaves(

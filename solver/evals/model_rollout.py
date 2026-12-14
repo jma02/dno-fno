@@ -103,7 +103,6 @@ def load_run(
             mult_residual=bool(config.get("cs_mult_residual", False)),
             mult_scaled_inputs=bool(config.get("cs_mult_scaled_inputs", False)),
             mult_depth_film=bool(config.get("cs_mult_depth_film", False)),
-            depth_tables=bool(config.get("cs_depth_tables", False)),
             context_hidden=int(config.get("cs_context_hidden", config["cs_surface_context_width"])),
             domain_length=float(config["domain_length"]),
             xi_scale=float(config["xi_scale"]),
