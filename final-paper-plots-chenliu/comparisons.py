@@ -74,8 +74,8 @@ def runtime() -> None:
 
 
 def held_out_runtime() -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 5.8))
-    fig.subplots_adjust(left=0.103, right=0.985, top=0.765, bottom=0.245, wspace=0.21)
+    fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 5.45))
+    fig.subplots_adjust(left=0.103, right=0.985, top=0.75, bottom=0.197, wspace=0.21)
     for ax, letter, (title, seconds, samples, limits) in zip(axes, "ab", held_out_panels(), strict=True):
         runtime_panel(ax, letter, title, seconds, samples)
         ax.set_xlim(limits)
@@ -89,10 +89,8 @@ def held_out_runtime() -> None:
     for ax in axes:
         ax.set_ylim(min(low), max(high))
     runtime_legend(fig, r"Unpadded $M=6$ runtime")
-    fig.supxlabel("RTX 6000 Ada benchmark (ms per 1,000 steps)", y=0.087, fontsize=17)
-    fig.supylabel(r"Median relative $L^2$ error in $\eta$", x=0.012, y=0.5, fontsize=17)
-    fig.text(0.103, 0.028, "Errors use 32 cases per family and a padded M6 reference. "
-             "Times are medians across the four training families.", fontsize=14, color=GRAY)
+    fig.supxlabel("RTX 6000 Ada benchmark (ms per 1,000 steps)", y=0.028, fontsize=17)
+    fig.supylabel(r"Median relative $L^2$ error in $\eta$", x=0.012, y=0.53, fontsize=17)
     save(fig, "accuracy-vs-runtime-ood")
 
 

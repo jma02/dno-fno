@@ -55,12 +55,10 @@ if args.classical and not args.model:
 
 if args.held_out:
     panels = held_out_panels()
-    fig, axes = plt.subplots(1, 2, figsize=(TEXT_WIDTH, 2.95))
-    fig.subplots_adjust(left=0.09, right=0.985, top=0.79, bottom=0.24, wspace=0.20)
-    fig.supxlabel("RTX 6000 Ada benchmark (ms per 1,000 steps)", fontsize=8.5, y=0.084)
-    fig.supylabel(r"median relative $L^2$ error in $\eta$", fontsize=8.5, x=0.012, y=0.51)
-    fig.text(0.09, 0.025, "Errors use 32 cases per family and a padded M6 reference. "
-             "Times are medians across the four training families.", fontsize=7.5, color=INK_2)
+    fig, axes = plt.subplots(1, 2, figsize=(TEXT_WIDTH, 2.77))
+    fig.subplots_adjust(left=0.09, right=0.985, top=0.776, bottom=0.19, wspace=0.20)
+    fig.supxlabel("RTX 6000 Ada benchmark (ms per 1,000 steps)", fontsize=8.5, y=0.025)
+    fig.supylabel(r"median relative $L^2$ error in $\eta$", fontsize=8.5, x=0.012, y=0.54)
 else:
     timings = args.timings or ADA_TIMINGS
     classical_dir = args.classical or ROOT / "outputs/test_panel_s004_32_T200/classical"
