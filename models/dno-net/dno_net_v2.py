@@ -159,7 +159,7 @@ class CraigSulemDNO(nn.Module):
     target_scale: float = 1.0
     h_clip_max: float = 5.0           # Learned filters see depth clipped here; the baseline does not.
     depth_tables: bool = False
-    g0_fp64: bool = False
+    g0_fp64: bool = True
 
     def _g0_apply(
         self, x_phys: jnp.ndarray, h: jnp.ndarray, grid_size: int,

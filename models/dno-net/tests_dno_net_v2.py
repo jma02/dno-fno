@@ -257,8 +257,8 @@ def test_fp64_g0_keeps_g1_and_learned_correction_unchanged() -> None:
     inputs = jnp.broadcast_to(jnp.stack((eta, xi), axis=-1), (2, nx, 2)).astype(jnp.float32)
     eta, xi = inputs[..., 0], inputs[..., 1]
     depth = jnp.log(jnp.asarray([[.04], [12.]], dtype=jnp.float32))
-    control = _model(nested_blocks=1).clone(domain_length=8 * pi, xi_scale=.08, target_scale=.13)
-    wide = control.clone(g0_fp64=True)
+    wide = _model(nested_blocks=1).clone(domain_length=8 * pi, xi_scale=.08, target_scale=.13)
+    control = wide.clone(g0_fp64=False)
     variables = _activate_residual(control.init(jax.random.key(17), inputs, depth))
 
     # Independent two-sided Fourier reference, including the Nyquist component of the rounded input.

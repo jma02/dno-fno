@@ -210,6 +210,7 @@ class ComputeMetricsTest(unittest.TestCase):
         config = {
             "model": "cs_dno", "norm": "scale", "width": 8, "n_blocks": 1,
             "cs_nested_blocks": 1, "latent": 2, "cs_n_polys": 3, "cs_mult_hidden": 4,
+            "cs_g0_fp64": model.g0_fp64,
             "cs_surface_feature_scales": scales, "cs_surface_context_width": 4,
             "domain_length": 2 * np.pi, "xi_scale": 1.0, "eta_scale": 1.0, "target_scale": 1.0,
         }

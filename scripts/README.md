@@ -35,6 +35,8 @@ For a fresh experiment, call the trainer with a new `--run_name`. Its defaults
 are `--epochs 1 --lr 2e-5`; `--schedule_epochs` can set a separate schedule
 horizon, and `--stop_after_epoch` limits execution without changing that schedule.
 Use `--model cs_dno --norm scale` for CS-DNO or `--model fno` for the baseline.
+CS-DNO computes standalone `G0(xi)` in float64 by default, including during
+training rollouts. Use `--no-cs_g0_fp64` for the float32 control.
 
 ```sh
 uv run --no-sync python train-jax-10m/1d_dno_fno_jax_ema_grad.py --help

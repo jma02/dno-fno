@@ -22,7 +22,7 @@ class MLP1d(nn.Module):
         batch_size, grid_size, _ = inputs.shape
         # Only its parameter-free analytic methods are used; no CS feature network is built.
         analytic = CraigSulemDNO(
-            width=0, surface_feature_scales=(), domain_length=self.domain_length,
+            width=0, surface_feature_scales=(), domain_length=self.domain_length, g0_fp64=False,
             eta_scale=self.eta_scale, xi_scale=self.xi_scale, target_scale=self.target_scale,
         )
         baseline = (analytic._linear_baseline(inputs[..., 1], depth)
