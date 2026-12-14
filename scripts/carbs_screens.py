@@ -1,147 +1,138 @@
-"""CARBS over full-float32 one-epoch screens of carbs_045's architecture on the s004 dataset: one suggestion per GPU.
+"""Fresh one-epoch CARBS screens centered on the full-band s004 NorMuon recipe.
 
-Screens are scored on the tuning panel (outputs/tuning_panel_s004_32_T200: 32 s004 validation-split cases per family,
-JONSWAP's in proportion to its parameter groups), never on the test panel. The architecture is fixed at carbs_045's
-and the Hadamard loss is off (FIXED), so every trial trains on the fused multiplier path and scores on the optimized
-kernel like the float32 ablations. Every float32 screen on s004 (tag ending in _f32, seed 0, FIXED, window translation
-loss on Tanaka rows) with
-a tuning-panel score is an observation, so hand-run screens seed the search and a restarted driver picks up where it
-left off. Each suggestion runs through scripts/one_epoch_screen.sh as tag carbs_NNN_f32; its cost is its training
-steps per epoch, so another user's job sharing the GPU cannot change it.
-Batch size is fixed at 48. Objective (minimized): mean of log Tanaka and log JONSWAP geomean/M3. A screen with Stokes, BF or one-way JONSWAP over
-1x M3 counts as failed: CARBS keeps failures off its Pareto front and steers away from them.
-Usage: uv run --no-sync python scripts/carbs_screens.py --gpus 0 1 --wait_pids PID0 PID1
+Trial zero measures the center. Only this search's validation rollouts enter CARBS.
+Minimize mean log error relative to M3 on Tanaka and JONSWAP/TMA at T=200;
+also report the separate Tanaka and shallow JONSWAP 64-case validation panels.
+
+    uv run --no-sync python scripts/carbs_screens.py --gpus 0 1 --trials 12 \
+        --ready-file outputs/ablate_e10_cutoff/ready
 """
 
 import argparse
 import json
 import math
-import re
+import os
 import subprocess
+import sys
 import threading
 import time
-from contextlib import suppress
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from carbs import CARBS, CARBSParams, LinearSpace, LogSpace, ObservationInParam, Param
+import numpy as np
+from carbs import CARBS, CARBSParams, LinearSpace, LogSpace, ObservationInParam, Param, ParamDictType
 
 ROOT = Path(__file__).resolve().parents[1]
-DATASET = "outputs/dataset_s004_20261202/arrays"
-TRAIN_ROWS = 16_544_920
-SCORES = ROOT / "outputs/tuning_panel_s004_32_T200/one_epoch_scores.log"
+OUTPUTS = ROOT / "outputs"
+CENTER = json.loads((OUTPUTS / "c27_nested_b16_s004_c45_had0_normuon_fb_d384_e10_f32/config.json").read_text())
+STEPS = math.ceil(CENTER["train_examples"] / CENTER["batch_size"])
+PANELS = {
+    "tuning": (OUTPUTS / "tuning_panel_s004_32_T200", ("stokes", "tanaka", "benjamin_feir", "jonswap_tma")),
+    "tanaka64": (OUTPUTS / "tanaka_panel_s004_64_T200", ("tanaka",)),
+    "shallow64": (OUTPUTS / "shallow_panel_s004_64_T200", ("jonswap_tma",)),
+}
 LIMITS = {"stokes": 1.0, "benjamin_feir": 1.0, "one_way": 1.0}
-# The fused multiplier kernel needs hidden 320 and latent 4; the optimized scoring kernel takes carbs_045's trunk.
-FIXED = {"width": 256, "latent": 4, "cs_mult_hidden": 320, "cs_mult_layers": 7, "cs_context_hidden": 56,
-         "hadamard_weight": 0.0, "batch_size": 48}
-NORMUON = True  # s004_c45_had0_normuon_f32 beat s004_c45_had0_f32 on Tanaka and JONSWAP on both panels
-SPACE = [  # centred on carbs_045
-    Param("lr", LogSpace(min=1e-4, max=2e-3), 4.89e-4),
-    Param("muon_lr", LogSpace(min=3e-4, max=3e-3), 9.86e-4),
-    Param("counter_propagating_weight", LogSpace(min=1, max=40), 9.59),
-    Param("gradient_ema_decay", LinearSpace(min=0, max=0.9), 0.0824),
-    Param("mode_balanced_weight", LogSpace(min=1, max=40), 12.4),
-    Param("translation_tangent_weight", LogSpace(min=0.1, max=40), 1.13),
-    Param("phase_mechanism_weight", LogSpace(min=5e-4, max=1.3e-2), 2.76e-3),
-    Param("rollout_training_weight", LogSpace(min=0.2, max=5), 1.62),
-    Param("weight_ema_decay", LinearSpace(min=0.99, max=0.999), 0.993),
-    Param("weight_ema_start_fraction", LinearSpace(min=0.5, max=0.95), 0.887),
-    Param("rollout_training_steps", LogSpace(min=5, max=30, is_integer=True), 10),
-]
-LINE = re.compile(r"\S+ \S+ (\S+) epoch 1 (\w+): finite (\d+)/(\d+), .*?geomean/M3 ([\d.]+)"
-                  r"(?:; two-way ([\d.]+) beats \S+; one-way ([\d.]+))?")
+FIXED = ("width", "latent", "cs_mult_hidden", "cs_mult_layers", "cs_context_hidden", "batch_size",
+         "hadamard_weight", "label_k_max", "data_k_max", "data_high_band_weight")
+RANGES = {
+    "lr": LogSpace(min=1e-4, max=2e-3),
+    "muon_lr": LogSpace(min=3e-4, max=3e-3),
+    "counter_propagating_weight": LogSpace(min=1, max=40),
+    "gradient_ema_decay": LinearSpace(min=0, max=0.9),
+    "mode_balanced_weight": LogSpace(min=1, max=40),
+    "translation_tangent_weight": LogSpace(min=0.1, max=40),
+    "phase_mechanism_weight": LogSpace(min=5e-4, max=1.3e-2),
+    "rollout_training_weight": LogSpace(min=0.2, max=5),
+    "weight_ema_decay": LinearSpace(min=0.99, max=0.999),
+    "weight_ema_start_fraction": LinearSpace(min=0.5, max=0.95),
+    "rollout_training_steps": LogSpace(min=5, max=30, is_integer=True),
+}
+SPACE = [Param(name, bounds, CENTER[name]) for name, bounds in RANGES.items()]
 
 
-def scores() -> tuple[dict[str, dict[str, float]], set[str]]:
-    """Per tag: geomean/M3 per family and JONSWAP's two_way and one_way from the last epoch-1 lines, NaN for a family
-    with a blown-up case; plus the set of finished tags."""
-    text = ""
-    with suppress(FileNotFoundError):  # no screen scored on the tuning panel yet
-        text = SCORES.read_text()
-    table: dict[str, dict[str, float]] = {}
-    for tag, family, finite, total, geomean, two_way, one_way in LINE.findall(text):
-        row = table.setdefault(tag, {})
-        row[family] = float(geomean) if finite == total else math.nan
-        if two_way:
-            row |= {"two_way": float(two_way), "one_way": float(one_way)}
-    return table, set(re.findall(r"\S+ \S+ (\S+) training process gone", text))
+def errors(path: Path, order: str) -> np.ndarray:
+    return np.asarray(json.loads(path.read_text())["orders"][order]["terminal_eta_errors"], dtype=float)
 
 
-def objective(row: dict[str, float]) -> tuple[float, bool]:
-    if len(row) < 6 or any(map(math.isnan, row.values())) or any(row[f] > lim for f, lim in LIMITS.items()):
-        return 10.0, True
-    return (math.log(row["tanaka"]) + math.log(row["jonswap_tma"])) / 2, False
+def screen(run: Path, gpu: int, inputs: ParamDictType) -> dict[str, float]:
+    # train_paper.sh auto-resumes by run name. Reserve a new, empty directory instead.
+    run.mkdir(parents=True)
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), XLA_PYTHON_CLIENT_MEM_FRACTION="0.40",
+               XLA_PYTHON_CLIENT_PREALLOCATE="false", DATASET=CENTER["dataset"], OUTPUT_ROOT=str(run.parent),
+               RUN_NAME=run.name, STOP_AFTER_EPOCH="1")
+    flags = [f"--{name}={inputs[name]}" for name in RANGES]
+    print(f"{time.strftime('%F %H:%M')} GPU {gpu} start {run.name} {' '.join(flags)}", flush=True)
+    subprocess.run([ROOT / "scripts/train_paper.sh", "--epochs=1", "--schedule_epochs=1", "--early_stopping_patience=0",
+                    "--cs_mult_residual", "--cs_fused_multiplier", "--normuon",
+                    *(f"--{name}={CENTER[name]}" for name in FIXED), *flags], env=env, cwd=ROOT, check=True)
+
+    # Score the just-completed weight EMA directly; no shared score log or checkpoint copies.
+    row = {}
+    with (run / "validation.log").open("w") as log:
+        for key, (panel, families) in PANELS.items():
+            print(f"{time.strftime('%F %H:%M')} GPU {gpu} {run.name} scoring {key}", flush=True)
+            subprocess.run([sys.executable, ROOT / "scripts/eval_classical_panel.py", "--orders", "--hero-nnet", "64",
+                            "--families", *families, "--reference", panel, "--output", run / key,
+                            "--hero-run", run, "--hero-checkpoint-dir", run / "latest_ckpt"],
+                           env=env, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
+            for family in families:
+                filename = f"{family}.json"
+                ratios = errors(run / key / filename, "hero") / errors(panel / "classical" / filename, "3")
+                row[family if key == "tuning" else key] = float(np.exp(np.mean(np.log(ratios))))
+                if key == "tuning" and family == "jonswap_tma":
+                    source = json.loads((panel / "jonswap_tma_summary.json").read_text())["evaluation_source"]
+                    two = np.array(["__right_0p5" in g for g in source["selected_parameter_group_ids"]])
+                    row["two_way"] = float(np.exp(np.mean(np.log(ratios[two]))))
+                    row["one_way"] = float(np.exp(np.mean(np.log(ratios[~two]))))
+    return row
 
 
 class Driver:
-    def __init__(self) -> None:
-        self.carbs = CARBS(CARBSParams(better_direction_sign=-1, seed=int(time.time()), num_random_samples=1,
+    def __init__(self, output: Path, trials: int) -> None:
+        self.carbs = CARBS(CARBSParams(better_direction_sign=-1, seed=20261213,
                                        is_wandb_logging_enabled=False, is_saved_on_every_observation=False,
-                                       resample_frequency=0, max_suggestion_cost=TRAIN_ROWS // 40), SPACE)
+                                       resample_frequency=0, max_suggestion_cost=CENTER["train_examples"] // 40), SPACE)
+        self.output = output
+        self.trials = iter(range(trials))
         self.lock = threading.Lock()
-        self.seen: set[str] = set()
 
-    def observe(self, tag: str, inputs: dict, row: dict[str, float]) -> None:
-        output, failed = objective(row)
-        cost = TRAIN_ROWS // FIXED["batch_size"]
-        self.carbs.observe(ObservationInParam(input=inputs, output=output, cost=cost, is_failure=failed))
-        self.seen.add(tag)
-        print(f"{time.strftime('%H:%M')} observed {tag}: objective {output:.3f}{' (failed)' if failed else ''} "
-              f"cost {cost} steps", flush=True)
-
-    def ingest(self) -> None:
-        """Observe finished screens not yet seen whose recipe lies in the search space."""
-        table, done = scores()
-        for tag in sorted(done - self.seen):
-            config_path = ROOT / f"outputs/c27_nested_b16_{tag}/config.json"
-            if tag not in table or not config_path.exists():
-                continue
-            config = json.loads(config_path.read_text())
-            inputs = {p.name: config.get(p.name, 0.0) for p in SPACE}
-            if (tag.endswith("_f32") and config["dataset"] == DATASET and config["seed"] == 0
-                    and all(config.get(name) == value for name, value in FIXED.items())
-                    and config.get("normuon", False) == NORMUON
-                    and config.get("translation_tangent_families") == ["tanaka"]
-                    and config.get("translation_tangent_form", "window") == "window"
-                    and config.get("hadamard_flow_fraction", 0) == 0
-                    and config.get("shallow_weight", 1.0) == 1.0 and not config.get("cs_mult_scaled_inputs", False)
-                    and not config.get("cs_mult_depth_film", False)
-                    and config.get("cs_mult_residual", False)
-                    and all(p.space.min <= inputs[p.name] <= p.space.max for p in SPACE)):
-                self.observe(tag, inputs, table[tag])
-            self.seen.add(tag)
-
-    def worker(self, gpu: int, wait_pid: int) -> None:
-        while Path(f"/proc/{wait_pid}").exists():
-            time.sleep(30)
+    def worker(self, gpu: int) -> None:
         while True:
             with self.lock:
-                self.ingest()
-                suggestion = self.carbs.suggest().suggestion
-                tag = f"carbs_{len(list(ROOT.glob('outputs/c27_nested_b16_carbs_*'))):03d}_f32"
-                (ROOT / f"outputs/c27_nested_b16_{tag}").mkdir()
-            flags = [f"--{p.name}={suggestion[p.name]:.4g}" for p in SPACE]
-            print(f"{time.strftime('%H:%M')} GPU {gpu} start {tag} {' '.join(flags)}", flush=True)
-            subprocess.run([ROOT / "scripts/one_epoch_screen.sh", DATASET, tag, str(gpu), *flags,
-                            *(f"--{name}={value}" for name, value in FIXED.items()), "--cs_mult_residual",
-                            "--cs_fused_multiplier", *(["--normuon"] if NORMUON else [])], check=False)
+                i = next(self.trials, None)
+                if i is None:
+                    return
+                inputs: ParamDictType = (self.carbs.suggest().suggestion if i
+                                         else {p.name: p.search_center for p in SPACE})
+            run = self.output / f"trial_{i:03d}"
+            try:
+                row = screen(run, gpu, inputs)
+            except subprocess.CalledProcessError as exc:
+                print(f"{run.name}: {exc}", flush=True)
+                row = {}
+            failed = (not row or not all(math.isfinite(x) and x > 0 for x in row.values())
+                      or any(row[f] > lim for f, lim in LIMITS.items()))
+            output = 10.0 if failed else (math.log(row["tanaka"]) + math.log(row["jonswap_tma"])) / 2
             with self.lock:
-                table, _ = scores()
-                self.observe(tag, suggestion, table.get(tag, {}))
+                self.carbs.observe(ObservationInParam(input=inputs, output=output, cost=STEPS, is_failure=failed))
+                print(f"{time.strftime('%F %H:%M')} GPU {gpu} {run.name} geomeans/M3 {row} "
+                      f"objective {output:.6f}{' (failed)' if failed else ''}", flush=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--gpus", type=int, nargs="+", default=[0, 1])
-    parser.add_argument("--wait_pids", type=int, nargs="+", default=[0, 0], help="Start each GPU once this PID exits.")
+    parser.add_argument("--ready-file", type=Path, required=True, help="Wait for this file before starting either worker.")
+    parser.add_argument("--output", type=Path, default=OUTPUTS / "carbs_fb384")
+    parser.add_argument("--trials", type=int, required=True, help="Total screens across the GPUs, including the center.")
     args = parser.parse_args()
-    driver = Driver()
-    with driver.lock:
-        driver.ingest()
-    threads = [threading.Thread(target=driver.worker, args=g) for g in zip(args.gpus, args.wait_pids)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    print(f"{time.strftime('%F %H:%M')} {args.trials} screens on GPUs {args.gpus}, waiting for {args.ready_file}", flush=True)
+    while not args.ready_file.is_file():
+        time.sleep(10)
+    print(f"{time.strftime('%F %H:%M')} ready; starting fresh search in {args.output}", flush=True)
+    driver = Driver(args.output.resolve(), args.trials)
+    with ThreadPoolExecutor(max_workers=len(args.gpus)) as pool:
+        list(pool.map(driver.worker, args.gpus))
 
 
 if __name__ == "__main__":
