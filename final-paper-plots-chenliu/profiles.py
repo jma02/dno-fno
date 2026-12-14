@@ -154,6 +154,8 @@ def snapshots(severe: bool) -> None:
         fig.legend(handles=handles, ncol=len(handles), loc="upper left", bbox_to_anchor=(0.083, 0.935))
         for i, (ax, t, ref, pred) in enumerate(zip(axes.flat, times, reference, model, strict=True)):
             ax.axhline(0, color=LIGHT, lw=1.2, zorder=0)
+            # Shade the water below the reference surface, down to the bottom of the panel.
+            ax.fill_between(x, ref, low - 0.08 * span, color=SKY, alpha=0.16, lw=0)
             if envelope is not None:
                 ax.plot(x, envelope[i], color=RED, lw=2, ls=":")
             ax.plot(x, ref, color=INK, lw=3.2)
