@@ -192,7 +192,7 @@ def draw(d: dict[str, np.ndarray]) -> None:
         ax.set(xlabel="$x$", xlim=(0, length), ylim=elevation_limits, yticks=(-0.02, 0, 0.02),
                xticks=(0, math.pi, length), xticklabels=("0", "π", "2π"))
         ax.set_title(f"$t/T_c = {snapshot_time:.1f}$", loc="left", fontsize=9, pad=3)
-    initial.set_ylabel(r"Elevation $\eta$")
+    initial.set_ylabel(r"$\eta$")
     late.tick_params(labelleft=False)
     panel_label(initial, "a", x=-0.26)
 

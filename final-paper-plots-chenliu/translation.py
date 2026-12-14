@@ -33,7 +33,7 @@ def translations() -> None:
     fig, (profiles, errors) = plt.subplots(1, 2, figsize=(WIDTH, 5.1))
     fig.subplots_adjust(left=0.09, right=0.975, bottom=0.19, top=0.755, wspace=0.31)
     panel_title(profiles, "a", rf"Tanaka crest at $t = {times[-1]:g}$")
-    panel_title(errors, "b", "Elevation error over time")
+    panel_title(errors, "b", "Error over time")
     distance = (np.arange(nx) - nx // 2) * length / nx
     center = nx // 2 - reference[-1].argmax()
     profiles.plot(distance, np.roll(reference[-1], center), color=INK, label="M6 reference")
@@ -47,7 +47,7 @@ def translations() -> None:
         errors.annotate(f"{values[-1]:.3f}", (times[-1], values[-1]), xytext=(-3, 6),
                         textcoords="offset points", ha="right", color=color, weight="bold")
     profiles.set(xlim=(-0.45, 0.45), xticks=(-0.4, -0.2, 0, 0.2, 0.4), xlabel=r"Position $x-x_{\rm ref}$",
-                 ylabel=r"Elevation $\eta$", ylim=(-0.001, 0.025), yticks=(0, 0.01, 0.02))
+                 ylabel=r"$\eta$", ylim=(-0.001, 0.025), yticks=(0, 0.01, 0.02))
     profiles.annotate("", xy=(0, 0.020), xytext=(shifts[-1], 0.020),
                       arrowprops={"arrowstyle": "->", "color": TEAL, "lw": 2, "shrinkA": 0, "shrinkB": 0})
     profiles.annotate(f"{abs(shifts[-1]):.3f}", xy=(shifts[-1] / 2, 0.020), xytext=(0, 6),
