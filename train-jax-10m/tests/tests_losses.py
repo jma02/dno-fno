@@ -66,9 +66,9 @@ def test_float32_fno_training_gradient() -> None:
         fields = jax.random.normal(inputs_key, (2, nx, 3))
         depth = jnp.zeros((2, 1))
         params = model.init(key, fields[..., :2], depth)["params"]
-        components, _ = trainer.build_loss_functions(
+        components = trainer.build_loss_function(
             config, trainer.build_apply_model(model), nx, model.domain_length,
-            {"feature_absmax": [1.0, 1.0], "target_absmax": 1.0}, jnp.float32, 1,
+            {"feature_absmax": [1.0, 1.0], "target_absmax": 1.0}, jnp.float32,
         )
 
         def objective(params: dict[str, Any], batch: jax.Array) -> jax.Array:
@@ -88,9 +88,9 @@ def trainer_loss(
 ) -> Callable[..., tuple[jax.Array, tuple[jax.Array, tuple[jax.Array, ...]]]]:
     config = trainer.build_parser().parse_args(["--dataset", "unused", "--norm", "scale"])
     config.data_k_max = data_k_max
-    component, _ = trainer.build_loss_functions(
+    component = trainer.build_loss_function(
         config, lambda variables, *_inputs, **_options: variables["params"],
-        nx, domain_length, {"feature_absmax": [1.0, 1.0], "target_absmax": 1.0}, dtype, 1,
+        nx, domain_length, {"feature_absmax": [1.0, 1.0], "target_absmax": 1.0}, dtype,
     )
 
     def losses(
@@ -249,9 +249,9 @@ def test_tangent_loss_uses_physical_fields_and_selected_row_counts() -> None:
         prediction = variables["params"][..., None] / 4
         return prediction, jnp.zeros_like(prediction)
 
-    component, _ = trainer.build_loss_functions(
+    component = trainer.build_loss_function(
         config, apply_model, nx, 8 * np.pi,
-        {"feature_absmax": [2.0, 3.0], "target_absmax": 4.0}, jnp.float64, 2,
+        {"feature_absmax": [2.0, 3.0], "target_absmax": 4.0}, jnp.float64,
     )
     losses = jax.vmap(component, axis_name="batch")
     fields = tuple(field.reshape((2, 3) + field.shape[1:])
@@ -295,9 +295,9 @@ def test_momentum_loss_is_universal() -> None:
         prediction = variables["params"][:, None, None] * jnp.sum(inputs, axis=-1, keepdims=True)
         return prediction, jnp.zeros_like(prediction)
 
-    component, _ = trainer.build_loss_functions(
+    component = trainer.build_loss_function(
         config, apply_model, nx, 2 * np.pi,
-        {"feature_absmax": [1.0, 1.0], "target_absmax": 1.0}, jnp.float64, 1,
+        {"feature_absmax": [1.0, 1.0], "target_absmax": 1.0}, jnp.float64,
     )
     params = jnp.linspace(0.4, 0.9, size)
     fields = (eta, xi, target, depth, family)
@@ -327,9 +327,8 @@ def test_duplicate_filter_depths_preserve_predictions_and_parameter_gradients() 
     predict = trainer.build_apply_model(model)
     ref = predict({"params": params}, inputs, depth)[..., 0]
     args = trainer.build_parser().parse_args(["--dataset", "unused", "--norm", "scale"])
-    component, _ = trainer.build_loss_functions(
-        args, predict, nx, model.domain_length, {"feature_absmax": [1., 1.], "target_absmax": 1.},
-        jnp.float32, 1, cs_model=model,
+    component = trainer.build_loss_function(
+        args, predict, nx, model.domain_length, {"feature_absmax": [1., 1.], "target_absmax": 1.}, jnp.float32,
     )
 
     def loss(p: dict[str, Any], targets: jax.Array, rows: jax.Array | None) -> jax.Array:

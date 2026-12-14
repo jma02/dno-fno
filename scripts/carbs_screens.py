@@ -33,7 +33,7 @@ PANELS = {
 }
 LIMITS = {"stokes": 1.0, "benjamin_feir": 1.0, "one_way": 1.0}
 FIXED = ("width", "latent", "cs_mult_hidden", "cs_mult_layers", "cs_context_hidden", "batch_size",
-         "hadamard_weight", "label_k_max", "data_k_max", "data_high_band_weight")
+         "label_k_max", "data_k_max", "data_high_band_weight")
 RANGES = {
     "lr": LogSpace(min=1e-4, max=2e-3),
     "muon_lr": LogSpace(min=3e-4, max=3e-3),

@@ -55,8 +55,8 @@ selected by validation loss. Use `--checkpoint weight_ema` for EMA rollouts in
 `gcloud compute ssh`. It does not provision or stop VMs, change IAM or billing,
 or require a bucket. Use `gpu` for an NVIDIA GPU with a CUDA 12-compatible
 driver, or `tpu` for a single-host, Compute Engine-managed TPU on a TPU image.
-The latter supports the float32 FNO baseline, **not** the float64 CS-DNO/MLP,
-Hadamard, or online rollout-training paths. There is no CPU fallback.
+The latter supports the float32 FNO baseline, **not** the float64 CS-DNO/MLP
+baselines or online rollout training. There is no CPU fallback.
 
 On the workstation, have `gcloud` authenticated, Git, Python 3 and `rsync`.
 On first use, connect once with `gcloud compute ssh` to finish SSH key setup

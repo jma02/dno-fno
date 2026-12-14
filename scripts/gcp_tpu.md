@@ -2,7 +2,7 @@
 
 Use a single-host Compute Engine TPU VM and the `tpu` extra, not the CUDA paper
 launcher. The FNO network and its spectral loss use float32/complex64 on TPU.
-The CS-DNO and MLP analytic baselines, Hadamard regularization, and online M6
+The CS-DNO and MLP analytic baselines and online M6
 rollout supervision require float64; the trainer rejects them on TPU rather
 than silently changing the physics. Generate labels and evaluate rollouts on
 CPU/GPU as usual.

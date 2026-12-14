@@ -49,7 +49,6 @@ from solver.solvers import time_integrator as ti  # noqa: E402
 from solver.gen_data.pipeline.dno_target import compute_dno_target  # noqa: E402
 from solver.gen_data.pipeline.types import PhysicalFamilyId  # noqa: E402
 from scripts.benchmark_surrogate_rhs import rollout_if_trial  # noqa: E402
-from hadamard_shape_regularizer import compute_hadamard_loss  # noqa: E402
 from translation_tangent_regularizer import compute_phase_mechanism_loss, compute_translation_tangent_loss  # noqa: E402
 from mode_balanced_regularizer import compute_mode_balanced_loss  # noqa: E402
 
@@ -232,46 +231,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=500,
         help="Linear ramp of mode_balanced_weight over this many optimizer steps.",
     )
-    parser.add_argument(
-        "--hadamard_weight",
-        type=float,
-        default=0.0,
-        help="Weight of the randomized finite-secant DNO Hadamard shape-identity loss.",
-    )
-    parser.add_argument(
-        "--hadamard_interval",
-        type=int,
-        default=4,
-        help="Evaluate the Hadamard regularizer every this-many optimizer steps.",
-    )
-    parser.add_argument(
-        "--val_hadamard_interval", type=int, default=16,
-        help="Evaluate the sampled validation Hadamard diagnostic every N batches; 1 evaluates all.",
-    )
-    parser.add_argument(
-        "--hadamard_microbatch",
-        type=int,
-        default=8,
-        help="Global Hadamard microbatch size, split evenly across devices.",
-    )
-    parser.add_argument(
-        "--hadamard_warmup_steps",
-        type=int,
-        default=500,
-        help="Linear ramp of hadamard_weight from zero to its configured value.",
-    )
-    parser.add_argument(
-        "--hadamard_flow_fraction",
-        type=float,
-        default=0.0,
-        help="Fraction of the Hadamard microbatch probed along the model's own eta_t = G(eta)xi.",
-    )
-    parser.add_argument(
-        "--hadamard_k_max",
-        type=float,
-        default=128.0,
-        help="Band limit of the Hadamard probe and residual. The k <= 128 labels break the identity near 128 on JONSWAP.",
-    )
     return parser
 
 
@@ -393,17 +352,15 @@ def build_apply_model(
     return apply_model
 
 
-def build_loss_functions(
+def build_loss_function(
     args: argparse.Namespace, apply_model: Callable[..., Any],
-    nx: int, domain_length: float, stats: StatsDict, training_dtype: Any, n_devices: int,
-    *, cs_model: CraigSulemDNO | None = None,
-) -> tuple[Callable[..., Any], Callable[..., jax.Array]]:
+    nx: int, domain_length: float, stats: StatsDict, training_dtype: Any,
+) -> Callable[..., Any]:
     norm_inputs_jax, norm_targets_jax, denorm_targets_jax = make_normalizers(
         stats, args.norm, dtype=np.dtype(training_dtype),
     )
 
     log_h_max = float(np.log(5.0))
-    hadamard_microbatch_local = args.hadamard_microbatch // n_devices
     _, _k_grid = build_grid(nx, domain_length)
     k_grid_jax = jnp.asarray(_k_grid, dtype=training_dtype)
     k_rfft_jax = jnp.abs(k_grid_jax[: nx // 2 + 1])
@@ -513,40 +470,7 @@ def build_loss_functions(
             mechanism_loss *= mechanism_count / full_batch_size
         return data_loss, mode_loss, tangent_loss, mechanism_loss, local_selected / full_batch_size, full_l2_loss, family_metrics
 
-    def hadamard_loss_on_subset(
-        rng: jax.Array,
-        current_params: FlatParams,
-        eta: jax.Array,
-        xi: jax.Array,
-        batch_depth: jax.Array,
-    ) -> jax.Array:
-        rng_perm, rng_probe = jax.random.split(rng)
-        sample_indices = jax.random.permutation(rng_perm, eta.shape[0])[
-            :hadamard_microbatch_local
-        ]
-        depth = batch_depth.astype(training_dtype)[sample_indices]
-        # All three applications share depth, so their filter gradients can be summed before the multiplier backward pass.
-        hadamard_apply = apply_model if cs_model is None else partial(
-            apply_model, prepared_filters=depth_filters(cs_model, current_params, depth, nx,
-                                                        fused=args.cs_fused_multiplier),
-        )
-        return compute_hadamard_loss(
-            rng=rng_probe,
-            apply_fn=hadamard_apply,
-            model_params=current_params,
-            eta_phys=eta.astype(training_dtype)[sample_indices],
-            xi_phys=xi.astype(training_dtype)[sample_indices],
-            # The analytic baseline uses FP64 depth. The learned filters above use training precision.
-            batch_depth_local=depth.astype(jnp.float64) if cs_model is not None else depth,
-            norm_inputs_fn=norm_inputs_jax,
-            denorm_targets_fn=denorm_targets_jax,
-            k=k_grid_jax,
-            dtype=jnp.float64,
-            flow_fraction=args.hadamard_flow_fraction,
-            k_max=args.hadamard_k_max,
-        )
-
-    return compute_loss_components, hadamard_loss_on_subset
+    return compute_loss_components
 
 
 def main() -> None:
@@ -568,8 +492,8 @@ def main() -> None:
     if backend == "tpu":
         if jax.process_count() != 1:
             parser.error("TPU training supports a single host")
-        if args.model != "fno" or args.hadamard_weight > 0 or args.rollout_training_weight > 0:
-            parser.error("TPU training supports FNO without the float64 Hadamard or rollout losses. "
+        if args.model != "fno" or args.rollout_training_weight > 0:
+            parser.error("TPU training supports FNO without rollout supervision. "
                          "Use a GPU for the G0+G1 models and the full paper recipe.")
     if args.cs_fused_multiplier:
         if (backend != "gpu" or args.model != "cs_dno" or not args.cs_mult_residual or args.cs_mult_depth_film
@@ -590,11 +514,6 @@ def main() -> None:
     if args.batch_size % n_devices != 0:
         raise ValueError(
             f"batch_size {args.batch_size} must be divisible by device count {n_devices}"
-        )
-    if args.hadamard_weight > 0.0 and args.hadamard_microbatch % n_devices != 0:
-        raise ValueError(
-            f"hadamard_microbatch {args.hadamard_microbatch} must be divisible by "
-            f"device count {n_devices}"
         )
     mesh = Mesh(np.array(devices), axis_names=("batch",))
     data_sharding = NamedSharding(mesh, P("batch"))
@@ -784,14 +703,10 @@ def main() -> None:
     norm_inputs_jax, _, denorm_targets_jax = make_normalizers(
         stats, args.norm, dtype=np.dtype(training_dtype),
     )
-    compute_loss_components, hadamard_loss_on_subset = build_loss_functions(
-        args, apply_model, nx, domain_length, stats, training_dtype, n_devices,
-        cs_model=model if isinstance(model, CraigSulemDNO) else None,
-    )
+    compute_loss_components = build_loss_function(args, apply_model, nx, domain_length, stats, training_dtype)
 
     def train_step(
         current_state: WeightEMATrainState,
-        rng_key: jax.Array,
         eta: jax.Array,
         xi: jax.Array,
         gxi: jax.Array,
@@ -801,7 +716,6 @@ def main() -> None:
         filter_rows: jax.Array,
         *,
         rollout_scheduled: bool,
-        hadamard_scheduled: bool,
     ) -> tuple[WeightEMATrainState, jax.Array, dict[str, jax.Array]]:
         def compute_training_loss(
             current_params: FlatParams,
@@ -915,28 +829,6 @@ def main() -> None:
             if args.phase_mechanism_weight > 0.0:
                 physics_loss += args.phase_mechanism_weight * mechanism_loss
                 metrics["phase_mechanism_loss"] = mechanism_loss
-            if args.hadamard_weight > 0.0:
-                # Evaluate Hadamard on a small random subset, only on scheduled steps.
-                rng_hadamard = jax.random.fold_in(
-                    jax.random.fold_in(rng_key, jax.lax.axis_index("batch") * 53 + 127),
-                    current_state.step,
-                )
-                hadamard_loss = jax.lax.cond(
-                    hadamard_scheduled,
-                    lambda rng: hadamard_loss_on_subset(rng, current_params, eta, xi, batch_depth),
-                    lambda _: jnp.float64(0.0),
-                    rng_hadamard,
-                )
-                hadamard_weight = args.hadamard_weight * jnp.minimum(
-                    jnp.asarray(current_state.step, dtype=jnp.float64)
-                    / max(args.hadamard_warmup_steps, 1),
-                    1.0,
-                )
-                physics_loss += training_dtype(hadamard_weight * hadamard_loss)
-                metrics.update(
-                    hadamard_active=training_dtype(hadamard_scheduled),
-                    hadamard_loss=training_dtype(hadamard_loss),
-                )
 
             return data_loss + physics_loss, metrics
 
@@ -952,62 +844,46 @@ def main() -> None:
 
     # Split divisible batches across GPUs; replicate tiny remainder batches instead.
     train_steps = {
-        (partition, rollout_scheduled, hadamard_scheduled): jax.jit(
+        (partition, rollout_scheduled): jax.jit(
             shard_map(
-                partial(train_step, rollout_scheduled=rollout_scheduled, hadamard_scheduled=hadamard_scheduled),
+                partial(train_step, rollout_scheduled=rollout_scheduled),
                 mesh=mesh,
-                in_specs=(P(), P(), partition, partition, partition, partition, partition, partition, partition),
+                in_specs=(P(),) + (partition,) * 7,
                 out_specs=(P(), P(), P()),
                 check_rep=False,
             )
         )
         for partition in (P("batch"), P())
         for rollout_scheduled in (False, True)
-        for hadamard_scheduled in (False, True)
     }
 
-    # Validation uses fixed Hadamard samples/probes and takes no parameter gradients.
     def eval_step(
         current_params: FlatParams,
-        rng_key: jax.Array,
-        batch_index: jax.Array,
         eta: jax.Array,
         xi: jax.Array,
         gxi: jax.Array,
         batch_depth: jax.Array,
         family: jax.Array,
         filter_rows: jax.Array,
-        *,
-        run_hadamard: bool,
     ) -> jax.Array:
-        hadamard_loss = jnp.float32(0.0)
-        if args.hadamard_weight > 0.0 and run_hadamard:
-            hadamard_loss = training_dtype(hadamard_loss_on_subset(
-                jax.random.fold_in(jax.random.fold_in(rng_key, batch_index), jax.lax.axis_index("batch")),
-                current_params, eta, xi, batch_depth,
-            ))
         filters = batch_depth_filters(model, current_params, training_dtype(batch_depth), nx, filter_rows,
                                       fused=args.cs_fused_multiplier)
-        data_loss, mode_loss, tangent_loss, mechanism_loss, tangent_fraction, full_l2_loss, family_metrics = compute_loss_components(
+        *losses, family_metrics = compute_loss_components(
             current_params, eta, xi, gxi, batch_depth, family, prepared_filters=filters, collect_family_metrics=True,
         )
-        return jnp.stack(jax.lax.pmean(
-            (data_loss, mode_loss, tangent_loss, hadamard_loss, tangent_fraction, full_l2_loss, mechanism_loss, *family_metrics),
-            axis_name="batch",
-        ))
+        return jnp.stack(jax.lax.pmean((*losses, *family_metrics), axis_name="batch"))
 
     eval_steps = {
-        (partition, run_hadamard): jax.jit(
+        partition: jax.jit(
             shard_map(
-                partial(eval_step, run_hadamard=run_hadamard),
+                eval_step,
                 mesh=mesh,
-                in_specs=(P(), P(), P(), partition, partition, partition, partition, partition, partition),
+                in_specs=(P(),) + (partition,) * 6,
                 out_specs=P(),
                 check_rep=False,
             )
         )
         for partition in (P("batch"), P())
-        for run_hadamard in (False, True)
     }
 
     best_val_loss = float("inf")
@@ -1083,26 +959,19 @@ def main() -> None:
 
     seed_seq = np.random.SeedSequence(args.seed)
     epoch_seeds = seed_seq.spawn(args.epochs)
-    # Hadamard folds this fixed key with the GPU index and restored optimizer step.
-    train_rng = replicate_pytree_from_host(jax.random.PRNGKey(args.seed + 1), replicated)
-    validation_rng = replicate_pytree_from_host(jax.random.PRNGKey(args.seed + 2), replicated)
 
     def evaluate_validation(current_params: FlatParams) -> dict[str, float]:
-        # Full validation, fixed probes, and the same buffered metric reads as training.
+        # Full validation with the same buffered metric reads as training.
         val_batch_losses: list[np.ndarray] = []
         val_batch_sizes: list[int] = []
         pending_val_losses: list[jax.Array] = []
-        for batch_index, (eta_b, xi_b, gxi_b, depth_b, family_b, _, filter_rows) in enumerate(
-            device_prefetch(host_batches(val_indices, None), sharding=data_sharding)
+        for eta_b, xi_b, gxi_b, depth_b, family_b, _, filter_rows in device_prefetch(
+            host_batches(val_indices, None), sharding=data_sharding,
         ):
             val_batch_sizes.append(int(eta_b.shape[0]))
-            compiled_eval_step = eval_steps[
-                P("batch") if eta_b.shape[0] % n_devices == 0 else P(),
-                args.hadamard_weight > 0.0 and batch_index % args.val_hadamard_interval == 0,
-            ]
+            compiled_eval_step = eval_steps[P("batch") if eta_b.shape[0] % n_devices == 0 else P()]
             batch_val_losses = compiled_eval_step(
-                current_params, validation_rng, batch_index,
-                eta_b, xi_b, gxi_b, depth_b, family_b, filter_rows,
+                current_params, eta_b, xi_b, gxi_b, depth_b, family_b, filter_rows,
             )
             pending_val_losses.append(batch_val_losses)
             if len(pending_val_losses) == args.metric_interval:
@@ -1115,10 +984,7 @@ def main() -> None:
         means = np.average(losses[:, :4], axis=0, weights=val_batch_sizes)
         tangent_counts = losses[:, 4] * val_batch_sizes
         means[2] = np.dot(losses[:, 2], tangent_counts) / max(tangent_counts.sum(), 1.0)
-        hadamard_selected = np.arange(len(losses)) % args.val_hadamard_interval == 0
-        means[3] = np.average(losses[hadamard_selected, 3], weights=np.asarray(val_batch_sizes)[hadamard_selected])
-        data, mode, tangent, hadamard = map(float, means)
-        mechanism = float(np.average(losses[:, 6], weights=val_batch_sizes))
+        data, mode, tangent, mechanism = map(float, means)
         score = data + args.mode_balanced_weight * mode + args.translation_tangent_weight * tangent + args.phase_mechanism_weight * mechanism
         if not np.isfinite(score):
             raise FloatingPointError("Non-finite validation selection score")
@@ -1128,10 +994,9 @@ def main() -> None:
             "val_data_loss": data,
             "val_mode_balanced_loss": mode,
             "val_translation_tangent_loss": tangent,
-            "val_hadamard_loss": hadamard,
             "val_phase_mechanism_loss": mechanism,
         }
-        family_totals = np.sum(losses[:, 7:] * np.asarray(val_batch_sizes)[:, None], axis=0).reshape(-1, 5)
+        family_totals = np.sum(losses[:, 6:] * np.asarray(val_batch_sizes)[:, None], axis=0).reshape(-1, 5)
         for family_id, (count, relative, residual, wins, data_sum) in zip(PhysicalFamilyId, family_totals):
             if count == 0:
                 continue
@@ -1190,8 +1055,6 @@ def main() -> None:
         train_batch_sizes: list[int] = []
         loss_sums: dict[str, float] = {}
         tangent_loss_sum = tangent_sample_count = 0.0
-        hadamard_loss_sum = 0.0
-        hadamard_batch_evaluation_count = 0.0
         pending_train_metrics: list[tuple[jax.Array, dict[str, jax.Array], int]] = []
         train_bar = tqdm(
             device_prefetch(host_batches(train_indices, epoch_rng), sharding=data_sharding),
@@ -1207,10 +1070,9 @@ def main() -> None:
                 args.rollout_training_weight > 0.0
                 and step >= (args.rollout_training_start_epoch - 1) * train_steps_per_epoch
                 and step % args.rollout_training_interval == 0,
-                args.hadamard_weight > 0.0 and step % args.hadamard_interval == 0,
             ]
             training_state, batch_loss, batch_metrics = compiled_train_step(
-                training_state, train_rng, eta_b, xi_b, gxi_b, depth_b, family_b, weight_b, filter_rows,
+                training_state, eta_b, xi_b, gxi_b, depth_b, family_b, weight_b, filter_rows,
             )
             pending_train_metrics.append((batch_loss, batch_metrics, batch_size))
             if len(pending_train_metrics) < args.metric_interval and batch_index < train_steps_per_epoch:
@@ -1224,9 +1086,6 @@ def main() -> None:
                                              f"non-finite terms: {', '.join(bad) or 'none'}")
                 batch_losses.append(batch_loss_value)
                 train_batch_sizes.append(buffered_size)
-                # Skipped Hadamard batches add zero loss and zero to the evaluation count.
-                hadamard_loss_sum += float(batch_metrics.pop("hadamard_loss", 0.0))
-                hadamard_batch_evaluation_count += float(batch_metrics.pop("hadamard_active", 0.0))
                 # Translation loss is a mean over selected nonflat rows.
                 selected_count = float(batch_metrics.pop("translation_tangent_fraction", 0.0)) * buffered_size
                 tangent_sample_count += selected_count
@@ -1263,7 +1122,6 @@ def main() -> None:
             **validation,
             "val_weight_ema": float(ema_validation),
         }
-        # Ordinary losses: total / samples. Hadamard: total / evaluated batches.
         samples_in_epoch = sum(train_batch_sizes)
         for name, total in loss_sums.items():
             epoch_record[name] = total / samples_in_epoch
@@ -1274,8 +1132,6 @@ def main() -> None:
                 epoch_record[name] = loss_sums[name] / loss_sums["rollout_active"]
         if args.translation_tangent_weight > 0.0:
             epoch_record["translation_tangent_loss"] = tangent_loss_sum / max(tangent_sample_count, 1.0)
-        if hadamard_batch_evaluation_count:
-            epoch_record["hadamard_loss"] = hadamard_loss_sum / hadamard_batch_evaluation_count
         history.append(epoch_record)
         epoch_bar.set_postfix(train_loss=train_loss, val_loss=val_loss)
 

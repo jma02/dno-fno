@@ -30,8 +30,7 @@ uv run --no-sync python train-jax-10m/1d_dno_fno_jax_ema_grad.py \
   --mode_balanced_weight 6 --mode_balanced_warmup_steps 500 \
   --translation_tangent_weight 10 \
   --phase_mechanism_weight 0.002574349830754761 \
-  --hadamard_weight 0.04 --hadamard_warmup_steps 500 --hadamard_interval 16 \
-  --val_hadamard_interval 16 --hadamard_microbatch 8 --metric_interval 16 \
+  --metric_interval 16 \
   --rollout_training_weight 1 \
   --rollout_training_start_epoch 1 --rollout_training_ramp_epochs 1 \
   --rollout_training_interval 16 --rollout_training_microbatch 8 --rollout_training_steps 10 \

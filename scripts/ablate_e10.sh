@@ -35,7 +35,7 @@ for arm in "$@"; do
         --gradient_ema_decay 0.08239 --weight_ema_decay 0.993 --weight_ema_start_fraction 0.8869 \
         --data_k_max 384 --label_k_max 384 --counter_propagating_weight 9.589 \
         --phase_mechanism_weight 0.002756 --translation_tangent_weight 1.132 \
-        --mode_balanced_weight 12.41 --hadamard_weight 0 --rollout_training_weight 1.62 "${flags[@]}"
+        --mode_balanced_weight 12.41 --rollout_training_weight 1.62 "${flags[@]}"
 
     for panel in tuning_panel_s004_32_T200 test_panel_s004_32_T200 shallow_panel_s004_64_T200 tanaka_panel_s004_64_T200; do
         families=(stokes tanaka benjamin_feir jonswap_tma)
