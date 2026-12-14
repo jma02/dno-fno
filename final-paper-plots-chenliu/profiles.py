@@ -39,8 +39,10 @@ def examples() -> None:
             ("JONSWAP/TMA", "finite depth", 13394700), ("JONSWAP/TMA", "deep water", 14294300))
     fig, axes = plt.subplots(4, 2, figsize=(WIDTH, 10.7), sharex=True)
     fig.subplots_adjust(left=0.092, right=0.982, top=0.946, bottom=0.084, hspace=0.59, wspace=0.206)
+    profiles = []
     for ax, letter, (family, description, row) in zip(axes.flat, ascii_lowercase[:8], rows, strict=True):
         profile, h = np.asarray(eta[row], float), float(depth[row])
+        profiles.append(profile)
         details = [f"$h={h:.3g}$"]
         if family == "Stokes":
             details.insert(0, f"$k={1 + np.argmax(abs(np.fft.rfft(profile))[1:])}$")
@@ -51,7 +53,6 @@ def examples() -> None:
         panel_title(ax, letter, f"{family}, {description}", size=16)
         ax.text(1, 1.075, "   ".join(details), transform=ax.transAxes, ha="right", va="bottom", color=GRAY, fontsize=14)
         ax.axhline(0, color=LIGHT, lw=1.2, zorder=0)
-        ax.fill_between(x, profile, 0, color=SKY, alpha=0.16, lw=0)
         ax.plot(x, profile, color=BLUE)
         ax.yaxis.set_major_locator(MaxNLocator(3, steps=[1, 2, 2.5, 5, 10]))
         ax.margins(y=0.13)
@@ -59,6 +60,11 @@ def examples() -> None:
     limits = [ax.get_ylim() for ax in axes[2]]
     for ax in axes[2]:
         ax.set_ylim(min(lo for lo, _ in limits), max(hi for _, hi in limits))
+    # Shade the water below each surface, down to the bottom of its panel.
+    for ax, profile in zip(axes.flat, profiles, strict=True):
+        bottom, top = ax.get_ylim()
+        ax.fill_between(x, profile, bottom, color=SKY, alpha=0.16, lw=0)
+        ax.set_ylim(bottom, top)
     for ax in axes[:, 0]:
         ax.set_ylabel(r"$\eta$")
     for ax in axes[-1]:
