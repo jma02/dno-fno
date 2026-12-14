@@ -307,7 +307,6 @@ def build_variant(
         output_scale = float(loaded.stats["target_absmax"]) / model.target_scale
         log_depth = depth.astype(jnp.float32).reshape(-1, 1)
         h = jnp.exp(log_depth)
-        g0 = k[None, :] * jnp.tanh(h * k[None, :])
         k64 = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float64)
         g0_64 = k64[None, :] * jnp.tanh(h.astype(jnp.float64) * k64[None, :])
         operators = jnp.stack((g0_64, jnp.broadcast_to(1j * k64, g0_64.shape)), axis=1)
@@ -347,7 +346,7 @@ def build_variant(
             eta_norm = jnp.fft.irfft(eta_hat, n=nx).astype(jnp.float32) / scales[0]
             eta_norm_hat = jnp.fft.rfft(eta_norm)
             xi_phys_hat = (xi_hat.astype(jnp.complex64) / scales[1]) * model.xi_scale
-            g1_xi_hat = xi_hat * (model.xi_scale / scales[1]).astype(jnp.float64)
+            analytic_xi_hat = xi_hat * (model.xi_scale / scales[1]).astype(jnp.float64)
             normalized_hat = normalized_inputs = None
             field_outputs: list[jax.Array] | None = None
             if trial != "fourier":
@@ -378,11 +377,11 @@ def build_variant(
                     normalized_hat = (fft(normalized_inputs, nx, ept=fft_ept)
                                       if trial in ("fourier_features", "fourier_allfft") else jnp.fft.rfft(normalized_inputs))
                 eta_norm_hat, xi_phys_hat = jnp.moveaxis(normalized_hat, 1, 0)
-                g1_xi_hat = (xi_phys_hat.astype(jnp.complex128) if trial == "fourier_reuse"
-                             else jnp.fft.rfft(xi_phys.astype(jnp.float64)))
                 if trial in ("fourier_g1fft", "fourier_allfft", "fourier_kernels", "fourier_transforms"):
-                    g1_xi_hat = fft(xi_phys if fused_g1 else xi_phys.astype(jnp.float64), nx,
-                                    ept=g1_input_ept, promote=fused_g1)
+                    analytic_xi_hat = fft(xi_phys if fused_g1 else xi_phys.astype(jnp.float64), nx,
+                                          ept=g1_input_ept, promote=fused_g1)
+                else:
+                    analytic_xi_hat = jnp.fft.rfft(xi_phys.astype(jnp.float64))
                 if overlap_g1:
                     with (nullcontext() if serial_g1 else compute_on("gpu_stream:1")):
                         if exact_g1:
@@ -406,7 +405,6 @@ def build_variant(
                                 spectral=True, ept=sandwich_ept,
                                 eta_scale=model.eta_scale if fused_g1 else None,
                             ).sum(axis=1))((normalized_inputs, xi_phys_hat) if reuse_g1 else (normalized_inputs,))
-            baseline_xi_hat = xi_phys_hat
             if coarse_correction:
                 normalized_hat = resample_rfft(cast(jax.Array, normalized_hat), correction_nx)
                 normalized_inputs = fft(normalized_hat, correction_nx, inverse=True, ept=input_ept)
@@ -592,12 +590,13 @@ def build_variant(
             if not overlap_g1:
                 analytic_hat = -sandwich(
                     eta_norm if fused_g1 else (eta_norm * model.eta_scale).astype(jnp.float64),
-                    g1_xi_hat, operators,
+                    xi_phys_hat.astype(jnp.complex128) if trial == "fourier_reuse" else analytic_xi_hat, operators,
                     spectral=True, ept=sandwich_ept, eta_scale=model.eta_scale if fused_g1 else None,
                 ).sum(axis=1)
             analytic_hat = cast(jax.Array, analytic_hat).astype(jnp.complex128)
             if not exact_g0:
-                analytic_hat = g0 * baseline_xi_hat + analytic_hat
+                # G0 amplifies high-mode roundoff from the learned branch's FP32 FFT.
+                analytic_hat = g0_64 * analytic_xi_hat + analytic_hat
             result = output_scale * (analytic_hat + correction_hat)
             if exact_g0:
                 result = result + cast(jax.Array, solver_g0) * xi_hat
@@ -627,20 +626,16 @@ def build_variant(
             module = context.module
             if not include_correction and isinstance(module, CraigSulemBlock) and context.method_name == "__call__":
                 return jnp.zeros_like(call_args[1])
-            if variant == "front" and isinstance(module, CraigSulemDNO) and context.method_name == "__call__":
-                inputs, log_depth = call_args
-                input_fields = (jnp.stack((inputs[..., 0], inputs[..., 1] * model.xi_scale), axis=1)
-                                if include_correction else (inputs[..., 1] * model.xi_scale)[:, None, :])
+            if (include_correction and variant == "front" and isinstance(module, CraigSulemDNO)
+                    and context.method_name == "__call__"):
+                # Pack only the learned fields. Leave the FP64 linear baseline to the model.
+                inputs = call_args[0]
+                input_fields = jnp.stack((inputs[..., 0], inputs[..., 1] * model.xi_scale), axis=1)
                 spectra = jnp.fft.rfft(input_fields)
-                h = jnp.exp(log_depth)
-                base_k = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1)
-                symbol = base_k[None, :] * jnp.tanh(h * base_k[None, :])
-                packed_hat = (symbol[:, None, :] * spectra[:, -1:, :])[:, :int(include_baselines), :]
-                if include_correction:
-                    filters = jnp.moveaxis(jnp.concatenate(cast(tuple[jax.Array, ...], cached), axis=-1), -1, 1)
-                    packed_hat = jnp.concatenate((
-                        surface_ops[None, :, :] * spectra[:, :1, :], packed_hat, filters * spectra[:, 1:, :],
-                    ), axis=1)
+                filters = jnp.moveaxis(jnp.concatenate(cast(tuple[jax.Array, ...], cached), axis=-1), -1, 1)
+                packed_hat = jnp.concatenate((
+                    surface_ops[None, :, :] * spectra[:, :1, :], filters * spectra[:, 1:, :],
+                ), axis=1)
                 front_fields = jnp.fft.irfft(packed_hat, n=nx, axis=-1)
             if include_correction and variant in ("surface", "front") and isinstance(module, nn.Dense) and module.name == "eta_feat_proj":
                 features = call_args[0]
@@ -661,9 +656,6 @@ def build_variant(
                     return (call_args[0] @ factors[0]) @ factors[1]
             if not include_baselines and context.method_name in ("_linear_baseline", "_g1_baseline"):
                 return jnp.zeros_like(call_args[0])
-            if front_fields is not None and context.method_name == "_linear_baseline":
-                return (front_fields[:, surface_ops.shape[0] if include_correction else 0, :]
-                        / model.target_scale).astype(call_args[0].dtype)
             if context.method_name == "_g1_baseline" and variant in ("g1", "all", "batched", "surface", "front"):
                 eta_norm, xi_norm, log_depth = call_args
                 eta_phys = (eta_norm * model.eta_scale).astype(jnp.float64)
@@ -712,7 +704,7 @@ def build_variant(
                     weights = jnp.concatenate(spatial, axis=-1)
                     filters = jnp.concatenate(multipliers, axis=-1)
                     if front_fields is not None:
-                        filtered = jnp.moveaxis(front_fields[:, surface_ops.shape[0] + int(include_baselines):, :], 1, -1)
+                        filtered = jnp.moveaxis(front_fields[:, surface_ops.shape[0]:, :], 1, -1)
                     else:
                         xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward")
                         filtered = jnp.fft.irfft(filters * xi_hat[..., None], n=nx, axis=1, norm="forward")
