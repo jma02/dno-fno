@@ -184,10 +184,12 @@ def draw(d: dict[str, np.ndarray]) -> None:
     snapshots = rows[0].subgridspec(1, 2, wspace=0.18)
     initial = bf_fig.add_subplot(snapshots[0])
     late = bf_fig.add_subplot(snapshots[1], sharex=initial, sharey=initial)
+    elevation_limits = (-0.024, 0.024)
     for ax, surface, snapshot_time in zip((initial, late), d["bf_surfaces"], d["bf_snapshot_periods"], strict=True):
-        ax.fill_between(x, surface, color=SKY, alpha=0.15, lw=0)
+        # Shade the water below the surface, down to the bottom of the panel.
+        ax.fill_between(x, surface, elevation_limits[0], color=SKY, alpha=0.15, lw=0)
         ax.plot(x, surface, color=BLUE, lw=1.2)
-        ax.set(xlabel="$x$", xlim=(0, length), ylim=(-0.024, 0.024), yticks=(-0.02, 0, 0.02),
+        ax.set(xlabel="$x$", xlim=(0, length), ylim=elevation_limits, yticks=(-0.02, 0, 0.02),
                xticks=(0, math.pi, length), xticklabels=("0", "π", "2π"))
         ax.set_title(f"$t/T_c = {snapshot_time:.1f}$", loc="left", fontsize=9, pad=3)
     initial.set_ylabel(r"Elevation $\eta$")
