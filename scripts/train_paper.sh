@@ -9,7 +9,7 @@ run_name=${RUN_NAME:-paper_csdno}
 output_root=${OUTPUT_ROOT:-outputs}
 stop_after_epoch=${STOP_AFTER_EPOCH:-1}
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
-export JAX_PLATFORMS=cuda,cpu PYTHONUNBUFFERED=1  # cpu: jax.debug.print (the SOAP eigh warning) needs a host device
+export JAX_PLATFORMS=cuda PYTHONUNBUFFERED=1
 export UV_CACHE_DIR=${UV_CACHE_DIR:-/tmp/dno-uv-cache} MPLCONFIGDIR=${MPLCONFIGDIR:-/tmp/dno-matplotlib}
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=true XLA_PYTHON_CLIENT_MEM_FRACTION=${XLA_PYTHON_CLIENT_MEM_FRACTION:-0.40}

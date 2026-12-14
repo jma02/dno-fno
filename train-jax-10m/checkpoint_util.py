@@ -4,7 +4,7 @@ import json
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NamedTuple, TypedDict, cast
+from typing import Any, TypedDict, cast
 
 import jax
 import jax.numpy as jnp
@@ -61,91 +61,6 @@ def scale_by_neuron_norm(beta: float = 0.95, eps: float = 1e-8) -> optax.Gradien
         second = jax.tree.map(lambda u, v: beta * v + (1 - beta) * jnp.mean(u * u, axis=-2), updates, state)
         scaled = jax.tree.map(lambda u, v: u / (jnp.sqrt(v) + eps), updates, second)
         return jax.tree.map(lambda n, u: n * (jnp.linalg.norm(u) / (jnp.linalg.norm(n) + eps)), scaled, updates), second
-
-    return optax.GradientTransformation(init, update)
-
-
-class SoapState(NamedTuple):
-    step: jax.Array
-    groups: tuple[dict[str, jax.Array], ...]  # per same-shape group: stacked moments, Shampoo factors, eigenbases
-
-
-def batched_soap(b1: float = 0.95, b2: float = 0.95, eps: float = 1e-8, refresh: int = 10) -> optax.GradientTransformation:
-    """SOAP (Vyas et al. 2024, arXiv:2409.11321) on 2-D kernels, equally shaped matrices batched together: Adam in the
-    eigenbasis of the Shampoo factors E[G G^T] and E[G^T G] (decay b2). The first update only eigendecomposes them and
-    returns zero; every `refresh` updates after it the bases are recomputed. Follows the reference implementation
-    (github.com/nikhilvyas/SOAP, JAX port haydn-jones/SOAP_JAX) with two changes: the refresh is an exact batched
-    eigendecomposition in place of one QR power step (batched QR is ~5x slower on our GPUs), and each update is rescaled
-    to an orthogonalized Muon update's Frobenius norm, sqrt(min(m, n)) * sqrt(max(1, n / m)), so --muon_lr keeps its
-    meaning; Adam's bias correction cancels in that rescale."""
-
-    def grouped(leaves: list[jax.Array]) -> list[list[int]]:
-        groups = defaultdict(list)
-        for i, leaf in enumerate(leaves):
-            groups[leaf.shape, leaf.dtype].append(i)
-        return list(groups.values())
-
-    def init(params: optax.Params) -> SoapState:
-        leaves = jax.tree.leaves(params)
-        groups = []
-        for indices in grouped(leaves):
-            (m, n), dtype, g = leaves[indices[0]].shape, leaves[indices[0]].dtype, len(indices)
-            shapes = {"mu": (m, n), "nu": (m, n), "left": (m, m), "right": (n, n), "q_left": (m, m), "q_right": (n, n)}
-            groups.append({name: jnp.zeros((g, *shape), dtype) for name, shape in shapes.items()})
-        return SoapState(jnp.zeros([], jnp.int32), tuple(groups))
-
-    def update(updates: optax.Updates, state: Any, params: optax.Params | None = None) -> tuple[optax.Updates, Any]:
-        del params
-        gradients, tree = jax.tree.flatten(updates)
-        count = cast(jax.Array, optax.safe_int32_increment(state.step))
-        next_groups = []
-        for indices, s in zip(grouped(gradients), state.groups):
-            g = jnp.stack([gradients[i] for i in indices])
-            left = b2 * s["left"] + (1 - b2) * g @ g.mT
-            right = b2 * s["right"] + (1 - b2) * g.mT @ g
-
-            def first() -> tuple[jax.Array, ...]:
-                bases = [jnp.flip(jnp.linalg.eigh(factor)[1], -1) for factor in (left, right)]
-                return jnp.zeros_like(g), s["mu"], s["nu"], *bases
-
-            def later() -> tuple[jax.Array, ...]:
-                rotated = s["q_left"].mT @ g @ s["q_right"]
-                mu = b1 * s["mu"] + (1 - b1) * rotated
-                nu = b2 * s["nu"] + (1 - b2) * rotated * rotated
-                step = s["q_left"] @ (mu / (jnp.sqrt(nu) + eps)) @ s["q_right"].mT
-
-                def refreshed() -> tuple[jax.Array, ...]:
-                    # nu's rows / columns follow the old basis vectors in falling order of estimated eigenvalue, which
-                    # the new bases (descending) inherit.
-                    order = jnp.argsort(-jnp.einsum("gij,gik,gkj->gj", s["q_left"], left, s["q_left"]), axis=-1)
-                    nu_sorted = jnp.take_along_axis(nu, order[:, :, None], axis=1)
-                    order = jnp.argsort(-jnp.einsum("gij,gik,gkj->gj", s["q_right"], right, s["q_right"]), axis=-1)
-                    nu_sorted = jnp.take_along_axis(nu_sorted, order[:, None, :], axis=2)
-                    q_left, q_right = (jnp.flip(jnp.linalg.eigh(factor)[1], -1) for factor in (left, right))
-                    mu_new = q_left.mT @ (s["q_left"] @ mu @ s["q_right"].mT) @ q_right
-                    # float32 eigh now and then returns NaN eigenvectors for finite factors (seen on the 4x320 kernels
-                    # at ~5000 updates; the reference retries in float64); such a matrix keeps its previous bases and
-                    # moments until the next refresh.
-                    left_ok, right_ok = (jnp.isfinite(q).all((1, 2)) for q in (q_left, q_right))
-                    jax.lax.cond((left_ok & right_ok).all(), lambda: None, lambda: jax.debug.print(
-                        f"SOAP: float32 eigh returned NaN at update {{c}} for {g.shape[0]} x {g.shape[1:]} kernels "
-                        "(left factor failed in {l}, right in {r}); those keep their previous bases",
-                        c=count, l=(~left_ok).sum(), r=(~right_ok).sum()))
-                    ok = (left_ok & right_ok)[:, None, None]
-                    pairs = ((mu_new, mu), (nu_sorted, nu), (q_left, s["q_left"]), (q_right, s["q_right"]))
-                    return tuple(cast(jax.Array, jnp.where(ok, new, old)) for new, old in pairs)
-
-                return step, *jax.lax.cond((count - 1) % refresh == 0, refreshed,
-                                           lambda: (mu, nu, s["q_left"], s["q_right"]))
-
-            step, mu, nu, q_left, q_right = jax.lax.cond(count == 1, first, later)
-            m, n = g.shape[1:]
-            target = np.sqrt(min(m, n)) * np.sqrt(max(1.0, n / m))
-            step = step * (target / (jnp.linalg.norm(step, axis=(1, 2), keepdims=True) + 1e-30))
-            for i, delta in zip(indices, step):
-                gradients[i] = delta
-            next_groups.append({"mu": mu, "nu": nu, "left": left, "right": right, "q_left": q_left, "q_right": q_right})
-        return tree.unflatten(gradients), SoapState(count, tuple(next_groups))
 
     return optax.GradientTransformation(init, update)
 
@@ -261,7 +176,7 @@ def training_counter_values(
     )
     optimizer_state = cast(tuple[Any, ...], state.opt_state)[1]
     if isinstance(optimizer_state, optax.PartitionState):  # --muon_lr: count the AdamW part
-        optimizer_state = optimizer_state.inner_states["adamw"].inner_state
+        optimizer_state = cast(optax.MaskedState, optimizer_state.inner_states["adamw"]).inner_state
     optimizer_state = cast(tuple[optax.ScaleByAdamState, object, optax.ScaleByScheduleState], optimizer_state)
     adam_step = read_parameter_update_count(
         cast(jax.Array, optimizer_state[0].count),
