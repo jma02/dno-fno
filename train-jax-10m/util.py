@@ -265,6 +265,7 @@ def get_batches(
     rng: np.random.Generator | None,
     *,
     device_count: int = 1,
+    rollout_rows: int = 0,
 ) -> Iterator[RawBatchTuple]:
     """Yield stored (eta, xi, gxi, depth, indices) without rounding or centering.
     An indivisible tail is split into a sharded
@@ -281,6 +282,12 @@ def get_batches(
             ordered_indices[divided_end:end],
         ):
             if batch_indices.size:
+                # Each shard rolls out its local prefix. Split the global prefix
+                # and the remaining rows separately so the same examples roll out.
+                if device_count > 1 and 0 < rollout_rows < batch_indices.size:
+                    prefix = batch_indices[:rollout_rows].reshape(device_count, -1)
+                    rest = batch_indices[rollout_rows:].reshape(device_count, -1)
+                    batch_indices = np.concatenate((prefix, rest), axis=1).ravel()
                 yield (
                     np.asarray(eta[batch_indices]),
                     np.asarray(xi[batch_indices]),

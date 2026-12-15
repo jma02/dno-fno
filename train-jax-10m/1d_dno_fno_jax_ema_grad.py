@@ -978,6 +978,7 @@ def main() -> None:
             args.batch_size,
             rng,
             device_count=n_devices,
+            rollout_rows=args.rollout_training_microbatch if rng is not None and args.rollout_training_weight > 0 else 0,
         ):
             batch = (eta, xi, gxi, depth, family_ids[rows], row_weights[rows])
             clip = model.h_clip_max if isinstance(model, CraigSulemDNO) and model.mult_layers > 1 else None

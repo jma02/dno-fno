@@ -61,6 +61,7 @@ def test_device_backed_pytree_is_broadcast_identically() -> None:
 
 def main() -> int:
     test_device_backed_pytree_is_broadcast_identically()
+    test_sharded_rollouts_use_global_batch_prefix()
     test_remainder_batches_preserve_rows_and_losses()
     test_weight_ema_preserves_raw_updates_and_checkpoint_continuity()
     test_batched_muon_matches_independent_matrix_updates()
@@ -85,6 +86,23 @@ def test_batched_muon_matches_independent_matrix_updates() -> None:
                 lambda a, b: np.testing.assert_allclose(a, b, rtol=3e-5, atol=2e-6),
                 (expected, base_state), (actual, batched_state),
             )
+
+
+def test_sharded_rollouts_use_global_batch_prefix() -> None:
+    rows = np.arange(48 * 3 + 40)
+    expected = np.random.default_rng(17).permutation(rows)
+    for devices in (1, 2, 4):
+        batches = get_batches(
+            rows, rows + 1, rows + 2, rows + 3, rows, 48, np.random.default_rng(17),
+            device_count=devices, rollout_rows=8,
+        )
+        for start, batch in zip(range(0, len(rows), 48), batches, strict=True):
+            shuffled = expected[start:start + 48]
+            indices = batch[-1].reshape(devices, -1)
+            np.testing.assert_array_equal(indices[:, :8 // devices].ravel(), shuffled[:8])
+            np.testing.assert_array_equal(indices[:, 8 // devices:].ravel(), shuffled[8:])
+            for offset, field in enumerate(batch[:-1]):
+                np.testing.assert_array_equal(field.ravel(), batch[-1] + offset)
 
 
 def test_remainder_batches_preserve_rows_and_losses() -> None:
