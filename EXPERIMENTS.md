@@ -62,7 +62,7 @@ could not be recovered at all are in
 | 2026-12-11 | 7 | [`experiments/experiments-2026-12-11.md`](experiments/experiments-2026-12-11.md) | 9 KB |
 | 2026-12-12 | 20 | [`experiments/experiments-2026-12-12.md`](experiments/experiments-2026-12-12.md) | 19 KB |
 | 2026-12-13 | 10 | [`experiments/experiments-2026-12-13.md`](experiments/experiments-2026-12-13.md) | 10 KB |
-| 2026-12-14 | 18 | [`experiments/experiments-2026-12-14.md`](experiments/experiments-2026-12-14.md) | 18 KB |
+| 2026-12-14 | 21 | [`experiments/experiments-2026-12-14.md`](experiments/experiments-2026-12-14.md) | 20 KB |
 | 2026-11-18 | 4 | [`experiments/experiments-2026-11-18.md`](experiments/experiments-2026-11-18.md) | 9 KB |
 | 2026-11-17 | 6 | [`experiments/experiments-2026-11-17.md`](experiments/experiments-2026-11-17.md) | 11 KB |
 | 2026-11-16 | 3 | [`experiments/experiments-2026-11-16.md`](experiments/experiments-2026-11-16.md) | 7 KB |
