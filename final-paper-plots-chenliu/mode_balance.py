@@ -218,7 +218,7 @@ def draw(d: dict[str, np.ndarray]) -> None:
     ax_c.fill_between(elapsed, 0, neumann_part, facecolor=SKY, alpha=0.32, lw=0,
                       label=r"Neumann data $|\hat{q}_k|$²")
     ax_c.fill_between(elapsed, neumann_part, total_scale, facecolor=LIGHT, alpha=0.55, lw=0,
-                      label=r"Elevation $\omega_k$² $|\hat{\eta}_k|$²")
+                      label=r"$\omega_k$² $|\hat{\eta}_k|$²")
     ax_c.plot(elapsed, neumann_part, color=BLUE, lw=0.9)
     ax_c.plot(elapsed, total_scale, color=INK, lw=1.3, label=r"Sum $S_k$")
     ax_c.set(ylabel="Scale / mean $S_k$", ylim=(0, 1.15), yticks=(0, 0.5, 1))
