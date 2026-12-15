@@ -6,7 +6,7 @@ from functools import partial
 import json
 import sys
 from pathlib import Path
-from typing import Any, Callable, Literal, NamedTuple
+from typing import Any, Callable, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -169,6 +169,7 @@ def build_predict_gxi_batched(
     ``(batch,)`` or ``(batch, 1)``. The returned field is mean-free per sample.
     With ``center_xi``, remove the physical potential's mean before conversion
     to float32, so a gauge offset cannot change the network's rounded inputs.
+    CS-DNO evaluates G0 and G1 in float64 independently of the learned branch.
     """
     model_dtype = jnp.float32
     feature_min = target_min = 0.0
@@ -204,7 +205,19 @@ def build_predict_gxi_batched(
         else:
             normalized = ((features - feature_min) / feature_scale) * 2.0 - 1.0
         depth = jnp.asarray(log_depth, dtype=model_dtype).reshape(-1, 1)
-        output = loaded.model.apply({"params": loaded.params}, normalized, depth)
+        model = loaded.model
+        if isinstance(model, CraigSulemDNO):
+            # Differentiating the FP32 feature copy would amplify roundoff in xi.
+            eta64 = eta.astype(jnp.float64) / model.eta_scale
+            xi64 = xi.astype(jnp.float64) / model.xi_scale
+            depth64 = log_depth.astype(jnp.float64).reshape(-1, 1)
+            baseline = model._linear_baseline(xi64, depth64) + model._g1_baseline(eta64, xi64, depth64)
+            correction = cast(jax.Array, model.apply({"params": loaded.params}, normalized, depth,
+                                                     method=model.correction))
+            scale = target_scale if loaded.norm_mode == "scale" else 0.5 * target_scale
+            gxi = baseline * model.target_scale + correction[..., 0] * scale
+            return (gxi - gxi.mean(axis=-1, keepdims=True)).astype(eta.dtype)
+        output = model.apply({"params": loaded.params}, normalized, depth)
         if loaded.norm_mode == "scale":
             denormalized = output[..., 0] * target_scale
         else:

@@ -312,8 +312,16 @@ class ComputeMetricsTest(unittest.TestCase):
                     eta_hat, xi_hat = jnp.fft.rfft(eta), jnp.fft.rfft(xi)
                     expected = paths[0](eta_hat, xi_hat)
                     native = build_predict_gxi_batched(loaded)(eta, xi, depth)
-                    self.assertLess(float(jnp.linalg.norm(jnp.fft.irfft(expected, n=nx) - native)
-                                          / jnp.linalg.norm(native)), 3e-6)
+                    # The fused variant reconstructs M1 from normalized FP32 inputs and
+                    # rescales the entire model output. Compare it with that Flax path.
+                    scales = jnp.asarray(stats["feature_absmax"], dtype=jnp.float32)
+                    forward = jax.jit(lambda features, h: model.apply(
+                        {"params": params}, features.astype(jnp.float32) / scales, h))
+                    full = cast(jax.Array, forward(jnp.stack((eta, xi), axis=-1), depth))[..., 0]
+                    full = (full * 1.1).astype(jnp.float64)
+                    full -= full.mean(axis=-1, keepdims=True)
+                    self.assertLess(float(jnp.linalg.norm(jnp.fft.irfft(expected, n=nx) - full)
+                                          / jnp.linalg.norm(full)), 3e-6)
                     multiplier = fusion.DepthAwareMultiplier(2, model.domain_length, model.h_clip_max, 4)
                     outer, inner = (jnp.moveaxis(cast(jax.Array, multiplier.apply(
                         {"params": block[key]}, depth, nx // 2 + 1)), -1, 1)
@@ -690,6 +698,41 @@ class ComputeMetricsTest(unittest.TestCase):
                 self.assertIs(evaluate_family.call_args.args[3], build_predictor.return_value)
                 self.assertEqual(write_json.call_args_list[0].args[1], {"tanaka": {"center_xi": enabled}})
 
+    def test_zero_heads_reproduce_physical_m1_through_ten_steps(self) -> None:
+        from solver.evals.model_rollout import rollout_surrogate
+        from solver.solvers import time_integrator as ti
+
+        nx, length = 64, 3.0 * np.pi
+        x = 2 * jnp.pi * jnp.arange(nx, dtype=jnp.float64) / nx
+        depth = jnp.asarray([0.05123456789, 7.123456789], dtype=jnp.float64)
+        initial = ti.State(
+            jnp.stack((0.007 * jnp.cos(3 * x), 0.021 * jnp.sin(4 * x))),
+            jnp.stack((0.032 * jnp.sin(6 * x), 0.013 * jnp.cos(7 * x))),
+        )
+        solver = ti.make_solver_params(nx, length, depth[:, None], dno_order=1, pad_factor=2, filter_fraction=0.25)
+        model = CraigSulemDNO(width=8, surface_feature_scales=(1.0,) * 7, n_blocks=2, nested_blocks=1,
+                             latent=2, mult_hidden=4, domain_length=length, eta_scale=0.3,
+                             xi_scale=0.7, target_scale=1.1)
+        params = dict(model.init(jax.random.PRNGKey(0), jnp.zeros((2, nx, 2), jnp.float32),
+                                 jnp.zeros((2, 1), jnp.float32))["params"])
+        stats = {"feature_absmax": [0.3, 0.7], "target_absmax": 1.1}
+        loaded = LoadedRun(model, params, {}, stats, "scale", 0)
+        times = jnp.array([0.0, 0.1], dtype=jnp.float64)
+        reference = ti.rollout(initial, times, solver, substeps_per_interval=10, implicit_iterations=4,
+                               zero_mean_xi=True)
+        m1 = dno_series_eval(*initial, solver.k, solver.depth, 1, pad_factor=2)
+        for center in (False, True):
+            with self.subTest(center=center):
+                batched = build_predict_gxi_batched(loaded, center_xi=center)
+
+                def predict(eta: jax.Array, xi: jax.Array) -> jax.Array:
+                    return batched(eta, xi, jnp.log(depth))
+
+                np.testing.assert_allclose(predict(*initial), m1, rtol=1e-12, atol=1e-14)
+                actual = rollout_surrogate(initial, times, solver, predict, substeps=10)
+                for field in ("eta", "xi", "gxi"):
+                    np.testing.assert_allclose(actual[field], reference[field], rtol=1e-12, atol=1e-14)
+
     def test_evaluation_uses_float32_network_and_float64_output(self) -> None:
         model = CraigSulemDNO(width=8, surface_feature_scales=(1.0,) * 7, n_blocks=1, latent=2, mult_hidden=4)
         inputs = 0.01 * jax.random.normal(jax.random.PRNGKey(3), (1, 16, 2), dtype=jnp.float32)
@@ -706,9 +749,11 @@ class ComputeMetricsTest(unittest.TestCase):
             depth.astype(jnp.float64),
         )
         self.assertEqual(output.dtype, jnp.float64)
-        expected = cast(jax.Array, model.apply(
-            {"params": params}, inputs, depth
-        ))[..., 0].astype(jnp.float64)
+        eta64, xi64 = jnp.moveaxis(inputs.astype(jnp.float64), -1, 0)
+        depth64 = depth.astype(jnp.float64)
+        expected = model._linear_baseline(xi64, depth64) + model._g1_baseline(eta64, xi64, depth64)
+        correction = jax.jit(lambda x, h: model.apply({"params": params}, x, h, method=model.correction))
+        expected += cast(jax.Array, correction(inputs, depth))[..., 0]
         np.testing.assert_allclose(output, expected - expected.mean(axis=-1, keepdims=True), rtol=1e-12, atol=1e-14)
 
     def test_center_xi_removes_offsets_before_float32_rounding(self) -> None:
@@ -739,7 +784,7 @@ class ComputeMetricsTest(unittest.TestCase):
                 for offsets in ([1e-5, -1e-4], [32768.0, -65536.0]):
                     shifted = xi + jnp.asarray(offsets)[:, None]
                     output = centered(eta, shifted, log_depth)
-                    np.testing.assert_array_equal(output, expected)
+                    np.testing.assert_allclose(output, expected, rtol=0, atol=1e-17)
                     np.testing.assert_allclose(jnp.mean(output, axis=-1), 0.0, atol=1e-15)
                     self.assertEqual(output.dtype, jnp.float64)
                 self.assertGreater(
