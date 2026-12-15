@@ -257,7 +257,12 @@ def rollout_surrogate(
     )
     times = jnp.asarray(times, dtype=jnp.float64)
     state = ti.project_zero_mean_xi(state)
-    initial_gxi = predict_gxi(state.eta, state.xi)
+
+    def saved_dno(frame: ti.State) -> jnp.ndarray:
+        # Match the reference diagnostics, not the full-band Gxi used by Bernoulli.
+        return ti.apply_lowpass(predict_gxi(*frame), params.k, params.filter_fraction)
+
+    initial_gxi = saved_dno(state)
     if times.shape[0] == 1:
         result = {
             "times": times,
@@ -306,8 +311,7 @@ def rollout_surrogate(
             )
         else:
             next_state = jax.lax.fori_loop(0, substeps, lambda index, value: body_fn(index, value)[0], carry)
-        saved_gxi = predict_gxi(next_state.eta, next_state.xi)
-        return next_state, (next_state.eta, next_state.xi, saved_gxi, stage_records)
+        return next_state, (next_state.eta, next_state.xi, saved_dno(next_state), stage_records)
 
     intervals = times[1:] - times[:-1]
     _, (saved_eta, saved_xi, saved_gxi, stage_records) = jax.lax.scan(

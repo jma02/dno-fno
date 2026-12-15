@@ -286,10 +286,9 @@ def rollout_if_trial(
             gxi = jnp.fft.irfft(predict_hat(spectra[..., 0, :], spectra[..., 1, :]), n=params.nx)
             if spectral_saved_dno:
                 gxi = jnp.concatenate((gxi, cast(jax.Array, saved_gxi)))
-        if params.filter_fraction < 1.0:
-            gxi = ti.apply_lowpass(gxi, params.k, params.filter_fraction)
     elif batch_saved_dno:
         gxi = jax.lax.map(lambda fields: predict_gxi(*fields), (eta, xi), batch_size=8)
     else:
         gxi = jnp.concatenate((predict_gxi(*initial)[None], cast(jax.Array, saved_gxi)))
+    gxi = ti.apply_lowpass(gxi, params.k, params.filter_fraction)
     return {"times": times, "eta": eta, "xi": xi, "gxi": gxi}
