@@ -180,18 +180,23 @@ class CraigSulemDNO(nn.Module):
 
         return ((g0_term + dx_term) / self.target_scale).astype(xi_norm.dtype)
 
-    @nn.compact
     def __call__(
         self, inputs: jnp.ndarray, depth: jnp.ndarray, *, return_baseline: bool = False,
     ) -> jnp.ndarray | tuple[jnp.ndarray, jnp.ndarray]:
+        baseline = (self._linear_baseline(inputs[..., 1], depth)
+                    + self._g1_baseline(inputs[..., 0], inputs[..., 1], depth))[..., None]
+        prediction = baseline + self.correction(inputs, depth)
+        return (prediction, baseline) if return_baseline else prediction
+
+    @nn.compact
+    def correction(self, inputs: jnp.ndarray, depth: jnp.ndarray) -> jnp.ndarray:
+        """Normalized learned remainder for use with an external physical-space baseline."""
         # Inputs: (batch, grid, 2) normalized [eta, xi]; depth: (batch, 1) log(h).
         batch_size, grid_size, _ = inputs.shape
         clipped_log_depth = jnp.minimum(depth, jnp.log(self.h_clip_max))
 
         eta_norm, xi_norm = inputs[..., 0], inputs[..., 1]
         xi_phys = xi_norm * self.xi_scale
-
-        baseline = self._linear_baseline(xi_norm, depth) + self._g1_baseline(eta_norm, xi_norm, depth)
 
         # Surface features: eta powers, then the first, second and half derivatives and the Hilbert transform,
         # each divided by its training RMS.
@@ -243,8 +248,4 @@ class CraigSulemDNO(nn.Module):
 
         # Divide by sqrt(total branches), then convert to the target's normalized units.
         correction = correction / float(self.n_blocks * self.latent) ** 0.5
-        correction = correction / self.target_scale
-        prediction = (baseline + correction)[..., None]
-        if return_baseline:
-            return prediction, baseline[..., None]
-        return prediction
+        return (correction / self.target_scale)[..., None]

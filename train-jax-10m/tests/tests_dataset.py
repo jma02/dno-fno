@@ -116,7 +116,7 @@ def test_loads_readonly_arrays_and_keeps_simulation_splits() -> None:
             assert len(batches[-1][-1]) == 4
             np.testing.assert_array_equal(
                 np.concatenate([batch[1] for batch in batches]),
-                (stored_xi - stored_xi.mean(axis=1, keepdims=True))[batch_indices],
+                stored_xi[batch_indices],
             )
             epoch_indices.append(batch_indices)
         assert not np.array_equal(*epoch_indices)
@@ -196,13 +196,12 @@ def test_batches_and_normalizers_keep_arithmetic() -> None:
     rows = np.arange(2)
     original = tuple(array.copy() for array in (eta, xi, target, depth))
     batch = next(get_batches(eta, xi, target, depth, rows, 2, None))
-    expected_xi = xi - xi.mean(axis=1, keepdims=True)
-    expected_depth = np.log(np.clip(depth.astype(np.float32), 1e-12, None))[:, None]
     np.testing.assert_array_equal(batch[0], eta)
-    np.testing.assert_array_equal(batch[1], expected_xi)
+    np.testing.assert_array_equal(batch[1], xi)
     np.testing.assert_array_equal(batch[2], target)
-    np.testing.assert_array_equal(batch[3], expected_depth)
-    assert all(field.dtype == np.float32 for field in batch[:4])
+    np.testing.assert_array_equal(batch[3], depth[:, None])
+    assert all(field.dtype == np.float32 for field in batch[:3])
+    assert batch[3].dtype == np.float64
     for actual, expected in zip((eta, xi, target, depth), original, strict=True):
         np.testing.assert_array_equal(actual, expected)
     feature_scales, target_scale = np.asarray([0.134123456789, 0.317123456789]), 0.797123456789

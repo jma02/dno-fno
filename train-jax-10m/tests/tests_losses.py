@@ -64,8 +64,8 @@ def test_float32_fno_training_gradient() -> None:
         model = trainer.FNO1d(modes=32, width=16, n_blocks=2, domain_length=2 * np.pi)
         key, inputs_key = jax.random.split(jax.random.key(0))
         fields = jax.random.normal(inputs_key, (2, nx, 3))
-        depth = jnp.zeros((2, 1))
-        params = model.init(key, fields[..., :2], depth)["params"]
+        depth = jnp.ones((2, 1))
+        params = model.init(key, fields[..., :2], jnp.log(depth))["params"]
         components = trainer.build_loss_function(
             config, trainer.build_apply_model(model), nx, model.domain_length,
             {"feature_absmax": [1.0, 1.0], "target_absmax": 1.0}, jnp.float32,
@@ -99,7 +99,7 @@ def trainer_loss(
     ) -> tuple[jax.Array, tuple[jax.Array, tuple[jax.Array, ...]]]:
         zeros = jnp.zeros_like(target[..., 0])
         data, *_, full, metrics = component(
-            (prediction, baseline), zeros, zeros, target[..., 0], zeros[:, :1], family,
+            (prediction, baseline), zeros, zeros, target[..., 0], jnp.ones_like(zeros[:, :1]), family,
             row_weight=row_weight, collect_family_metrics=True,
         )
         return data, (full, metrics)
@@ -255,7 +255,7 @@ def test_tangent_loss_uses_physical_fields_and_selected_row_counts() -> None:
     )
     losses = jax.vmap(component, axis_name="batch")
     fields = tuple(field.reshape((2, 3) + field.shape[1:])
-                   for field in (eta, xi, target, jnp.log(depth)[:, None], family))
+                   for field in (eta, xi, target, depth[:, None], family))
     predictions = prediction.reshape(2, 3, nx)
     data, _, tangent, _, fraction, full, _ = losses(predictions, *fields)
     expected, count = compute_translation_tangent_loss(
@@ -283,7 +283,7 @@ def test_momentum_loss_is_universal() -> None:
     eta = amplitude * (0.03 * jnp.cos(x) + 0.01 * jnp.sin(2 * x))
     xi = amplitude * (0.02 * jnp.sin(x) + 0.01 * jnp.cos(3 * x))
     target = amplitude * (0.04 * jnp.sin(x) + 0.01 * jnp.cos(2 * x))
-    depth = jnp.log(jnp.linspace(0.2, 8.0, size))[:, None]
+    depth = jnp.linspace(0.2, 8.0, size)[:, None]
     family = jnp.array([1, 2, 3, 4, 1, 2, 3, 4])
     config = trainer.build_parser().parse_args(["--dataset", "unused", "--norm", "scale"])
     config.phase_mechanism_weight = 0.03
@@ -318,21 +318,24 @@ def test_duplicate_filter_depths_preserve_predictions_and_parameter_gradients() 
     model = CraigSulemDNO(width=8, n_blocks=2, nested_blocks=1, latent=2, mult_hidden=4,
                           mult_layers=2, h_clip_max=0.5, surface_feature_scales=(1.,) * 7)
     inputs = 0.03 * jax.random.normal(jax.random.key(45), (16, nx, 2), dtype=jnp.float32)
-    depth = jnp.log(jnp.asarray([0.2, 3.0, 0.4, 0.6] * 4, dtype=jnp.float32))[:, None]
+    depth = jnp.asarray([0.2, 3.0, 0.4, 0.6] * 4, dtype=jnp.float32)[:, None]
+    log_depth = jnp.log(depth)
     packed = jnp.asarray(trainer.pack_filter_rows(np.asarray(depth), 1, model.h_clip_max))
     assert packed.shape == (1, 12 + 16)
-    params = cast(dict[str, Any], model.init(jax.random.key(0), inputs, depth)["params"])
+    params = cast(dict[str, Any], model.init(jax.random.key(0), inputs, log_depth)["params"])
     params["cs_block_0"]["phi_proj"]["kernel"] += 0.1
     params["cs_block_1"]["gamma"] += 0.1
     predict = trainer.build_apply_model(model)
-    ref = predict({"params": params}, inputs, depth)[..., 0]
-    args = trainer.build_parser().parse_args(["--dataset", "unused", "--norm", "scale"])
+    eta, xi, baseline = trainer.prepare_cs_inputs(inputs[..., 0], inputs[..., 1], depth, model.domain_length)
+    ref = baseline + predict({"params": params}, jnp.stack((eta, xi), axis=-1).astype(jnp.float32),
+                             log_depth, correction_only=True)[..., 0]
+    args = trainer.build_parser().parse_args(["--dataset", "unused", "--norm", "scale", "--model", "cs_dno"])
     component = trainer.build_loss_function(
         args, predict, nx, model.domain_length, {"feature_absmax": [1., 1.], "target_absmax": 1.}, jnp.float32,
     )
 
     def loss(p: dict[str, Any], targets: jax.Array, rows: jax.Array | None) -> jax.Array:
-        filters = None if rows is None else trainer.batch_depth_filters(model, p, depth, nx, rows, fused=False)
+        filters = None if rows is None else trainer.batch_depth_filters(model, p, log_depth, nx, rows, fused=False)
         return component(p, inputs[..., 0], inputs[..., 1], targets, depth, jnp.ones(16), prepared_filters=filters)[0]
 
     assert loss(params, ref, packed) < 1e-6

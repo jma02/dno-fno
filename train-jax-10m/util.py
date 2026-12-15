@@ -266,8 +266,8 @@ def get_batches(
     *,
     device_count: int = 1,
 ) -> Iterator[RawBatchTuple]:
-    """Yield raw (eta, xi, gxi, depth_log, indices) batches. Normalization happens
-    on-device inside the jitted step. An indivisible tail is split into a sharded
+    """Yield stored (eta, xi, gxi, depth, indices) without rounding or centering.
+    An indivisible tail is split into a sharded
     prefix and fewer than device_count replicated rows."""
     ordered_indices = np.array(indices, copy=True)
     if rng is not None:
@@ -281,12 +281,11 @@ def get_batches(
             ordered_indices[divided_end:end],
         ):
             if batch_indices.size:
-                batch_depth = np.asarray(depth[batch_indices], dtype=np.float32).reshape(-1, 1)
                 yield (
                     np.asarray(eta[batch_indices]),
-                    _zero_mean_xi(np.asarray(xi[batch_indices])),
+                    np.asarray(xi[batch_indices]),
                     np.asarray(gxi[batch_indices]),
-                    np.log(np.clip(batch_depth, 1e-12, None)),
+                    np.asarray(depth[batch_indices]).reshape(-1, 1),
                     batch_indices,
                 )
 

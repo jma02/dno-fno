@@ -2,14 +2,11 @@
 
     CUDA_VISIBLE_DEVICES=1 uv run --no-sync scripts/score_pointwise_test.py
 """
-from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
 import sys
 import time
-from typing import Any
 
-from flax import linen as nn
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -37,27 +34,25 @@ def score_pointwise(run_dir: Path, split: DatasetSplit, out: Path) -> None:
     rows = np.flatnonzero(data["dataset_split"] == split.value)
     family = np.load(dataset / "family_id.npy", mmap_mode="r")[rows]
     nx = len(data["x"])
-    normalize, _, _ = make_normalizers(run.stats, run.norm_mode)
+    normalize, normalize_target, _ = make_normalizers(run.stats, run.norm_mode)
     train.register_fused_multiplier()
     apply = train.build_apply_model(run.model, fused_multiplier=True)
     _, k = build_grid(nx, run.model.domain_length)
 
-    def correction_only(next_fun: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any],
-                        context: nn.module.InterceptorContext) -> Any:
-        # Extract R directly. Subtracting the baseline from a rounded prediction loses precision.
-        if context.method_name in ("_linear_baseline", "_g1_baseline"):
-            return jnp.zeros_like(args[0])
-        return next_fun(*args, **kwargs)
-
     @jax.jit
     def score(eta: jax.Array, xi: jax.Array, centered: jax.Array, depth: jax.Array, log_h: jax.Array,
               packed: jax.Array, label: jax.Array) -> jax.Array:
-        filters = train.batch_depth_filters(run.model, run.params, log_h, nx, packed, fused=True)
-        inputs = normalize(eta, centered)
         scale = jnp.float64(run.model.target_scale)
-        training = apply({"params": run.params}, inputs, log_h, prepared_filters=filters)[..., 0] * scale
-        with nn.intercept_methods(correction_only):
-            correction = apply({"params": run.params}, inputs, log_h, prepared_filters=filters)[..., 0] * scale
+        train_h = jnp.log(depth.astype(jnp.float32))[:, None]
+        filters = train.batch_depth_filters(run.model, run.params, train_h, nx, packed, fused=True)
+        e, x, m1 = train.prepare_cs_inputs(eta, xi, depth[:, None], run.model.domain_length)
+        inputs = normalize(e.astype(jnp.float32), x.astype(jnp.float32))
+        residual = apply({"params": run.params}, inputs, train_h, prepared_filters=filters, correction_only=True)
+        training = (normalize_target(m1).astype(jnp.float32) + residual)[..., 0] * scale
+        # Use the same residual inputs as the archived shared-baseline scores for paired comparisons.
+        filters = train.batch_depth_filters(run.model, run.params, log_h, nx, packed, fused=True)
+        correction = apply({"params": run.params}, normalize(eta, centered), log_h,
+                           prepared_filters=filters, correction_only=True)[..., 0] * scale
         # As in the label generator, project the stored inputs before evaluating the series.
         e, x = (project_fixed_band(a.astype(jnp.float64), k, maximum_wavenumber=128) for a in (eta, xi))
         terms = dno_series_eval(e, x, k, depth[:, None], 3, pad_factor=8, return_terms=True)
@@ -75,7 +70,7 @@ def score_pointwise(run_dir: Path, split: DatasetSplit, out: Path) -> None:
         idx = rows[i:i+BATCH]
         eta, xi, depth, label = (data[name][idx] for name in ("eta", "xi", "depth", "gxi"))
         log_h = np.log(depth.astype(np.float32))[:, None]
-        packed = train.pack_filter_rows(log_h, 1, run.model.h_clip_max)
+        packed = train.pack_filter_rows(depth, 1, run.model.h_clip_max)
         errors[i:i+BATCH] = score(eta, xi, _zero_mean_xi(xi), depth, log_h, packed, label)
         if i % (1000 * BATCH) == 0:
             print(f"{i + len(idx)}/{len(rows)} in {time.perf_counter() - start:.1f} s", flush=True)

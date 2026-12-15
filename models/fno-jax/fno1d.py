@@ -19,7 +19,6 @@ class MLP1d(nn.Module):
     ) -> jnp.ndarray | tuple[jnp.ndarray, jnp.ndarray]:
         from dno_net_v2 import CraigSulemDNO
 
-        batch_size, grid_size, _ = inputs.shape
         # Only its parameter-free analytic methods are used; no CS feature network is built.
         analytic = CraigSulemDNO(
             width=0, surface_feature_scales=(), domain_length=self.domain_length,
@@ -27,12 +26,17 @@ class MLP1d(nn.Module):
         )
         baseline = (analytic._linear_baseline(inputs[..., 1], depth)
                     + analytic._g1_baseline(inputs[..., 0], inputs[..., 1], depth))[..., None]
+        prediction = baseline + self.correction(inputs, depth)
+        return (prediction, baseline) if return_baseline else prediction
+
+    @nn.compact
+    def correction(self, inputs: jnp.ndarray, depth: jnp.ndarray) -> jnp.ndarray:
+        batch_size, grid_size, _ = inputs.shape
         hidden = jnp.concatenate((inputs.reshape(batch_size, -1), depth), axis=-1)
         for block in range(self.n_blocks):
             hidden = nn.tanh(nn.Dense(self.width, name=f"hidden_{block}")(hidden))
         correction = nn.Dense(grid_size, kernel_init=nn.initializers.zeros, name="output")(hidden)
-        prediction = baseline + correction[..., None]
-        return (prediction, baseline) if return_baseline else prediction
+        return correction[..., None]
 
 
 class SpectralConv1d(nn.Module):

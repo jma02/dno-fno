@@ -44,9 +44,9 @@ from util import (  # noqa: E402
     make_normalizers,
     replicate_pytree_from_host,
 )
-from solver.solvers.dno_series_jax import build_grid  # noqa: E402
+from solver.solvers.dno_series_jax import build_grid, dno_series_eval  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
-from solver.gen_data.pipeline.dno_target import compute_dno_target  # noqa: E402
+from solver.gen_data.pipeline.dno_target import compute_dno_target, project_fixed_band  # noqa: E402
 from solver.gen_data.pipeline.types import PhysicalFamilyId  # noqa: E402
 from scripts.benchmark_surrogate_rhs import rollout_if_trial  # noqa: E402
 from translation_tangent_regularizer import compute_phase_mechanism_loss, compute_translation_tangent_loss  # noqa: E402
@@ -233,13 +233,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 DepthFilters = tuple[jax.Array, jax.Array | None]
+STATE_K_MAX = 128.0
 
 
 def pack_filter_rows(depth: np.ndarray, n_devices: int, h_clip_max: float | None) -> np.ndarray:
     shards = n_devices if depth.size % n_devices == 0 else 1
     local_batch = depth.size // shards
     if h_clip_max is not None and local_batch >= 16:
-        clipped = np.minimum(depth.reshape(shards, local_batch), np.float32(np.log(h_clip_max)))
+        clipped = np.minimum(depth.reshape(shards, local_batch), h_clip_max)
         groups = [np.unique(d, return_index=True, return_inverse=True)[1:] for d in clipped]
         slots = 3 * local_batch // 4
         if all(index.size <= slots for index, _ in groups):
@@ -299,8 +300,11 @@ def build_apply_model(
     model: CraigSulemDNO | FNO1d | MLP1d, fused_multiplier: bool = False,
 ) -> Callable[..., Any]:
     def apply_model(variables: dict[str, Any], inputs: jax.Array, depth: jax.Array,
-                    *, return_baseline: bool = False, prepared_filters: DepthFilters | None = None) -> Any:
+                    *, return_baseline: bool = False, prepared_filters: DepthFilters | None = None,
+                    correction_only: bool = False) -> Any:
         if isinstance(model, MLP1d):
+            if correction_only:
+                return model.apply(variables, inputs, depth, method=model.correction)
             return model.apply(variables, inputs, depth, return_baseline=return_baseline)
         if not isinstance(model, CraigSulemDNO):
             prediction = cast(jax.Array, model.apply(variables, inputs, depth))
@@ -341,9 +345,23 @@ def build_apply_model(
             return next_fun(*call_args, **call_kwargs)
 
         with nn.intercept_methods(intercept):
+            if correction_only:
+                return model.apply(variables, inputs, depth, method=model.correction)
             return model.apply(variables, inputs, depth, return_baseline=return_baseline)
 
     return apply_model
+
+
+def prepare_cs_inputs(
+    eta: jax.Array, xi: jax.Array, depth: jax.Array, domain_length: float,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Match the label's FP64 projection before any centering, scaling or depth encoding."""
+    # G1 products reach k=256 on the 1024-point grid. Keep them without output projection.
+    eta, xi, baseline = compute_dno_target(
+        eta, xi, depth, nx=eta.shape[-1], length=domain_length, dno_order=1, pad_factor=1,
+        maximum_wavenumber=STATE_K_MAX, project_output=False,
+    )
+    return eta, xi - xi.mean(axis=-1, keepdims=True), baseline
 
 
 def build_loss_function(
@@ -354,7 +372,6 @@ def build_loss_function(
         stats, args.norm, dtype=np.dtype(training_dtype),
     )
 
-    log_h_max = float(np.log(5.0))
     _, _k_grid = build_grid(nx, domain_length)
     k_grid_jax = jnp.asarray(_k_grid, dtype=training_dtype)
     k_rfft_jax = jnp.abs(k_grid_jax[: nx // 2 + 1])
@@ -372,12 +389,22 @@ def build_loss_function(
         prepared_filters: DepthFilters | None = None,
         collect_family_metrics: bool = False,
     ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, tuple[jax.Array, ...]]:
-        eta, xi, gxi, batch_depth = map(training_dtype, (eta, xi, gxi, batch_depth))
+        log_depth = jnp.log(training_dtype(batch_depth))
+        gxi = training_dtype(gxi)
         batch_targets = norm_targets_jax(gxi)
         predict = apply_model if prepared_filters is None else partial(apply_model, prepared_filters=prepared_filters)
-        predictions, baseline = predict(
-            {"params": current_params}, norm_inputs_jax(eta, xi), batch_depth, return_baseline=True,
-        )
+        if args.model in ("cs_dno", "mlp"):
+            eta, xi, physical_baseline = prepare_cs_inputs(eta, xi, batch_depth, domain_length)
+            inputs = norm_inputs_jax(training_dtype(eta), training_dtype(xi))
+            correction = predict({"params": current_params}, inputs, log_depth, correction_only=True)
+            baseline = training_dtype(norm_targets_jax(physical_baseline))
+            predictions = baseline + correction
+        else:
+            eta, xi = training_dtype(eta), training_dtype(xi)
+            xi = xi - xi.mean(axis=-1, keepdims=True)
+            predictions, baseline = predict(
+                {"params": current_params}, norm_inputs_jax(eta, xi), log_depth, return_baseline=True,
+            )
         pred_hat = jnp.fft.rfft(predictions, axis=1)
         target_hat = jnp.fft.rfft(batch_targets, axis=1)
         error_hat = (pred_hat - target_hat).astype(norm_dtype)
@@ -421,7 +448,7 @@ def build_loss_function(
                 for value in jnp.mean(jnp.where(family == family_id, row_metrics, 0.0), axis=1)
             )
         # Data fit uses normalized Gxi; the physics losses below use physical fields.
-        h_phys = jnp.exp(jnp.minimum(batch_depth[:, 0], log_h_max))
+        h_phys = jnp.minimum(batch_depth[:, 0], 5.0).astype(eta.dtype)
         gxi_prediction = denorm_targets_jax(predictions)[..., 0]
         full_batch_size = eta.shape[0]
         mode_loss = jnp.float32(0.0)
@@ -712,7 +739,8 @@ def main() -> None:
             current_params: FlatParams,
         ) -> tuple[jax.Array, dict[str, jax.Array]]:
             # Only the trajectory is detached. Both losses differentiate the same filter evaluation.
-            filters = batch_depth_filters(model, current_params, training_dtype(batch_depth), nx, filter_rows,
+            log_depth = jnp.log(training_dtype(batch_depth))
+            filters = batch_depth_filters(model, current_params, log_depth, nx, filter_rows,
                                           fused=args.cs_fused_multiplier)
             data_loss, mode_loss, tangent_loss, mechanism_loss, tangent_fraction, full_l2_loss, _ = compute_loss_components(
                 current_params, eta, xi, gxi, batch_depth, family, row_weight=row_weight,
@@ -729,29 +757,37 @@ def main() -> None:
             }
             if rollout_scheduled:
                 n_rollout = min(args.rollout_training_microbatch // n_devices, eta.shape[0])
-                rollout_depth = batch_depth[:n_rollout]
+                depth = batch_depth[:n_rollout].astype(jnp.float64)
                 source_fields = (eta[:n_rollout], xi[:n_rollout], gxi[:n_rollout])
                 rollout_filters = jax.tree.map(lambda x: x[:n_rollout], filters)
                 frozen_params = jax.tree.map(jax.lax.stop_gradient, current_params)
                 frozen_filters = jax.tree.map(jax.lax.stop_gradient, rollout_filters)
-                depth = jnp.exp(rollout_depth.astype(jnp.float64))
+                solver_params = ti.make_solver_params(
+                    nx, domain_length, depth,
+                    filter_fraction=min(1.0, STATE_K_MAX * domain_length / (jnp.pi * nx)),
+                )
+                # The integrator filters stage increments, so project the starting fields once.
+                initial = project_fixed_band(
+                    jnp.stack(source_fields[:2]).astype(jnp.float64), solver_params.k,
+                    maximum_wavenumber=STATE_K_MAX,
+                )
 
                 def predict_frozen(eta_phys: jax.Array, xi_phys: jax.Array) -> jax.Array:
+                    use_cs = args.model in ("cs_dno", "mlp")
                     prediction = apply_model(
                         {"params": frozen_params},
                         norm_inputs_jax(training_dtype(eta_phys), training_dtype(xi_phys)),
-                        training_dtype(rollout_depth), prepared_filters=frozen_filters,
+                        log_depth[:n_rollout], prepared_filters=frozen_filters, correction_only=use_cs,
                     )
                     physical = denorm_targets_jax(prediction)[..., 0].astype(jnp.float64)
+                    if use_cs:
+                        physical += dno_series_eval(eta_phys, xi_phys, solver_params.k, depth, 1, pad_factor=1)
                     return physical - jnp.mean(physical, axis=-1, keepdims=True)
 
                 trajectory = rollout_if_trial(
-                    ti.State(*map(lambda value: jax.lax.stop_gradient(value.astype(jnp.float64)), source_fields[:2])),
+                    ti.State(*initial),
                     jnp.array([0.0, 0.01 * args.rollout_training_steps], dtype=jnp.float64),
-                    params=ti.make_solver_params(
-                        nx, domain_length, depth,
-                        filter_fraction=min(1.0, 128.0 * domain_length / (jnp.pi * nx)),
-                    ),
+                    params=solver_params,
                     predict_gxi=predict_frozen, substeps=args.rollout_training_steps,
                     carry_spectral=True, half_spectrum=True, local_if=True,
                 )
@@ -763,18 +799,16 @@ def main() -> None:
                     jnp.where(valid[:, None], xi_new, source_fields[1]), depth,
                     # Pad 8 as the stored labels: pad 2 misses up to 17% of the band above 128 on some rows.
                     nx=nx, length=domain_length, dno_order=6, pad_factor=8,
-                    maximum_wavenumber=128.0, project_output=False,
+                    maximum_wavenumber=STATE_K_MAX, project_output=False,
                 )
                 # Inputs stay on |k| <= 128; the label keeps the operator's output up to --label_k_max.
                 label_k = jnp.arange(nx // 2 + 1) * (2.0 * jnp.pi / domain_length)
                 target_new = jnp.fft.irfft(jnp.where(
                     (label_k > 0) & (label_k <= args.label_k_max),
                     jnp.fft.rfft(target_new, axis=-1), 0.0), nx, axis=-1)
-                generated_fields = tuple(
-                    generated.astype(original.dtype)
-                    for generated, original in zip((eta_new, xi_new, target_new), source_fields)
-                )
-                valid &= jnp.all(jnp.isfinite(jnp.stack(generated_fields)), axis=(0, 2))
+                # Keep the FP64 endpoint used by M6 until the next analytic evaluation.
+                generated_fields = (eta_new, xi_new, target_new.astype(gxi.dtype))
+                valid &= jnp.all(jnp.isfinite(jnp.stack(generated_fields).astype(training_dtype)), axis=(0, 2))
                 valid &= jnp.all(eta_new + depth > 0, axis=-1)
                 eta_sub, xi_sub, target_sub = (
                     jax.lax.stop_gradient(jnp.where(valid[:, None], generated, original))
@@ -783,7 +817,7 @@ def main() -> None:
                 valid_fraction = jnp.mean(valid.astype(jnp.float32))
                 rollout_loss, rollout_mode_loss, rollout_tangent_loss, rollout_mechanism_loss = map(
                     jnp.float64, compute_loss_components(
-                        current_params, eta_sub, xi_sub, target_sub, rollout_depth, family[:n_rollout],
+                        current_params, eta_sub, xi_sub, target_sub, depth, family[:n_rollout],
                         row_weight=row_weight[:n_rollout], prepared_filters=rollout_filters,
                     )[:4],
                 )
@@ -857,7 +891,7 @@ def main() -> None:
         family: jax.Array,
         filter_rows: jax.Array,
     ) -> jax.Array:
-        filters = batch_depth_filters(model, current_params, training_dtype(batch_depth), nx, filter_rows,
+        filters = batch_depth_filters(model, current_params, jnp.log(training_dtype(batch_depth)), nx, filter_rows,
                                       fused=args.cs_fused_multiplier)
         *losses, family_metrics = compute_loss_components(
             current_params, eta, xi, gxi, batch_depth, family, prepared_filters=filters, collect_family_metrics=True,
