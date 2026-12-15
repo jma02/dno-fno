@@ -34,9 +34,9 @@ from scripts.benchmark_dno_dense import (  # noqa: E402
     trunk_fields, trunk_head, trunk_inputs,
 )
 from solver.evals.model_rollout import LoadedRun, build_predict_gxi_batched, load_run  # noqa: E402
-from dno_net_v2 import CraigSulemBlock, CraigSulemDNO, DepthAwareMultiplier  # noqa: E402
+from dno_net_v2 import CraigSulemBlock, DepthAwareMultiplier  # noqa: E402
 
-VARIANTS = ("original", "g1", "packed", "cached", "all", "batched", "surface", "front")
+VARIANTS = ("original", "g1", "packed", "cached", "all", "batched")
 TUNED_TRIALS = tuple("fourier_tuned_" + "_".join(map(str, epts)) + suffix
                      for epts in product((4, 8, 16), repeat=4) for suffix in ("", "_mask"))
 G1_FP32_BASE = "fourier_fused_features_product_overlap_g1fp32"
@@ -200,8 +200,8 @@ def build_variant(
     trial = variant
     spectral_io = variant.startswith("fourier")
     cufftdx_g1 = variant.startswith("cufftdx")
-    if cufftdx_g1 or spectral_io:
-        variant = "front"
+    if cufftdx_g1:
+        variant = "batched"
     predict = build_predict_gxi_batched(loaded)
     model = loaded.model
     if nested_fused and (nx != 1024 or coarse_correction or not model.nested_blocks or not spectral_io):
@@ -251,9 +251,7 @@ def build_variant(
                                         for i in range(ordinary_blocks)), axis=-1)
                    if ordinary_blocks else None)
     cached = None
-    k = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float32)
-    surface_ops = jnp.stack([1j * k, -(k ** 2), jnp.sqrt(k), -1j * jnp.sign(k)])
-    if include_correction and variant in ("cached", "all", "batched", "surface", "front"):
+    if include_correction and (spectral_io or variant in ("cached", "all", "batched")):
         multiplier = DepthAwareMultiplier(model.latent, model.domain_length, model.h_clip_max, model.mult_hidden,
                                           model.mult_layers, model.mult_residual, model.mult_scaled_inputs,
                                           model.mult_depth_film)
@@ -266,6 +264,8 @@ def build_variant(
         jax.block_until_ready(cached)
 
     if spectral_io:
+        k = (2 * jnp.pi / model.domain_length) * jnp.arange(nx // 2 + 1, dtype=jnp.float32)
+        surface_ops = jnp.stack([1j * k, -(k ** 2), jnp.sqrt(k), -1j * jnp.sign(k)])
         if pad_head:
             head_kernel = jnp.pad(cast(jax.Array, head_kernel),
                                  ((0, 0),) * (cast(jax.Array, head_kernel).ndim - 1)
@@ -615,40 +615,21 @@ def build_variant(
     @jax.jit
     def forward(eta: jax.Array, xi: jax.Array) -> jax.Array:
         spatial, multipliers = [], []
-        front_fields = None
         dense_weights = None
 
         def intercept(
             next_fun: Callable[..., Any], call_args: tuple[Any, ...], call_kwargs: dict[str, Any],
             context: nn.module.InterceptorContext,
         ) -> Any:
-            nonlocal front_fields, dense_weights
+            nonlocal dense_weights
             module = context.module
             if not include_correction and isinstance(module, CraigSulemBlock) and context.method_name == "__call__":
                 return jnp.zeros_like(call_args[1])
-            if (include_correction and variant == "front" and isinstance(module, CraigSulemDNO)
-                    and context.method_name == "__call__"):
-                # Pack only the learned fields. Leave the FP64 linear baseline to the model.
-                inputs = call_args[0]
-                input_fields = jnp.stack((inputs[..., 0], inputs[..., 1] * model.xi_scale), axis=1)
-                spectra = jnp.fft.rfft(input_fields)
-                filters = jnp.moveaxis(jnp.concatenate(cast(tuple[jax.Array, ...], cached), axis=-1), -1, 1)
-                packed_hat = jnp.concatenate((
-                    surface_ops[None, :, :] * spectra[:, :1, :], filters * spectra[:, 1:, :],
-                ), axis=1)
-                front_fields = jnp.fft.irfft(packed_hat, n=nx, axis=-1)
-            if include_correction and variant in ("surface", "front") and isinstance(module, nn.Dense) and module.name == "eta_feat_proj":
-                features = call_args[0]
-                eta_norm = features[..., 0]
-                transformed = (front_fields[:, :surface_ops.shape[0], :] if front_fields is not None
-                               else jnp.fft.irfft(surface_ops[None, :, :] * jnp.fft.rfft(eta_norm)[:, None, :], n=nx))
-                call_args = (jnp.concatenate((features[..., :model.n_polys],
-                                             jnp.moveaxis(transformed, 1, -1)), axis=-1),)
-                if trial == "cufftdx_dense":
-                    hidden = dense(call_args[0], loaded.params["eta_feat_proj"]["kernel"], "gelu")
-                    hidden = dense(hidden, loaded.params["eta_feat_mix"]["kernel"], "gelu_lift")
-                    dense_weights = dense(hidden, cast(jax.Array, head_kernel))
-                    return jnp.zeros_like(hidden)
+            if include_correction and trial == "cufftdx_dense" and isinstance(module, nn.Dense) and module.name == "eta_feat_proj":
+                hidden = dense(call_args[0], loaded.params["eta_feat_proj"]["kernel"], "gelu")
+                hidden = dense(hidden, loaded.params["eta_feat_mix"]["kernel"], "gelu_lift")
+                dense_weights = dense(hidden, cast(jax.Array, head_kernel))
+                return jnp.zeros_like(hidden)
             if isinstance(module, nn.Dense) and module.name == "eta_feat_mix":
                 if trial == "cufftdx_dense":
                     return jnp.zeros_like(call_args[0])
@@ -656,7 +637,7 @@ def build_variant(
                     return (call_args[0] @ factors[0]) @ factors[1]
             if not include_baselines and context.method_name in ("_linear_baseline", "_g1_baseline"):
                 return jnp.zeros_like(call_args[0])
-            if context.method_name == "_g1_baseline" and variant in ("g1", "all", "batched", "surface", "front"):
+            if context.method_name == "_g1_baseline" and variant in ("g1", "all", "batched"):
                 eta_norm, xi_norm, log_depth = call_args
                 eta_phys = (eta_norm * model.eta_scale).astype(jnp.float64)
                 xi_phys = (xi_norm * model.xi_scale).astype(jnp.float64)
@@ -669,7 +650,7 @@ def build_variant(
                     result = sandwich(eta_phys, xi_phys, operators, joint=joint, ept=fft_ept)
                     return (-(result if joint else result.sum(axis=1)) / model.target_scale).astype(xi_norm.dtype)
                 xi_hat = jnp.fft.rfft(xi_phys, axis=-1)
-                if variant in ("batched", "surface", "front"):
+                if variant == "batched":
                     operators = jnp.stack((symbol, jnp.broadcast_to(1j * k, symbol.shape)), axis=1)
                     fields = jnp.fft.irfft(operators * xi_hat[:, None, :], n=nx, axis=-1)
                     products_hat = jnp.fft.rfft(eta_phys[:, None, :] * fields, axis=-1)
@@ -692,7 +673,7 @@ def build_variant(
                 result = dense_weights[..., block * model.latent:(block + 1) * model.latent]
             else:
                 result = next_fun(*call_args, **call_kwargs)
-            if variant in ("packed", "all", "batched", "surface", "front") and context.method_name == "__call__":
+            if variant in ("packed", "all", "batched") and context.method_name == "__call__":
                 if isinstance(module, nn.Dense) and module.name == "phi_proj":
                     spatial.append(result)
                 elif is_multiplier:
@@ -703,11 +684,8 @@ def build_variant(
                         return jnp.zeros_like(xi_phys)
                     weights = jnp.concatenate(spatial, axis=-1)
                     filters = jnp.concatenate(multipliers, axis=-1)
-                    if front_fields is not None:
-                        filtered = jnp.moveaxis(front_fields[:, surface_ops.shape[0]:, :], 1, -1)
-                    else:
-                        xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward")
-                        filtered = jnp.fft.irfft(filters * xi_hat[..., None], n=nx, axis=1, norm="forward")
+                    xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward")
+                    filtered = jnp.fft.irfft(filters * xi_hat[..., None], n=nx, axis=1, norm="forward")
                     if trial in ("cufftdx_product", "cufftdx_both"):
                         spectra = fft(jnp.moveaxis(filtered, 1, -1), nx,
                                       b=jnp.moveaxis(weights, 1, -1),
@@ -882,7 +860,7 @@ if __name__ == "__main__":
 
     labels: dict[str, str] = dict(zip((*VARIANTS, "cufftdx"), (
         "Original", "Combine G₁ inverse FFTs", "Pack branch FFTs", "Cache depth multipliers",
-        "Previous combined", "Batch G₁ FFTs", "Batch surface-feature FFTs", "Pack input-side FFTs", "cuFFTDx G₁",
+        "Previous combined", "Batch G₁ FFTs", "cuFFTDx G₁",
     )))
     labels.update(fourier="Fourier input/output", fourier_round="Fourier I/O · physical input rounding",
                   fourier_reuse="Reuse FP32 input spectrum for G₁",

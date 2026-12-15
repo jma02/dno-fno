@@ -322,7 +322,7 @@ class ComputeMetricsTest(unittest.TestCase):
                         reference_nested = jnp.stack((nested, 1.3 * nested))
                         self.assertLess(float(jnp.linalg.norm(isolated - reference_nested)
                                               / jnp.linalg.norm(reference_nested)), 3e-6)
-                    for unsupported in ("packed", "front"):
+                    for unsupported in ("packed", "cufftdx"):
                         with self.assertRaisesRegex(ValueError, "Nested inference supports"):
                             fusion.build_variant(loaded, depth, nx, unsupported)
                     original = fusion.build_variant(loaded, depth, nx, "original")

@@ -48,7 +48,7 @@ RUNS = {
     "small": ROOT / "outputs/c27_branches16_tanaka_hard128_20260923",
 }
 FUSION_VARIANTS = {
-    "fused": "all", "fused_g1": "batched", "fused_surface": "surface", "fused_front": "front",
+    "fused": "all", "fused_g1": "batched",
     "fused_cufftdx": "cufftdx", "fused_joint": "cufftdx_joint", "fused_product": "cufftdx_product",
     "fused_both": "cufftdx_both", "fused_dense": "cufftdx_dense", "fused_head": "cufftdx_head",
     "fused_rank16": "cufftdx_lowrank16", "fused_rank32": "cufftdx_lowrank32",
@@ -57,7 +57,6 @@ FUSION_VARIANTS = {
 }
 FUSION_VARIANTS.update({f"{name}_spectral": variant for name, variant in tuple(FUSION_VARIANTS.items())})
 FUSION_VARIANTS.update({f"fused_cufftdx_spectral_{packing}": "cufftdx" for packing in ("inputs", "all")})
-FUSION_VARIANTS["fused_front_spectral_all"] = "front"
 FUSION_VARIANTS["fourier_spectral_all"] = "fourier"
 FUSION_VARIANTS["fourier_round_spectral_all"] = "fourier_round"
 FUSION_VARIANTS["fourier_reuse_spectral_all"] = "fourier_reuse"
@@ -111,7 +110,7 @@ FUSION_VARIANTS.update({f"{variant}_spectral_all": variant for variant in (
     *TUNED_TRIALS, *G1_FP32_TRIALS,
 )})
 FUSION_VARIANTS["baseline-only"] = "cufftdx"
-FUSION_VARIANTS["shared_m1_spectral_all"] = "front"
+FUSION_VARIANTS["shared_m1_spectral_all"] = "batched"
 METHODS = ("M1", "M2", "M3", "M4", "M5", "M6", "small", "full", "compact", *FUSION_VARIANTS)
 
 

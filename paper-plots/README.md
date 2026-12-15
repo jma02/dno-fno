@@ -516,12 +516,6 @@ under `outputs/cufftdx_20260925/`, then run:
 ```sh
 CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/benchmark_cufftdx.py --build
 CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/benchmark_cufftdx.py --classical
-CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/benchmark_dno_fusion.py \
-  --variants original front cufftdx --output outputs/cufftdx_20260925/network
-CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/time_single_rollouts.py \
-  --methods fused_front fused_cufftdx --reference fused_front \
-  --candidate-run outputs/c27_w320_b4_h80_tanaka_hard128_20260924 \
-  --output outputs/cufftdx_20260925/rollouts.json
 ```
 
 ### 12-potential-new-nn-modal
