@@ -542,14 +542,8 @@ __device__ __forceinline__ void mma_tf32x3(float (&d)[4], const uint32_t (&ah)[4
 
 // XLA's fast F32 tanh, as emitted inside its GELU fusions (scripts/dno_trunk_head.cu).
 // The denominator lies in [0.0049, 1], where div.approx (n * rcp(d)) equals XLA's div.full bit for bit.
-// An A100 or H100 uses the hardware tanh.approx instead: 3.3 (A100) and 2.4 (H100) us per right-hand side faster,
-// and the paper panels' median terminal errors move by under 0.3%.
 __device__ __forceinline__ float xla_tanh(float x) {
     float y;
-#if __CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 900
-    asm("tanh.approx.f32 %0, %1;" : "=f"(y) : "f"(x));
-    return y;
-#endif
     asm("{ .reg .f32 c, s, n, d; .reg .pred p0, p1;\n\t"
         "setp.ge.f32 p0, %1, 0f40FFF644;\n\t"
         "selp.f32 c, 0f40FFF644, %1, p0;\n\t"
