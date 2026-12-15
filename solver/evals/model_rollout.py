@@ -54,7 +54,11 @@ def load_run(
     checkpoint_dir: str | Path | None = None,
     domain_length_override: float | None = None,
 ) -> LoadedRun:
-    """Restore a JAX FNO, CS-DNO, or feed-forward correction checkpoint."""
+    """Restore a JAX FNO, CS-DNO, or feed-forward correction checkpoint.
+
+    ``best_weight_ema`` follows validation: raw weights until EMA starts, then
+    the trained shadow. ``weight_ema`` reads an EMA-only inference export.
+    """
     run_dir = Path(run_dir).resolve()
     config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
     if domain_length_override is not None:
@@ -72,6 +76,7 @@ def load_run(
     metadata = json.loads(
         (checkpoint_dir / "metadata.json").read_text(encoding="utf-8")
     )
+    epoch = int(metadata["epoch"])
     stats = metadata["stats"]
     norm_mode = str(config["norm"])
 
@@ -80,13 +85,30 @@ def load_run(
     restored = checkpoints.restore_checkpoint(
         ckpt_dir=checkpoint_dir,
         target=None,
-        step=int(metadata["epoch"]),
+        step=epoch,
         prefix="ckpt_",
         orbax_checkpointer=ocp.PyTreeCheckpointer(),
     )
+    use_shadow = False
+    if metadata.get("params_kind") == "weight_ema":
+        step = int(restored["step"])
+        if step <= metadata["weight_ema_start_step"]:
+            raise ValueError(
+                f"{checkpoint_dir}: weight EMA has not started at step {step} and this export has no raw "
+                f"parameters. Use the full-state checkpoint for epoch {epoch}."
+            )
+    elif checkpoint == "best_weight_ema":
+        if "history" in metadata:
+            use_shadow = bool(metadata["history"][-1]["val_weight_ema"])
+        elif config["weight_ema_decay"] > 0.0:
+            # score_epochs.sh copies only epoch and stats. Checkpoints are saved
+            # after whole epochs with a fixed number of updates per epoch.
+            step = int(restored["step"])
+            schedule_steps = (step // epoch) * (config["schedule_epochs"] or config["epochs"])
+            use_shadow = step > int(schedule_steps * config["weight_ema_start_fraction"])
     params = jax.tree_util.tree_map(
         lambda value: jnp.asarray(value, dtype=jnp.float32),
-        restored["weight_ema_params" if checkpoint == "best_weight_ema" else "params"],
+        restored["weight_ema_params" if use_shadow else "params"],
     )
 
     if model_name == "cs_dno":
@@ -134,7 +156,7 @@ def load_run(
         config=config,
         stats=stats,
         norm_mode=norm_mode,
-        epoch=int(metadata["epoch"]),
+        epoch=epoch,
     )
 
 

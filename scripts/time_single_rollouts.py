@@ -174,7 +174,8 @@ if __name__ == "__main__":
                         help="Run the epoch-37 hero variant in the optimized kernel with this many network CTAs.")
     parser.add_argument("--candidate-run", type=Path, help="Include another checkpoint as the compact model.")
     parser.add_argument("--checkpoint", choices=("best", "best_weight_ema", "latest", "final", "weight_ema"), default="best")
-    parser.add_argument("--checkpoint-dir", type=Path, help="Preserved candidate checkpoint directory; best_weight_ema reads its primary EMA.")
+    parser.add_argument("--checkpoint-dir", type=Path,
+                        help="Candidate checkpoint directory; best_weight_ema uses raw weights until EMA starts, then EMA.")
     parser.add_argument("--methods", nargs="+", choices=tuple(
         f"{method}{boundary}{stages}" for method in METHODS
         for boundary in ("", "_boundaries") for stages in ("", "_stages")) + tuple(

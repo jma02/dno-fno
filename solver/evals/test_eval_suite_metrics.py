@@ -75,9 +75,10 @@ class ComputeMetricsTest(unittest.TestCase):
                   "domain_length": length, "eta_scale": 0.4, "xi_scale": 0.7, "target_scale": 1.5}
         stats = {"feature_absmax": [0.4, 0.7], "target_absmax": 1.5}
         with patch("solver.evals.model_rollout.Path.read_text", side_effect=[
-            json.dumps(config), json.dumps({"epoch": 1, "stats": stats}),
+            json.dumps(config), json.dumps({"epoch": 1, "stats": stats, "params_kind": "weight_ema",
+                                            "weight_ema_start_step": 8}),
         ]), patch("solver.evals.model_rollout.checkpoints.restore_checkpoint", return_value={
-            "params": params,
+            "params": params, "step": 10,
         }), patch("solver.evals.model_rollout.ocp.PyTreeCheckpointer"):
             restored = load_run("/tmp/dno-mlp-loader-test", checkpoint="weight_ema")
         actual = build_predict_gxi_batched(restored)(inputs[..., 0] * 0.4, inputs[..., 1] * 0.7, depth)
@@ -166,32 +167,51 @@ class ComputeMetricsTest(unittest.TestCase):
                 self.assertEqual((loaded.model.width, loaded.model.n_blocks, loaded.model.latent), (8, 1, 2))
                 self.assertEqual((loaded.model.n_polys, loaded.model.mult_hidden), (3, 4))
 
-        with patch("solver.evals.model_rollout.Path.read_text", side_effect=[
-            json.dumps(config), json.dumps({"epoch": 1, "stats": {}}),
-        ]), patch("solver.evals.model_rollout.checkpoints.restore_checkpoint", return_value={
-            "params": {"value": np.array([2.0], dtype=np.float32)},
-        }) as restore, patch("solver.evals.model_rollout.ocp.PyTreeCheckpointer"):
-            loaded = load_run("/tmp/dno-architecture-loader-test", checkpoint="weight_ema")
-            self.assertEqual(restore.call_args.kwargs["ckpt_dir"].name, "weight_ema_ckpt")
-        np.testing.assert_array_equal(loaded.params["value"], [2.0])
-        self.assertEqual(loaded.epoch, 1)
+    def test_checkpoint_loader_selects_trained_weights(self) -> None:
+        jax.devices()
+        run = Path("/tmp/dno-loader-test")
+        config = {
+            "model": "mlp", "norm": "scale", "width": 8, "n_blocks": 2, "domain_length": 2 * np.pi,
+            "xi_scale": 1.0, "eta_scale": 1.0, "target_scale": 1.0,
+            "epochs": 60, "weight_ema_decay": 0.99, "weight_ema_start_fraction": 0.5,
+        }
+        raw, shadow = {"value": -1.0}, {"value": 2.0}
+        with patch("solver.evals.model_rollout.Path.read_text") as read, patch(
+            "solver.evals.model_rollout.checkpoints.restore_checkpoint",
+        ) as restore, patch("solver.evals.model_rollout.ocp.PyTreeCheckpointer"):
+            # One update per epoch: the four-epoch schedule leaves the shadow untouched through step 2.
+            for horizon, epoch, active in ((4, 1, False), (4, 2, False), (4, 3, True), (1, 1, True), (0, 1, False)):
+                restore.return_value = {"step": epoch, "params": raw, "weight_ema_params": shadow}
+                for directory in (None, run / f"epoch{epoch}"):
+                    with self.subTest(horizon=horizon, epoch=epoch, directory=directory):
+                        metadata = {"epoch": epoch, "stats": {}}
+                        if directory is None:
+                            metadata["history"] = [{"epoch": epoch, "val_weight_ema": float(active)}]
+                        read.side_effect = [json.dumps({**config, "schedule_epochs": horizon}), json.dumps(metadata)]
+                        loaded = load_run(run, checkpoint="best_weight_ema", checkpoint_dir=directory)
+                        self.assertEqual(restore.call_args.kwargs["ckpt_dir"], directory or run / "best_val_ckpt")
+                        self.assertEqual(restore.call_args.kwargs["step"], epoch)
+                        self.assertEqual(loaded.epoch, epoch)
+                        self.assertEqual(float(loaded.params["value"]), (shadow if active else raw)["value"])
 
-        for checkpoint_dir in (None, Path("/tmp/dno-preserved-epoch37")):
-            with self.subTest(checkpoint_dir=checkpoint_dir), patch(
-                "solver.evals.model_rollout.Path.read_text", side_effect=[
-                    json.dumps(config), json.dumps({"epoch": 37, "stats": {}}),
-                ],
-            ), patch("solver.evals.model_rollout.checkpoints.restore_checkpoint", return_value={
-                "params": {"value": np.array([-1.0], dtype=np.float32)},
-                "weight_ema_params": {"value": np.array([2.0], dtype=np.float32)},
-            }) as restore, patch("solver.evals.model_rollout.ocp.PyTreeCheckpointer"):
-                loaded = load_run("/tmp/dno-architecture-loader-test", checkpoint="best_weight_ema",
-                                  checkpoint_dir=checkpoint_dir)
-                self.assertEqual(restore.call_args.kwargs["ckpt_dir"], checkpoint_dir or
-                                 Path("/tmp/dno-architecture-loader-test/best_val_ckpt"))
-                self.assertEqual(restore.call_args.kwargs["step"], 37)
-                np.testing.assert_array_equal(loaded.params["value"], [2.0])
-                self.assertEqual(loaded.epoch, 37)
+            for checkpoint in ("best", "latest", "final"):
+                read.side_effect = [json.dumps(config), json.dumps({"epoch": 3, "stats": {}})]
+                restore.return_value = {"step": 3, "params": raw, "weight_ema_params": shadow}
+                loaded = load_run(run, checkpoint=checkpoint)
+                self.assertEqual(float(loaded.params["value"]), raw["value"])
+
+            for step in (1, 2, 3):
+                read.side_effect = [json.dumps(config), json.dumps({
+                    "epoch": 1, "stats": {}, "params_kind": "weight_ema", "weight_ema_start_step": 2,
+                })]
+                restore.return_value = {"step": step, "params": shadow}
+                if step <= 2:
+                    with self.assertRaisesRegex(ValueError, "no raw parameters"):
+                        load_run(run, checkpoint="weight_ema")
+                else:
+                    loaded = load_run(run, checkpoint="weight_ema")
+                    self.assertEqual(restore.call_args.kwargs["ckpt_dir"], run / "weight_ema_ckpt")
+                    self.assertEqual(float(loaded.params["value"]), shadow["value"])
 
     def test_nested_checkpoint_restores_nonzero_correction_and_m1_baseline(self) -> None:
         scales = (0.1, 0.02, 0.003, 1.0, 10.0, 0.3, 0.1)

@@ -45,7 +45,8 @@ def main() -> None:
                         help="Precision for both cached multipliers and runtime matrix products.")
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--checkpoint", choices=("weight_ema", "best_weight_ema", "latest"), default="weight_ema")
-    parser.add_argument("--checkpoint-dir", type=Path, help="Directory containing metadata.json and ckpt_<epoch>; use --checkpoint best_weight_ema for EMA from a full state.")
+    parser.add_argument("--checkpoint-dir", type=Path,
+                        help="Directory containing metadata.json and ckpt_<epoch>; best_weight_ema uses raw weights until EMA starts, then EMA.")
     reference = parser.add_mutually_exclusive_group()
     reference.add_argument("--reference-run", type=Path, help="Run with saved epoch-one M6 reference trajectories")
     reference.add_argument("--reference-dir", type=Path, help="Directory containing cached M6 references for each family")

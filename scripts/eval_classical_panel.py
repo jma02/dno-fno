@@ -49,7 +49,7 @@ parser.add_argument("--optimized", action="store_true", help="Pad-1 optimized ke
 parser.add_argument("--hero-nnet", type=int, default=0, help="Also evaluate the hero with this many network CTAs.")
 parser.add_argument("--hero-run", type=Path, default=ROOT / "outputs/c27_nested_b16_ema_low_lr_ep60_20261014")
 parser.add_argument("--hero-checkpoint-dir", type=Path,
-                    help="Full-state checkpoint directory; selects its weight EMA. Defaults to rollout_best_epoch37_ckpt.")
+                    help="Full state: raw until weight EMA starts, then EMA. Defaults to rollout_best_epoch37_ckpt.")
 args = parser.parse_args()
 hero = pad_trunk(load_run(args.hero_run, checkpoint="best_weight_ema",
                           checkpoint_dir=args.hero_checkpoint_dir or args.hero_run / "rollout_best_epoch37_ckpt")) if args.hero_nnet else None
