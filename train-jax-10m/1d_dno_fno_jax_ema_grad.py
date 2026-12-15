@@ -301,7 +301,7 @@ def build_apply_model(
 ) -> Callable[..., Any]:
     def apply_model(variables: dict[str, Any], inputs: jax.Array, depth: jax.Array,
                     *, return_baseline: bool = False, prepared_filters: DepthFilters | None = None,
-                    correction_only: bool = False) -> Any:
+                    correction_only: bool = False, xi_spectrum: jax.Array | None = None) -> Any:
         if isinstance(model, MLP1d):
             if correction_only:
                 return model.apply(variables, inputs, depth, method=model.correction)
@@ -328,7 +328,8 @@ def build_apply_model(
                 head_kernels = [group["phi_proj"]["kernel"] for group in groups[:ordinary_groups]]
                 weights = (eta_features @ jnp.concatenate(head_kernels, axis=-1)
                            if ordinary_groups else jnp.zeros((*eta_features.shape[:2], 0), dtype=eta_features.dtype))
-                xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward")
+                # Only the first multiplier takes the state's spectrum. Products can populate higher modes.
+                xi_hat = jnp.fft.rfft(xi_phys, axis=-1, norm="forward") if xi_spectrum is None else xi_spectrum
                 filtered = jnp.fft.irfft(filters * xi_hat[..., None], n=nx, axis=1, norm="forward")
                 weighted = weights * filtered[..., :ordinary_branches]
                 if inner_filters is not None:

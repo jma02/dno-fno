@@ -373,6 +373,12 @@ def test_packed_branches_preserve_native_values_and_gradients() -> None:
         for actual, expected in zip(packed, native, strict=True):
             np.testing.assert_allclose(actual, expected, rtol=3e-6, atol=2e-7)
 
+        # With a supplied physical spectrum neither branch should reconstruct xi from the features.
+        spectrum = jnp.fft.rfft(inputs[..., 1] * model.xi_scale, norm="forward")
+        direct = packed_apply({"params": params}, inputs.at[..., 1].set(0), depth,
+                              correction_only=True, xi_spectrum=spectrum)
+        np.testing.assert_allclose(direct, native[0] - native[1], rtol=3e-6, atol=2e-7)
+
         def objective(parameters: dict[str, Any], values: jax.Array, log_depth: jax.Array,
                       *, packed: bool) -> jax.Array:
             apply = packed_apply if packed else model.apply
