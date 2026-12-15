@@ -21,10 +21,11 @@ def test_histories(families: tuple[tuple[str, str], ...], panel: Path = TEST_PAN
     return data
 
 
-def test_errors(family: str) -> np.ndarray:
-    """Terminal errors on the same waves for M1 through M5 and the epoch-10 EMA."""
-    with np.load(TEST_PANEL / f"{family}_histories.npz") as histories:
-        return np.stack([histories[f"{family}_{method}"][-1] for method in (1, 2, 3, 4, 5, TAG)])
+def test_errors(family: str, panel: Path = TEST_PANEL) -> np.ndarray:
+    """Terminal errors for M1 through M5 and the epoch-10 EMA, with failed rollouts masked."""
+    with np.load(panel / f"{family}_histories.npz") as histories:
+        keys = [f"{family}_{method}" for method in (1, 2, 3, 4, 5, TAG)]
+        return np.stack([np.where(histories[f"{key}_valid"], histories[key][-1], np.nan) for key in keys])
 
 
 def median_case(family: str) -> int:

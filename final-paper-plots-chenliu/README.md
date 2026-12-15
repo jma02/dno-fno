@@ -13,6 +13,14 @@ From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.
 - The Tanaka translation plot compares a single wave with M6. The MLP and Fourier mode-share figures are archived in `temp-paper-plots/chenliu/`.
 - The two mode-balance figures (manuscript Figures 6–7) have no counterpart in `final-paper-plots/`. They follow one Benjamin–Feir run and one two-way JONSWAP/TMA sea at order six. They keep the 6.5 in layout drawn for the manuscript, with bold panel letters.
 
+## Expanded accuracy and runtime comparison
+
+The separate 1,024-case figure uses the same RTX 6000 Ada timings as the 128-case figure. It reports median surface errors at $T=200$ over the valid trajectories for each method. M1 completed 1,020 Stokes cases. Every other comparison uses 1,024 cases per family. To regenerate the expanded figure from the project root, run
+
+```bash
+PYTHONPATH=final-paper-plots-chenliu uv run --no-sync python -c 'from comparisons import runtime; runtime(cases=1024)'
+```
+
 ## Held-out comparisons
 
 To reproduce the two panels from the repository root, use the epoch-10 checkpoint and the four Ada timing files in `outputs/ada_e10_timing_T200_exact_w128/`. The focused simulation saves every 40 steps and the hump simulation every 80. Both use $\Delta t=0.01$.

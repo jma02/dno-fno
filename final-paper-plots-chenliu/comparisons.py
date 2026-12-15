@@ -58,19 +58,20 @@ def runtime_legend(fig: Figure, m6_label: str) -> None:
     ], loc="upper center", ncol=3, bbox_to_anchor=(0.53, 0.993))
 
 
-def runtime() -> None:
+def runtime(*, cases: int = 128) -> None:
     timings = DATA / "ada_e10_timing_T200_exact_w128"
+    panel = DATA / f"test_panel_s004_{cases}_T200"
     fig, axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
     fig.subplots_adjust(left=0.103, right=0.985, top=0.86, bottom=0.112, hspace=0.32, wspace=0.21)
     for ax, letter, (family, title) in zip(axes.flat, "abcd", FAMILIES, strict=True):
         timing = json.loads((timings / f"ada_{family}.json").read_text())
-        runtime_panel(ax, letter, title, runtime_seconds(timing, family), test_errors(family))
+        runtime_panel(ax, letter, title, runtime_seconds(timing, family), test_errors(family, panel))
         ax.set_xlim(0.8, 3.8)
         ax.set_xticks(np.arange(1, 3.8, 0.5))
     runtime_legend(fig, r"Unpadded $M=6$ runtime")
     fig.supxlabel("Wall-clock seconds per rollout on RTX 6000 Ada", y=0.018, fontsize=17)
     fig.supylabel(r"Median relative error in $\eta$ at $T=200$", x=0.012, y=0.49, fontsize=17)
-    save(fig, "accuracy-vs-runtime")
+    save(fig, "accuracy-vs-runtime" if cases == 128 else f"accuracy-vs-runtime-{cases}")
 
 
 def held_out_runtime() -> None:
