@@ -12,7 +12,9 @@ The CS-DNO network adds a learned Fourier correction to the analytic
 with physical constraints and can add M6 targets at detached model rollout
 states. It does not backpropagate through those trajectories.
 
-Paper training arrays and trained checkpoints are not included.
+Paper training arrays and trained checkpoints are not included. The
+[FB384 recipe](scripts/README.md#fb384-dataset) describes how to assemble
+the final batches with the original simulation IDs and splits.
 
 ## Install
 
@@ -58,7 +60,7 @@ sampling, acceptance checks, and storage.
 
 ## Train and evaluate
 
-Run the paper CS-DNO recipe with gradient EMA and weight EMA:
+For a one-epoch CS-DNO run on the example data, use
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 RUN_NAME=paper_csdno \

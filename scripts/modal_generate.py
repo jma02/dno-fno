@@ -4,7 +4,7 @@
         --seeds 2026111400,2026111401,2026111402,2026111403 --name paper_dataset_jonswap_slope_20261114
     MODAL_PROFILE=jma02 modal volume get dno-fno-generated paper_dataset_jonswap_slope_20261114 outputs/
 
-Worker i writes <name>/<family>_worker_<i>/batches/<family>/batch_*.npz, the layout scripts/replace_family_rows.py reads.
+Worker i writes <name>/<family>_worker_<i>/batches/<family>/batch_*.npz for scripts/build_paper_dataset.py.
 """
 import os
 import subprocess

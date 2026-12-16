@@ -65,6 +65,51 @@ class DatasetTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
+    @patch("scripts.build_paper_dataset._PAPER_COUNTS", (5, 2, 2))
+    def test_paper_layout_with_rejections_and_a_split_tanaka_batch(self) -> None:
+        batches = []
+        for i, (family, seed, count, accepted) in enumerate(
+            (
+                (PhysicalFamilyId.STOKES, 1, 8, tuple(range(8))),
+                (PhysicalFamilyId.STOKES, 0, 3, (0, 2)),
+                (PhysicalFamilyId.TANAKA, 3, 5, tuple(range(5))),
+                (PhysicalFamilyId.TANAKA, 4, 4, (0, 2)),
+                (PhysicalFamilyId.BENJAMIN_FEIR, 6, 5, tuple(range(5))),
+                (PhysicalFamilyId.JONSWAP_TMA, 2, 7, tuple(range(7))),
+            )
+        ):
+            path = self.root / f"batch_{i:06d}.npz"
+            _write_batch(
+                path,
+                family_id=family,
+                simulation_count=count,
+                accepted_local_indices=accepted,
+                frames_per_simulation=1 if family == PhysicalFamilyId.STOKES else 2,
+                seed=seed,
+            )
+            batches.append(path)
+        with self.assertRaisesRegex(ValueError, "incomplete paper dataset"):
+            build_dataset(self.root / "partial", batches[:-1], paper_layout=True)
+
+        dataset = build_dataset(self.root / "paper", batches, paper_layout=True)
+        np.testing.assert_array_equal(
+            np.load(dataset / "family_id.npy"),
+            np.repeat([1, 2, 3, 4, 2], [10, 10, 10, 14, 4]),
+        )
+        ids = [33, 35, 36, 37, 38, *range(15, 20), *range(41, 48), 39, 40]
+        np.testing.assert_array_equal(
+            np.load(dataset / "simulation_id.npy"), np.r_[0:10, np.repeat(ids, 2)]
+        )
+        # Expected splits from the Stokes permutation and the two seed-0 streams.
+        expected = np.full(48, "train", dtype="U10")
+        expected[[1, 16, 17, 26, 27, 34, 35, 38, 39]] = "validation"
+        expected[[8, 18, 19, 32, 33]] = "test"
+        np.testing.assert_array_equal(np.load(dataset / "dataset_split.npy"), expected)
+        eta = [1, 3, 1, 2, 3, *range(1, 6), *range(1, 8), 4, 5]
+        np.testing.assert_array_equal(
+            np.load(dataset / "eta.npy")[:, 0], np.r_[1, 3, 1:9, np.repeat(eta, 2)]
+        )
+
     def test_export_preserves_rows_and_simulation_splits_without_batch_files(
         self,
     ) -> None:

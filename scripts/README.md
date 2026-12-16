@@ -1,9 +1,86 @@
 # Script entrypoints
 
-## Training
+## FB384 dataset
+
+Use the final generation batches for each family. The paper layout preserves
+the original row order, simulation IDs and split assignments, including gaps
+from rejected draws. It needs no intermediate dataset copies.
+
+| Family | Accepted simulations | Seed | Batch size |
+|---|---:|---|---:|
+| Stokes | 921,600 per worker | 2026110400–2026110403 | 512 |
+| Benjamin–Feir | 18,432 | 2026112106 | 128 |
+| Tanaka, one-way / two-way | 3,686 / 29,492 | 2026120204 / 2026120203 | 128 |
+| JONSWAP/TMA, one-way / two-way | 3,686 / 29,492 | 2026120202 / 2026120201 | 128 |
+
+Build the batched CUDA solver with
+`uv run --no-sync python scripts/classical_batched.py --build` on the
+RTX 6000 Ada. Use `generate_paper_dataset.py --gpu` for each seed, with
+`--solver-batch-size 128` for trajectories. The group selections for
+Tanaka and JONSWAP/TMA are in `outputs/dataset_s004_20261202/generate.sh`.
+From the project root, assemble the 20,644,000 rows in a fresh directory.
+The original trainer used normalization statistics from the 128-mode
+training labels, so compute them before relabeling.
+
+```bash
+set -e
+source_arrays=outputs/dataset_s004_20261202/arrays
+fullband=outputs/dataset_s004_fullband_20261207/arrays
+uv run --no-sync python -m scripts.build_paper_dataset --paper-layout \
+  --input-root outputs/paper_dataset_stokes_steep_20261104/generated \
+  --input-root outputs/kernel_dataset_20261121/generated/benjamin_feir \
+  --input-root outputs/dataset_s004_20261202/generated \
+  --output-root "$source_arrays"
+PYTHONPATH=train-jax-10m uv run --no-sync python - "$source_arrays" <<'PY'
+from pathlib import Path
+import sys
+from util import build_dataset_split_indices, load_dataset_arrays, load_or_compute_stats
+
+root = Path(sys.argv[1])
+arrays = load_dataset_arrays(root)
+train, _, _ = build_dataset_split_indices(arrays)
+load_or_compute_stats(root, arrays, indices=train)
+PY
+for shard in 0 1; do
+  uv run --no-sync python scripts/relabel_fullband.py "$source_arrays" "$fullband" "$shard"
+done
+mv "$fullband/gxi.partial.npy" "$fullband/gxi.npy"
+```
+
+Both shards must finish before publishing the labels. Keep the source
+arrays in place because the other full-band files are symlinks. The split
+sizes are 16,544,920 training, 2,065,440 validation and 2,033,640 test rows.
+
+## FB384 training and evaluation
+
+Use a fresh run name. These overrides specify the ten-epoch schedule with
+128-mode states and supervision through mode 384. The current trainer uses
+projected inputs and double-precision analytic terms. The saved paper
+comparisons use the original epoch-ten EMA trained with single-precision
+`G0`, so a fresh run can give different results.
+
+```bash
+DATASET=outputs/dataset_s004_fullband_20261207/arrays RUN_NAME=fb384_rebuild \
+  STOP_AFTER_EPOCH=10 bash scripts/train_paper.sh --epochs 10 --schedule_epochs 10 \
+  --early_stopping_patience 0 --batch_size 48 --width 256 --cs_mult_hidden 320 \
+  --cs_mult_layers 7 --cs_mult_residual --cs_fused_multiplier --cs_context_hidden 56 \
+  --normuon --lr 0.000489 --muon_lr 0.0009863 --gradient_ema_decay 0.08239 \
+  --weight_ema_decay 0.993 --weight_ema_start_fraction 0.8869 --data_k_max 384 \
+  --label_k_max 384 --counter_propagating_weight 9.589 --phase_mechanism_weight 0.002756 \
+  --translation_tangent_weight 1.132 --mode_balanced_weight 12.41 --rollout_training_weight 1.62
+```
+
+The original checkpoint and test archives are separate inputs to the
+paper scores. `score_pointwise_test.py` scores stored test labels.
+`test_panel_128.sh` excludes the earlier 32-case examples, and
+`test_panel_1024.sh` adds 896 disjoint cases per family.
+The [figure guide](../final-paper-plots-chenliu/README.md) lists the
+required histories, timings and held-out comparisons.
+
+## Launcher defaults
 
 The paper trainer is `train-jax-10m/1d_dno_fno_jax_ema_grad.py`.
-It supports CS-DNO and an FNO baseline. Run the paper CS-DNO recipe through
+It supports CS-DNO and an FNO baseline. For a one-epoch example use
 [`train_paper.sh`](train_paper.sh):
 
 ```sh
@@ -49,7 +126,7 @@ both EMA states; `best_val_ckpt/` contains the training state at the epoch
 selected by validation loss. Use `--checkpoint weight_ema` for EMA rollouts in
 `solver/evals/eval_suite.py`.
 
-## Dataset assembly
+## Smaller datasets
 
 Generate the requested number of accepted simulations for each chosen family.
 Generation uses `--seed` (default `2026072210`), not a train/validation/test split:
@@ -64,13 +141,12 @@ The count above is a small example; choose each family's count explicitly.
 The other family names are `tanaka`, `benjamin_feir`, and `jonswap_tma`.
 Add `--gpu` to generate on an NVIDIA GPU.
 Generation saves self-contained, resumable NPZ batches, not summary files.
-For JONSWAP, make `--batch-size` large enough to sort a full parameter group by
-rollout length, while `--solver-batch-size` limits how many run on the GPU at once.
-For 18,432 simulations across the current 27 groups, use 683 and 128 respectively.
-`build_paper_dataset.py` contains all assembly and split logic: it recursively
-reads `batch_*.npz` under each `--input-root` (repeat to pool directories).
+For JONSWAP, `--batch-size` sets the pool for sorting by rollout length
+and `--solver-batch-size` limits how many simulations run at once.
+`build_paper_dataset.py` recursively reads `batch_*.npz` under each
+`--input-root` (repeat to pool directories).
 It uses every completed batch present, even before generation reaches its quota.
-Whole accepted simulations get a global 80/10/10 train/validation/test split with
+Without `--paper-layout`, whole accepted simulations get a global 80/10/10 train/validation/test split with
 seed `42`; change it with `--seed`, `--validation-fraction`, and `--test-fraction`.
 
 ```sh

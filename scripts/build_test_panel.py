@@ -14,8 +14,8 @@ shallow-water Gaussian humps released from rest (solver/gen_data/hump_sampling.p
 the validity horizon in scripts/eval_focused_horizon.py uses the T=200 archive.
 
     CUDA_VISIBLE_DEVICES=0 uv run --no-sync scripts/build_test_panel.py --family jonswap_tma \
-        --dataset outputs/twoway_x2_dataset_20261124/arrays --n-ics 1024 \
-        --exclude outputs/test_panel_x2_32_T200/jonswap_tma_trajs.npz --output outputs/test_panel_x2_1024_T200
+        --dataset outputs/dataset_s004_fullband_20261207/arrays --n-ics 128 --refill --selection uniform \
+        --exclude outputs/test_panel_s004_32_T200/jonswap_tma_trajs.npz --output outputs/test_panel_s004_128_T200
 """
 import argparse
 import json
