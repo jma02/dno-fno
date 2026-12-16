@@ -11,7 +11,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.ticker import LogLocator, NullLocator
 
-from scripts.held_out_figures import TAG, held_out_panels, runtime_seconds, test_errors, test_histories
+from scripts.held_out_figures import held_out_panels, runtime_seconds, test_errors, test_histories
 from style import (
     BLUE, DATA, FAMILIES, GRAY, GREEN, INK, LIGHT, RED, SKY, WIDTH,
     panel_title, plt, save, scientific,
@@ -21,6 +21,8 @@ HALO = [patheffects.withStroke(linewidth=5.6, foreground="white")]
 CS = ("#949494", "#797979", "#606060", "#434343", "#272727")
 CS_GREENS = ("#749a86", "#598872", "#38745a", "#245f48", "#124633")
 DRIFT_REFERENCE = "#898781"
+PROJECTED_PANEL = DATA / "fb384_projected/epoch10/test_panel_s004_1024_T200"
+MODEL = "ema"
 
 
 def log_axis(ax: Axes) -> None:
@@ -58,20 +60,21 @@ def runtime_legend(fig: Figure, m6_label: str) -> None:
     ], loc="upper center", ncol=3, bbox_to_anchor=(0.53, 0.993))
 
 
-def runtime(*, cases: int = 128) -> None:
+def runtime() -> None:
+    # The projected checkpoint uses the same width-128 inference kernel as the timed checkpoint.
     timings = DATA / "ada_e10_timing_T200_exact_w128"
-    panel = DATA / f"test_panel_s004_{cases}_T200"
     fig, axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
     fig.subplots_adjust(left=0.103, right=0.985, top=0.86, bottom=0.112, hspace=0.32, wspace=0.21)
     for ax, letter, (family, title) in zip(axes.flat, "abcd", FAMILIES, strict=True):
         timing = json.loads((timings / f"ada_{family}.json").read_text())
-        runtime_panel(ax, letter, title, runtime_seconds(timing, family), test_errors(family, panel))
+        samples = test_errors(family, PROJECTED_PANEL, model=MODEL)
+        runtime_panel(ax, letter, title, runtime_seconds(timing, family), samples)
         ax.set_xlim(0.8, 3.8)
         ax.set_xticks(np.arange(1, 3.8, 0.5))
     runtime_legend(fig, r"Unpadded $M=6$ runtime")
     fig.supxlabel("Wall-clock seconds per rollout on RTX 6000 Ada", y=0.018, fontsize=17)
     fig.supylabel(r"Median relative error in $\eta$ at $T=200$", x=0.012, y=0.49, fontsize=17)
-    save(fig, "accuracy-vs-runtime" if cases == 128 else f"accuracy-vs-runtime-{cases}")
+    save(fig, "accuracy-vs-runtime-1024")
 
 
 def held_out_runtime() -> None:
@@ -96,9 +99,8 @@ def held_out_runtime() -> None:
 
 
 def histories() -> None:
-    data = test_histories(FAMILIES)
+    data = test_histories(FAMILIES, PROJECTED_PANEL)
     times = data["times"][1:]  # The common initial state has exactly zero error and drift.
-    model = TAG
     for name, suffix, ylabel in (
         ("error-vs-time", "", r"Mean relative error in $\eta$"),
         ("hamiltonian-drift", "_energy", r"Mean relative drift $|H(t)-H(0)|\,/\,H(0)$"),
@@ -112,13 +114,22 @@ def histories() -> None:
             methods = [(str(m), color) for m, color in enumerate(CS_GREENS, 1)]
             if suffix:
                 methods.append(("reference", DRIFT_REFERENCE))
-            methods.append((model, BLUE))
+            methods.append((MODEL, BLUE))
             for method, color in methods:
-                values = np.abs(data[f"{family}_{method}{suffix}"][1:]).mean(axis=1)
-                label = r"$G_\theta$" if method == model else "M6" if method == "reference" else f"M{method}"
-                ax.plot(times, values, color=color, lw=3.2 if method == model else 1.85,
+                key = f"{family}_{method}"
+                samples = data[key + suffix][1:]
+                label = r"$G_\theta$" if method == MODEL else "M6" if method == "reference" else f"M{method}"
+                if method != "reference":
+                    valid = data[key + "_valid"]
+                    if not valid.all():
+                        # Keep the same completed trajectories at every time, including before a failure.
+                        samples = samples[:, valid]
+                        ax.text(1, 1.04, f"{label} ({valid.sum()}/{valid.size})", transform=ax.transAxes,
+                                ha="right", va="bottom", color=GRAY, fontsize=14)
+                values = np.abs(samples).mean(axis=1)
+                ax.plot(times, values, color=color, lw=3.2 if method == MODEL else 1.85,
                         ls="--" if method == "reference" else "-", solid_capstyle="butt",
-                        path_effects=HALO if method == model else [])
+                        path_effects=HALO if method == MODEL else [])
                 labels.append((float(np.log10(values[-1])), label, color))
             ax.set(xlim=(0, times[-1]), xticks=(0, 50, 100, 150, 200))
             ax.margins(y=0.09)

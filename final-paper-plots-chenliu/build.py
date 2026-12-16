@@ -18,7 +18,7 @@ from style import FAMILIES, OUT  # noqa: E402
 
 def gallery() -> None:
     pages = {
-        "accuracy-vs-runtime": "Accuracy and runtime on RTX 6000 Ada",
+        "accuracy-vs-runtime-1024": "Accuracy and runtime on RTX 6000 Ada",
         "accuracy-vs-runtime-ood": "Focused waves and shallow-water humps · Accuracy and runtime",
         "error-vs-time": "Surface error over time",
         "hamiltonian-drift": "Hamiltonian drift",
