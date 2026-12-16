@@ -20,7 +20,7 @@ import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 from scipy.signal import resample  # noqa: E402
 
-from scripts.analyze_rollout_translation_decomposition import (  # noqa: E402
+from scripts.translation_alignment import (  # noqa: E402
     aligned_fields,
     optimal_displacement,
     unwrap_displacements,

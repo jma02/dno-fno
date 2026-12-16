@@ -409,7 +409,7 @@ __device__ __forceinline__ int fft_pad(int j) { return j + (j >> 4); }
 
 #if __CUDA_ARCH__ == 800
 // One 1024-point complex FFT by the CTA (unnormalized), five radix-4 Stockham passes on 256 threads. Alone it is
-// slower than the radix-16 transform below (scripts/fft1024_bench.cu), but on an A100 dropping the radix-16 passes'
+// slower than the radix-16 transform below, but on an A100 dropping the radix-16 passes'
 // 16-element register arrays cuts the kernel's spills from 108 to 28 bytes, and the rollout is 0.5 us per
 // right-hand side faster. Input and output are in natural order. Returns dst.
 template <bool INV>

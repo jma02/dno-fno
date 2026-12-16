@@ -14,7 +14,7 @@ from style import AQUA, BLUE, INK, plt
 
 PLOT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(PLOT_DIR.parent))
-from scripts.analyze_rollout_translation_decomposition import aligned_fields, optimal_displacement  # noqa: E402
+from scripts.translation_alignment import aligned_fields, optimal_displacement  # noqa: E402
 from solver.solvers.time_integrator import State, make_solver_params, rollout  # noqa: E402
 
 LENGTH = 2 * np.pi

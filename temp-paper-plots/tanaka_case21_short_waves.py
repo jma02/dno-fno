@@ -7,7 +7,7 @@ import numpy as np
 OUT = Path(__file__).resolve().parent
 ROOT = OUT.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "final-paper-plots")]
-from scripts.analyze_rollout_translation_decomposition import optimal_displacement, periodic_shift  # noqa: E402
+from scripts.translation_alignment import optimal_displacement, periodic_shift  # noqa: E402
 from style import BLUE, GRID, INK_2, plt  # noqa: E402
 
 panel = ROOT / "outputs/test_panel_s004_32_T1000"

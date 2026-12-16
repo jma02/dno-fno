@@ -21,7 +21,7 @@ from scipy.optimize import brentq
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.analyze_rollout_translation_decomposition import (  # noqa: E402
+from scripts.translation_alignment import (  # noqa: E402
     aligned_fields,
     optimal_displacement,
 )

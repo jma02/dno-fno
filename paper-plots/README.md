@@ -453,16 +453,6 @@ UV_CACHE_DIR=/tmp/codex-uv-cache uv run --no-sync paper-plots/plot_neural_advant
     outputs/torch_ema_20260926/ada_timing/timings.json
 ```
 
-To time the spectral transformer locally, point `DNO_TORCH_WORKTREE` at its
-worktree and select an idle GPU. Use an isolated environment: otherwise the
-repository's installed PyTorch can override the requested version.
-
-```sh
-CUDA_VISIBLE_DEVICES=0 NCCL_P2P_LEVEL=PHB uv run --isolated --no-project --python 3.11 \
-  --with modal --with torch==2.14.0 --with numpy==2.4.2 python -c \
-  'from scripts.benchmark_torch_rollouts import main; main(output="outputs/torch_ema_ada", batch_size=1, repeats=3, local=True)'
-```
-
 Before rendering the new overlay, check the new architecture and measure full
 single rollouts on a free Ada. The first command includes a 48-state comparison
 against the ordinary model; the second measures all four families with three
@@ -814,13 +804,6 @@ the trace is not rescaled into an unprofiled timing breakdown. CPU-worker
 intervals include dispatch and dependency waits, not only CPU arithmetic.
 Raw timing and trace files are in
 `outputs/hero_speed_20261019/cpu_offload_profile/`.
-
-Regenerate the plot without GPU work:
-
-```sh
-JAX_PLATFORMS=cpu UV_CACHE_DIR=/tmp/dno-uv-cache \
-  uv run --no-sync scripts/profile_cpu_offload.py
-```
 
 ### M3 encoder–decoder kernel profile
 

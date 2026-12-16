@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from scripts.analyze_rollout_translation_decomposition import aligned_fields, optimal_displacement
+from scripts.translation_alignment import aligned_fields, optimal_displacement
 from solver.solvers.time_integrator import State, make_solver_params, rollout
 from style import BLUE, INK, ROOT, TEAL, WIDTH, panel_title, plt, save
 

@@ -32,8 +32,7 @@ uv sync --locked --extra cuda
 
 The workflow below uses float32 networks and float64 reference computations
 and time integration. CPU execution is available for tests and small numerical
-checks; the paper training launcher selects a GPU. For the float32 FNO baseline
-on a single-host Cloud TPU, see [the Compute Engine TPU guide](scripts/gcp_tpu.md).
+checks. The paper training launcher selects a GPU.
 
 ## Generate data
 
@@ -58,10 +57,6 @@ on training rows only. See the [dataset guide](solver/gen_data/README.md) for
 sampling, acceptance checks, and storage.
 
 ## Train and evaluate
-
-For an existing Google Compute Engine GPU or single-host TPU VM, use the
-[remote training harness](scripts/README.md#google-compute-engine). It stages
-the dataset once per workspace and downloads runs with their checkpoints.
 
 Run the paper CS-DNO recipe with gradient EMA and weight EMA:
 
