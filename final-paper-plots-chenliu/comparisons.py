@@ -21,7 +21,8 @@ HALO = [patheffects.withStroke(linewidth=5.6, foreground="white")]
 CS = ("#949494", "#797979", "#606060", "#434343", "#272727")
 CS_GREENS = ("#749a86", "#598872", "#38745a", "#245f48", "#124633")
 DRIFT_REFERENCE = "#898781"
-PROJECTED_PANEL = DATA / "fb384_projected/epoch10/test_panel_s004_1024_T200"
+PROJECTED_RUN = DATA / "fb384_projected/epoch10/activation_precision"
+PROJECTED_PANEL = PROJECTED_RUN / "test_panel_s004_1024_T200"
 MODEL = "ema"
 
 
@@ -61,8 +62,7 @@ def runtime_legend(fig: Figure, m6_label: str) -> None:
 
 
 def runtime() -> None:
-    # The projected checkpoint uses the same width-128 inference kernel as the timed checkpoint.
-    timings = DATA / "ada_e10_timing_T200_exact_w128"
+    timings = PROJECTED_RUN / "ada_timing_T200"
     fig, axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
     fig.subplots_adjust(left=0.103, right=0.985, top=0.86, bottom=0.112, hspace=0.32, wspace=0.21)
     for ax, letter, (family, title) in zip(axes.flat, "abcd", FAMILIES, strict=True):
