@@ -43,9 +43,7 @@ def runtime_panel(ax: Axes, letter: str, title: str, seconds: dict[str, float], 
     ax.set(ylim=(min(*errors, model_error) / 4, max(errors) * 7))
     ax.plot(wall, errors, "-o", lw=2.6, color=GRAY, ms=7.5, mfc="white", mew=2.2)
     for m, t, e in zip(orders, wall, errors, strict=True):
-        n = np.isfinite(samples[m - 1]).sum()
-        label = f"$M={m}$" + ("" if n == samples.shape[1] else f" ({n}/{samples.shape[1]})")
-        ax.annotate(label, (t, e), xytext=(-10, -3) if m == 2 else (8, 6), textcoords="offset points",
+        ax.annotate(f"$M={m}$", (t, e), xytext=(-10, -3) if m == 2 else (8, 6), textcoords="offset points",
                     ha="right" if m == 2 else "left", color=GRAY, fontsize=14)
     ax.plot(seconds["model"], model_error, "*", color=BLUE, ms=18, mec="white", mew=0.8, zorder=4)
     ax.annotate(f"${scientific(model_error)}$", (seconds["model"], model_error),

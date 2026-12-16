@@ -17,7 +17,7 @@ From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.
 
 ## Accuracy, runtime and Hamiltonian drift
 
-The three figures read the [rescored histories](../scripts/README.md#fb384-training-and-evaluation) from `outputs/fb384_projected/epoch10/activation_precision/test_panel_s004_1024_T200/`. Each method uses its own fixed set of completed trajectories throughout. The runtime plot reports median relative surface error at $T=200$. The time histories show mean relative surface error and mean absolute relative Hamiltonian drift. We use M6 with eightfold padding to compute the reference surface and evaluate the Hamiltonian on each trajectory. Drift is relative to that trajectory’s initial energy.
+The three figures read the [rescored histories](../scripts/README.md#fb384-training-and-evaluation) from `outputs/fb384_projected/epoch10/activation_precision/test_panel_s004_1024_T200/`. Each method uses its own fixed set of completed trajectories throughout. M1 completed 1,020 of the 1,024 Stokes cases. The runtime plot reports median relative surface error at $T=200$. The time histories show mean relative surface error and mean absolute relative Hamiltonian drift. We use M6 with eightfold padding to compute the reference surface and evaluate the Hamiltonian on each trajectory. Drift is relative to that trajectory’s initial energy.
 
 The horizontal coordinates use the same projected EMA and CUDA kernel as the histories. Each is the median of three warm runs on one separate case per family. To collect the timings, set `CUDA_VISIBLE_DEVICES` to the UUID of one idle RTX 6000 Ada and run
 
