@@ -1,8 +1,8 @@
 """Panel classical CS-order terminal eta errors against a cached M6 panel reference (FP64, GL2, pad 8).
 
-Same rollout as scripts/eval_cs_orders.py, but initial states, depths and the M6 truth come from a saved
-reference archive (REFERENCE/<family>_trajs.npz) instead of recomputing M6. One JSON per family; orders
-already present in it are skipped. The median is over cases that stay finite with positive depth.
+Read initial states, depths and M6 reference trajectories from REFERENCE/<family>_trajs.npz.
+Write one JSON file per family and skip orders already present in it.
+The median is over cases that stay finite with positive depth.
 --optimized evaluates the timed configuration instead: the pad-1 optimized kernel
 (scripts/classical_optimized.py), one case at a time with depth traced, so each method compiles once. --hero-nnet adds
 the selected hero on that kernel as "hero".

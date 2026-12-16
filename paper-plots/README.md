@@ -686,7 +686,7 @@ The same epoch-37 weight-EMA hero (`best_weight_ema` from `rollout_best_epoch37_
 inference path (hollow star) and the optimized one (filled star), against classical M1-M5 on Ada. Errors are
 32-case median terminal surface errors against the cached M6 panel reference; runtimes are batch-one full
 rollouts timed in one process per family with M1-M6 (`outputs/hero37_fig12d_timing_20261027`). The classical
-errors come from `scripts/eval_classical_panel.py` (FP64, GL2, padding 8, as `scripts/eval_cs_orders.py`)
+errors come from `scripts/eval_classical_panel.py` (FP64, GL2, padding 8)
 and reproduce the published 12d points. The dashed line marks the M2/M3 runtime midpoint.
 
 | Family | Published (s) | Optimized (s) | Change | vs M2/M3 midpoint |

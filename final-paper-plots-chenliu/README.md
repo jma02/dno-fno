@@ -10,7 +10,7 @@ From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.
 - The error is the median relative surface error against M6 with eightfold padding. All 32 focused references pass the energy and depth checks through $T=50$. In longer runs, cases 9 and 16 first exceed the relative energy tolerance of $10^{-3}$ at $t=54.4$ and have NaNs at $t=55.2$.
 - The vertical line gives the runtime of unpadded M6. This solver produced NaNs in focused cases 10 and 24, first recorded at $t=38.4$ and $t=44.8$, respectively. Both panels use the same cost per 1,000 steps. We divide each of the four Ada benchmark times above by 20 and take the median across families.
 - The focused profiles show the largest crest relative to initial significant wave height in each depth group through $T=50$. We select the case and saved time using padded M6 alone. The hump example ranks 17th of 32 by terminal surface error. Both styles read the same snapshots through `scripts/held_out_figures.py`.
-- The Tanaka translation plot compares a single wave with M6. The MLP and Fourier mode-share figures are archived in `temp-paper-plots/chenliu/`.
+- The Tanaka translation plot compares $G_0 + G_1$ with M6 for a single wave. The Fourier mode-share figure is archived in `temp-paper-plots/chenliu/`.
 - The two mode-balance figures (manuscript Figures 6–7) have no counterpart in `final-paper-plots/`. They follow one Benjamin–Feir run and one two-way JONSWAP/TMA sea at order six. They keep the 6.5 in layout drawn for the manuscript, with bold panel letters.
 
 ## Expanded accuracy and runtime comparison

@@ -246,10 +246,8 @@ What this audit says about v5's failure mode:
 
 ### Recommendation
 
-When v7 lands, run the full audit script
-(`notes/figures/tanaka_audit/_run_audit.py`, parameterized on the output
-directory) against `v7/eval_suite_f64h/tanaka_{g0,g1}_trajs.npz`. The
-key diagnostics in priority order:
+Compare the v7 trajectories in `v7/eval_suite_f64h/tanaka_{g0,g1}_trajs.npz`
+with the archived v5 results using the following diagnostics in priority order.
 
 1. `err_high(t=2.4) / truth_high(t=2.4)` on cid5, cid11, cid1000006. v5 ratios:
    1.09-1.29x. Pass criterion for v7: < 0.1.
