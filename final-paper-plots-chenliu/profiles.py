@@ -10,7 +10,7 @@ from matplotlib.ticker import MaxNLocator
 
 from scripts.held_out_figures import TAG, TEST_PANEL, median_case, profile_snapshots
 from style import (
-    BLUE, DATA, FAMILIES, GRAY, INK, LIGHT, PANEL, RED, SKY, WIDTH, panel_title, plt, save, scientific,
+    BLUE, FAMILIES, GRAY, INK, LIGHT, OUT, PANEL, RED, SKY, WIDTH, panel_title, plt, save, scientific,
 )
 
 # Row in the reference archive and saved times.
@@ -30,25 +30,24 @@ def domain(ax: Axes) -> None:
 
 
 def examples() -> None:
-    source = DATA / "twoway_x2_dataset_20261124/arrays"
-    eta, depth, time, x = (np.load(source / f"{key}.npy", mmap_mode="r") for key in ("eta", "depth", "time", "x"))
-    rows = (("Stokes", "deep water", 3597666), ("Stokes", "finite depth", 441223),
-            ("Tanaka", "single crest", 4319400), ("Tanaka", "three crests", 19088800),
-            ("Benjamin–Feir", "initial", 9801400), ("Benjamin–Feir", "modulated", 9801599),
-            ("JONSWAP/TMA", "finite depth", 13394700), ("JONSWAP/TMA", "deep water", 14294300))
+    with np.load(OUT / "profiles/wave-profile-examples-data.npz") as data:
+        x, profiles, depth, time = data["x"], data["eta"], data["depth"], data["time"]
+    panels = (("Stokes", "deep water"), ("Stokes", "finite depth"),
+              ("Tanaka", "single crest"), ("Tanaka", "three crests"),
+              ("Benjamin–Feir", "initial"), ("Benjamin–Feir", "modulated"),
+              ("JONSWAP/TMA", "finite depth"), ("JONSWAP/TMA", "deep water"))
     fig, axes = plt.subplots(4, 2, figsize=(WIDTH, 10.7), sharex=True)
     fig.subplots_adjust(left=0.092, right=0.982, top=0.946, bottom=0.084, hspace=0.59, wspace=0.206)
-    profiles = []
-    for ax, letter, (family, description, row) in zip(axes.flat, ascii_lowercase[:8], rows, strict=True):
-        profile, h = np.asarray(eta[row], float), float(depth[row])
-        profiles.append(profile)
+    for ax, letter, (family, description), profile, h, t in zip(
+        axes.flat, ascii_lowercase[:8], panels, profiles, depth, time, strict=True
+    ):
         details = [f"$h={h:.3g}$"]
         if family == "Stokes":
             details.insert(0, f"$k={1 + np.argmax(abs(np.fft.rfft(profile))[1:])}$")
         if description == "single crest":
             details.append(f"$a/h={profile.max() / h:.2f}$")
         if family in ("Benjamin–Feir", "JONSWAP/TMA"):
-            details.append(f"$t={time[row]:.3g}$")
+            details.append(f"$t={t:.3g}$")
         panel_title(ax, letter, f"{family}, {description}", size=16)
         ax.text(1, 1.075, "   ".join(details), transform=ax.transAxes, ha="right", va="bottom", color=GRAY, fontsize=14)
         ax.axhline(0, color=LIGHT, lw=1.2, zorder=0)

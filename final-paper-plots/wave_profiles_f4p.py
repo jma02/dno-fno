@@ -3,12 +3,9 @@
 
     uv run --no-sync final-paper-plots/wave_profiles_f4p.py
 
-The eight panels are rows of outputs/twoway_x2_dataset_20261124/arrays. When that folder exists, the rows are read
-from it and cached in profiles/wave-profile-examples-data.npz; otherwise the figure is drawn from the cache.
+The eight original profiles and their labels are saved in profiles/wave-profile-examples-data.npz.
 """
-import json
 import os
-import sys
 from pathlib import Path
 
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/dno-fno-mpl")
@@ -19,11 +16,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from matplotlib.ticker import MaxNLocator  # noqa: E402
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-ARRAYS = ROOT / "outputs/twoway_x2_dataset_20261124/arrays"
-CACHE = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "profiles" / "wave-profile-examples-data.npz"
-OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else HERE / "profiles" / "wave-profile-examples"
+PROFILES = Path(__file__).resolve().parent / "profiles"
 
 TEXT_WIDTH = 6.5  # inches, the PRIMEarxiv text width
 PALETTE = {"blue_main": "#0F4D92", "blue_secondary": "#3775BA", "neutral": "#CFCECE", "ink": "#272727",
@@ -36,14 +29,14 @@ PALETTE = {"blue_main": "#0F4D92", "blue_secondary": "#3775BA", "neutral": "#CFC
 # simulations whose initial RMS slope is closest to the median of their group (finite and deep regimes, gamma = 3.3,
 # half right-moving).
 PANELS = (
-    ("Stokes", "deep water", 3597666),
-    ("Stokes", "finite depth", 441223),
-    ("Tanaka", "one steep crest", 4319400),
-    ("Tanaka", "three crests", 19088800),
-    ("Benjamin–Feir", "initial state", 9801400),
-    ("Benjamin–Feir", "modulated", 9801599),
-    ("JONSWAP/TMA", "finite depth", 13394700),
-    ("JONSWAP/TMA", "deep water", 14294300),
+    ("Stokes", "deep water"),
+    ("Stokes", "finite depth"),
+    ("Tanaka", "one steep crest"),
+    ("Tanaka", "three crests"),
+    ("Benjamin–Feir", "initial state"),
+    ("Benjamin–Feir", "modulated"),
+    ("JONSWAP/TMA", "finite depth"),
+    ("JONSWAP/TMA", "deep water"),
 )
 
 
@@ -64,23 +57,6 @@ def apply_publication_style():
     })
 
 
-def load_profiles():
-    if ARRAYS.is_dir():
-        eta = np.load(ARRAYS / "eta.npy", mmap_mode="r")
-        depth = np.load(ARRAYS / "depth.npy", mmap_mode="r")
-        time = np.load(ARRAYS / "time.npy", mmap_mode="r")
-        rows = [row for *_, row in PANELS]
-        data = {"x": np.load(ARRAYS / "x.npy").astype(np.float64),
-                "eta": np.stack([np.asarray(eta[r], dtype=np.float64) for r in rows]),
-                "depth": np.array([float(depth[r]) for r in rows]), "time": np.array([float(time[r]) for r in rows]),
-                "provenance": json.dumps({"source": f"{ARRAYS.relative_to(ROOT)}", "rows": rows})}
-        CACHE.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(CACHE, **data)
-        return data
-    with np.load(CACHE) as z:
-        return {k: z[k] for k in z.files}
-
-
 def finalize_figure(fig, out):
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out.with_suffix(".pdf"))
@@ -88,15 +64,13 @@ def finalize_figure(fig, out):
     plt.close(fig)
 
 
-def main():
+def main() -> None:
     apply_publication_style()
-    data = load_profiles()
-    x = data["x"]
+    with np.load(PROFILES / "wave-profile-examples-data.npz") as data:
+        x, eta, depth, time = data["x"], data["eta"], data["depth"], data["time"]
     fig, axes = plt.subplots(4, 2, figsize=(TEXT_WIDTH, 5.2), sharex=True)
     fig.subplots_adjust(left=0.085, right=0.982, top=0.95, bottom=0.08, hspace=0.62, wspace=0.17)
-    for i, (ax, (family, label, _)) in enumerate(zip(axes.flat, PANELS, strict=True)):
-        profile = data["eta"][i]
-        h, t = float(data["depth"][i]), float(data["time"][i])
+    for ax, (family, label), profile, h, t in zip(axes.flat, PANELS, eta, depth, time, strict=True):
         details = [rf"$h\,=\,{h:.3g}$"]
         if family == "Stokes":
             details.insert(0, rf"$k\,=\,{np.abs(np.fft.rfft(profile))[1:].argmax() + 1}$")
@@ -128,7 +102,7 @@ def main():
         a.set_xlim(0, 2 * np.pi)
         a.set_xticks(np.linspace(0, 2 * np.pi, 5), ["0", "π/2", "π", "3π/2", "2π"])
         a.set_xlabel(r"$x$", labelpad=1)
-    finalize_figure(fig, OUT)
+    finalize_figure(fig, PROFILES / "wave-profile-examples")
 
 
 if __name__ == "__main__":
