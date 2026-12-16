@@ -77,6 +77,18 @@ paper scores. `score_pointwise_test.py` scores stored test labels.
 The [figure guide](../final-paper-plots-chenliu/README.md) lists the
 required histories, timings and held-out comparisons.
 
+To score a new EMA on the completed panel, run this for each of
+`stokes`, `tanaka`, `benjamin_feir`, and `jonswap_tma`. This reuses the
+M6 trajectories and M1–M5 histories. Each family's report and histories
+are saved under the run in `test_panel_s004_1024_T200`, with the new
+model keyed as `ema`.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 uv run --no-sync python scripts/score_test_panel.py \
+  --reference outputs/test_panel_s004_1024_T200 --family stokes \
+  --ema-run outputs/fb384_projected/epoch10
+```
+
 ## Launcher defaults
 
 The paper trainer is `train-jax-10m/1d_dno_fno_jax_ema_grad.py`.

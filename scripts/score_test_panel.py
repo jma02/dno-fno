@@ -17,8 +17,10 @@ def interval(estimate: float, samples: np.ndarray) -> str:
     return f"{estimate:.4g} [{lo:.4g}, {hi:.4g}]"
 
 
-def summarize(panel: Path, family: str) -> str:
-    with np.load(panel / f"{family}_histories.npz") as saved:
+def summarize(panel: Path, family: str, ema_run: Path | None = None) -> str:
+    output = ema_run / panel.name if ema_run else panel
+    model = "ema" if ema_run else MODEL
+    with np.load(output / f"{family}_histories.npz") as saved:
         data = dict(saved)
     baseline = data[f"{family}_3"][-1]
     valid_m3 = (data[f"{family}_3_valid"] & np.isfinite(baseline) & (baseline > 0)
@@ -34,7 +36,7 @@ def summarize(panel: Path, family: str) -> str:
         "| Method | Valid | Median surface error | Mean drift | Paired with M3 | ×M3 |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
-    for method in (MODEL, 1, 2, 3, 4, 5):
+    for method in (model, 1, 2, 3, 4, 5):
         key = f"{family}_{method}"
         errors = data[key][-1]
         drift = abs(data[f"{key}_energy"][-1])
@@ -50,12 +52,12 @@ def summarize(panel: Path, family: str) -> str:
             with np.errstate(divide="ignore", invalid="ignore"):
                 log_ratio = np.log(errors / baseline)
             ratio = interval(float(np.exp(log_ratio[paired].mean())), np.exp(log_ratio[indices].mean(axis=1)))
-        label = "Epoch 10 EMA" if method == MODEL else f"M{method}"
+        label = ("EMA" if ema_run else "Epoch 10 EMA") if method == model else f"M{method}"
         lines.append(f"| {label} | {valid.sum()}/{valid.size} | {median} | {energy} | {paired.sum()} | {ratio} |")
     lines += ["", "A valid run stays finite with positive water depth at every saved time and has finite terminal metrics.",
               "The paired comparison additionally requires a valid M3 run with positive terminal error."]
     if family == "stokes":
-        key = f"{family}_{MODEL}"
+        key = f"{family}_{model}"
         history = np.abs(data[f"{key}_energy"])
         keep = data[f"{key}_valid"] & np.isfinite(data[key][-1]) & np.isfinite(history).all(axis=0)
         if keep.any():
@@ -67,7 +69,7 @@ def summarize(panel: Path, family: str) -> str:
             largest = np.argmax(abs(excess))
             with np.load(panel / "stokes_trajs.npz") as waves:
                 ids = waves["simulation_ids"][keep]
-            lines += ["", "## Epoch 10 Stokes drift near the final time", "",
+            lines += ["", "## Stokes drift near the final time", "",
                       f"At t = {t0:g}, {t1:g} and {t2:g}, the mean drift (n = {len(excess)}) was "
                       f"{left.mean():.4g}, {middle.mean():.4g} and {right.mean():.4g}, respectively.",
                       f"At t = {t1:g} the difference from the average of the neighboring frames was "
@@ -92,10 +94,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--family", choices=FAMILIES, required=True)
+    parser.add_argument("--ema-run", type=Path, help="Score an exported EMA into RUN/<reference panel name>.")
     args = parser.parse_args()
+    output = args.ema_run / args.reference.name if args.ema_run else args.reference
     subprocess.run([sys.executable, str(ROOT / "final-paper-plots/error_vs_time.py"),
                     "--gpu", os.environ["CUDA_VISIBLE_DEVICES"], "--reference", str(args.reference),
-                    "--score-family", args.family], check=True)
-    report = summarize(args.reference, args.family)
-    (args.reference / f"{args.family}_scores.md").write_text(report)
+                    "--score-family", args.family,
+                    *(["--ema-run", str(args.ema_run)] if args.ema_run else [])], check=True)
+    report = summarize(args.reference, args.family, args.ema_run)
+    (output / f"{args.family}_scores.md").write_text(report)
     print(report)

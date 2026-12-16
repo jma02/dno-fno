@@ -31,9 +31,12 @@ parser.add_argument("--plot-only", action="store_true")
 parser.add_argument("--score-family", choices=[family for family, _ in FAMILIES],
                     help="Save one family's histories separately without updating any paper figures.")
 parser.add_argument("--reference", type=Path, default=TEST_PANEL, help="Reference trajectories and per-family histories.")
+parser.add_argument("--ema-run", type=Path, help="Score this run's exported EMA against a completed panel.")
 args = parser.parse_args()
 if args.score_family and args.plot_only:
     parser.error("--score-family computes trajectories and cannot be used with --plot-only")
+if args.ema_run and not args.score_family:
+    parser.error("--ema-run requires --score-family")
 
 if not args.plot_only:
     os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu
@@ -61,13 +64,24 @@ if not args.plot_only:
         energy = 0.5 * jnp.sum(xi * gxi + eta ** 2, axis=-1)
         return energy / energy[:1] - 1
 
-    hero = pad_trunk(load_run(ROOT / f"outputs/c27_nested_b16_{PAPER}", checkpoint="best_weight_ema",
-                              checkpoint_dir=PANEL / f"{PAPER}_ckpts/epoch10"))
+    if args.ema_run:
+        hero = pad_trunk(load_run(args.ema_run, checkpoint="weight_ema"))
+        print(f"Scoring {args.ema_run} EMA epoch {hero.epoch}", flush=True)
+    else:
+        hero = pad_trunk(load_run(ROOT / f"outputs/c27_nested_b16_{PAPER}", checkpoint="best_weight_ema",
+                                  checkpoint_dir=PANEL / f"{PAPER}_ckpts/epoch10"))
     for family, _ in FAMILIES:
         if args.score_family and family != args.score_family:
             continue
         cache = args.reference / f"{family}_histories.npz"
-        data = dict(np.load(cache)) if cache.exists() else {}
+        if args.ema_run:
+            # Keep the reference and classical histories, leaving the paper model's archive untouched.
+            with np.load(cache) as source:
+                data = {k: source[k] for k in source.files if not k.startswith(f"{family}_{PAPER}")}
+            cache = args.ema_run / args.reference.name / cache.name
+            cache.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            data = dict(np.load(cache)) if cache.exists() else {}
         with np.load(args.reference / f"{family}_trajs.npz") as saved:
             times, depths, truth, truth_xi = saved["times"], saved["depths"], saved["truth_eta"], saved["truth_xi"]
         initial = ti.State(eta=jnp.asarray(truth[0]), xi=jnp.asarray(truth_xi[0]))
@@ -76,7 +90,7 @@ if not args.plot_only:
                 np.asarray(drift(jnp.asarray(truth[:, i]), jnp.asarray(truth_xi[:, i]), jnp.asarray(h)))
                 for i, h in enumerate(depths)], axis=1)
         substeps = round(float(times[1] - times[0]) / 0.01)
-        for method in METHODS:
+        for method in (("ema",) if args.ema_run else METHODS):
             if f"{family}_{method}_energy" in data:
                 continue
             series = method if isinstance(method, int) else 1
@@ -88,7 +102,7 @@ if not args.plot_only:
                 # As in the panel scorer, depth is traced; the saved-frame Gxi is not used for either metric.
                 predict = partial(classical_hat, k=params.k[:513], g0=params.g0[..., :513], nx=1024, order=series,
                                   pad_factor=1, backend="interleaved_cufftdx", precision="fp64")
-                network = hero_network(hero, jnp.log(depth)) if method == PAPER else None
+                network = hero_network(hero, jnp.log(depth)) if isinstance(method, str) else None
                 result = optimized_rollout(state, times, params=params, substeps=substeps, predict_hat=predict,
                                            network=network, nnet=64)
                 return result["eta"][:, 0], result["xi"][:, 0]
