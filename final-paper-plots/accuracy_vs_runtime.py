@@ -82,11 +82,8 @@ for i, (ax, (title, costs, samples, xlim)) in enumerate(zip(axes.flat, panels, s
     finite = np.isfinite(samples).sum(axis=1)
     n = samples.shape[1]
     times = [costs[f"M{m}"] for m in ORDERS]
-    ax.axvline(costs["M6"], color=AXIS, ls=":", lw=1, zorder=1)
-    if args.held_out and finite[5] < n:
-        ax.annotate(f"unpadded M6 failed in {n - finite[5]}/{n} cases", (costs["M6"], 1),
-                    xycoords=("data", "axes fraction"), xytext=(-4, -4), textcoords="offset points",
-                    ha="right", va="top", color=INK_2, fontsize=7)
+    if not args.held_out:
+        ax.axvline(costs["M6"], color=AXIS, ls=":", lw=1, zorder=1)
     ax.plot(times, errors, color=MUTED, lw=1, zorder=2)
     ax.scatter(times, errors, s=22, color="white", edgecolors=MUTED, linewidths=1, zorder=3)
     row = [ax.annotate(f"$M = {m}$" + ("" if finite[m-1] == n else f" ({finite[m-1]}/{n})"),
@@ -97,7 +94,7 @@ for i, (ax, (title, costs, samples, xlim)) in enumerate(zip(axes.flat, panels, s
                               textcoords="offset points", ha="right", va="top", color=INK_2, fontsize=7)
     labels.append((ax, row, model_label, list(zip(times, errors)), (costs["model"], model_error)))
     if args.held_out:
-        ax.set_xticks(np.arange(60, 181, 20))
+        ax.set_xticks(np.arange(60, 161, 20))
         title = f"({'ab'[i]})  {title}"
     ax.set_title(title, loc="left", pad=3)
     ax.set_yscale("log")
@@ -109,12 +106,13 @@ if args.held_out:
     bounds = np.asarray([ax.get_ylim() for ax in axes])
     for ax in axes:
         ax.set_ylim(bounds[:, 0].min(), bounds[:, 1].max())
-fig.legend(handles=[
+handles = [
     Line2D([], [], color=MUTED, lw=1, marker="o", mfc="white", mec=MUTED, ms=4.5, label="Craig–Sulem series, order $M$"),
     Line2D([], [], color=BLUE, marker="*", ls="none", ms=9, mec="white", mew=0.6, label=r"learned surrogate $G_\theta$"),
-    Line2D([], [], color=AXIS, ls=":", lw=1,
-           label="unpadded $M = 6$ (time only)"),
-], loc="upper center", ncol=3, bbox_to_anchor=(0.5, 0.995))
+]
+if not args.held_out:
+    handles.append(Line2D([], [], color=AXIS, ls=":", lw=1, label="unpadded $M = 6$ (time only)"))
+fig.legend(handles=handles, loc="upper center", ncol=len(handles), bbox_to_anchor=(0.5, 0.995))
 fig.canvas.draw()
 
 

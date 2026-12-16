@@ -33,7 +33,7 @@ def log_axis(ax: Axes) -> None:
 
 
 def runtime_panel(ax: Axes, letter: str, title: str, seconds: dict[str, float], samples: np.ndarray) -> None:
-    """Use M6 only for its runtime. The padded M6 solver supplies the reference trajectories."""
+    """Compare M1–M5 and the surrogate against the padded M6 reference."""
     orders = range(1, 6)
     errors = np.nanmedian(samples[:5], axis=1)
     model_error = np.nanmedian(samples[-1])
@@ -41,7 +41,6 @@ def runtime_panel(ax: Axes, letter: str, title: str, seconds: dict[str, float], 
     panel_title(ax, letter, title)
     log_axis(ax)
     ax.set(ylim=(min(*errors, model_error) / 4, max(errors) * 7))
-    ax.axvline(seconds["M6"], color="#767676", ls=":", lw=2.3)
     ax.plot(wall, errors, "-o", lw=2.6, color=GRAY, ms=7.5, mfc="white", mew=2.2)
     for m, t, e in zip(orders, wall, errors, strict=True):
         n = np.isfinite(samples[m - 1]).sum()
@@ -53,12 +52,14 @@ def runtime_panel(ax: Axes, letter: str, title: str, seconds: dict[str, float], 
                 xytext=(0, -12), textcoords="offset points", ha="center", va="top", color=BLUE)
 
 
-def runtime_legend(fig: Figure, m6_label: str) -> None:
-    fig.legend(handles=[
+def runtime_legend(fig: Figure, *, show_m6: bool) -> None:
+    handles = [
         Line2D([], [], color=GRAY, marker="o", mfc="white", mew=2, ms=9, label="Craig–Sulem series"),
         Line2D([], [], color=BLUE, marker="*", ls="", ms=19, label=r"Learned surrogate $G_\theta$"),
-        Line2D([], [], color="#767676", ls=":", label=m6_label),
-    ], loc="upper center", ncol=3, bbox_to_anchor=(0.53, 0.993))
+    ]
+    if show_m6:
+        handles.append(Line2D([], [], color="#767676", ls=":", label=r"Unpadded $M=6$ runtime"))
+    fig.legend(handles=handles, loc="upper center", ncol=len(handles), bbox_to_anchor=(0.53 if show_m6 else 0.5, 0.993))
 
 
 def runtime() -> None:
@@ -68,10 +69,12 @@ def runtime() -> None:
     for ax, letter, (family, title) in zip(axes.flat, "abcd", FAMILIES, strict=True):
         timing = json.loads((timings / f"ada_{family}.json").read_text())
         samples = test_errors(family, PROJECTED_PANEL, model=MODEL)
-        runtime_panel(ax, letter, title, runtime_seconds(timing, family), samples)
+        seconds = runtime_seconds(timing, family)
+        ax.axvline(seconds["M6"], color="#767676", ls=":", lw=2.3)
+        runtime_panel(ax, letter, title, seconds, samples)
         ax.set_xlim(0.8, 3.8)
         ax.set_xticks(np.arange(1, 3.8, 0.5))
-    runtime_legend(fig, r"Unpadded $M=6$ runtime")
+    runtime_legend(fig, show_m6=True)
     fig.supxlabel("Wall-clock seconds per rollout on RTX 6000 Ada", y=0.018, fontsize=17)
     fig.supylabel(r"Median relative error in $\eta$ at $T=200$", x=0.012, y=0.49, fontsize=17)
     save(fig, "accuracy-vs-runtime-1024")
@@ -83,16 +86,11 @@ def held_out_runtime() -> None:
     for ax, letter, (title, seconds, samples, limits) in zip(axes, "ab", held_out_panels(), strict=True):
         runtime_panel(ax, letter, title, seconds, samples)
         ax.set_xlim(limits)
-        ax.set_xticks(np.arange(60, 181, 20))
-        n = np.isfinite(samples[5]).sum()
-        if n < samples.shape[1]:
-            ax.annotate(f"Unpadded M6 failed in {samples.shape[1] - n}/{samples.shape[1]} cases", (seconds["M6"], 1),
-                        xycoords=("data", "axes fraction"), xytext=(-8, -6), textcoords="offset points",
-                        ha="right", va="top", color=GRAY, fontsize=13)
+        ax.set_xticks(np.arange(60, 161, 20))
     low, high = zip(*(ax.get_ylim() for ax in axes), strict=True)
     for ax in axes:
         ax.set_ylim(min(low), max(high))
-    runtime_legend(fig, r"Unpadded $M=6$ runtime")
+    runtime_legend(fig, show_m6=False)
     fig.supxlabel("RTX 6000 Ada benchmark (ms per 1,000 steps)", y=0.028, fontsize=17)
     fig.supylabel(r"Median relative $L^2$ error in $\eta$", x=0.012, y=0.53, fontsize=17)
     save(fig, "accuracy-vs-runtime-ood")

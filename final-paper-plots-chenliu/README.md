@@ -10,7 +10,7 @@ From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.
 - The eight snapshot figures use the epoch-10 weight EMA. The near-median case ranks 65th out of 128 by increasing terminal error in each family. The severe examples retain the original cases and event times selected from M6 independently of the new comparisons. Each inset magnifies the largest pointwise gap near the worst grid point using Fourier interpolation. The panel label reports relative L² error over the full surface. To regenerate the trajectories, run `uv run --no-sync final-paper-plots/profile_snapshots.py --gpu 0` once with and once without `--severe` before building this gallery.
 - The held-out comparison pools the 16 finite-depth and 16 deep-water focused groups at $T=50$. Six of the 32 groups reach a crest of at least $1.25H_s$ by then, where $H_s$ is four times the initial standard deviation of the surface. The second panel shows 32 shallow-water Gaussian humps at $T=200$.
 - The error is the median relative surface error against M6 with eightfold padding. All 32 focused references pass the energy and depth checks through $T=50$. In longer runs, cases 9 and 16 first exceed the relative energy tolerance of $10^{-3}$ at $t=54.4$ and have NaNs at $t=55.2$.
-- The vertical line gives the runtime of unpadded M6. This solver produced NaNs in focused cases 10 and 24, first recorded at $t=38.4$ and $t=44.8$, respectively. Both held-out panels use the same cost per 1,000 steps. We divide each of the four original Ada benchmark times by 20 and take the median across families.
+- Both held-out panels compare M1–M5 and the learned surrogate using the same cost per 1,000 steps. We divide each of the four original Ada benchmark times by 20 and take the median across families.
 - The focused profiles show the largest crest relative to initial significant wave height in each depth group through $T=50$. We select the case and saved time using padded M6 alone. The hump example ranks 17th of 32 by terminal surface error. Both styles read the same snapshots through `scripts/held_out_figures.py`.
 - The Tanaka translation plot compares $G_0 + G_1$ with M6 for a single wave. The Fourier mode-share figure is archived in `temp-paper-plots/chenliu/`.
 - The two mode-balance figures (manuscript Figures 6–7) have no counterpart in `final-paper-plots/`. They follow one Benjamin–Feir run and one two-way JONSWAP/TMA sea at order six. They keep the 6.5 in layout drawn for the manuscript, with bold panel letters.
@@ -60,7 +60,7 @@ for family in focused hump; do
     fi
     uv run --no-sync scripts/build_test_panel.py --family "$family" --n-ics 32 --tmax "$horizon" --output "$panel"
     uv run --no-sync scripts/eval_classical_panel.py --families "$family" --frames "$frames" \
-        --reference "$panel" --orders 1 2 3 4 5 6 --optimized --output "$panel/classical_optimized"
+        --reference "$panel" --orders 1 2 3 4 5 --optimized --output "$panel/classical_optimized"
     uv run --no-sync scripts/eval_classical_panel.py --families "$family" --frames "$frames" \
         --reference "$panel" --orders --hero-nnet 64 --output "$panel/$tag" \
         --hero-run "outputs/c27_nested_b16_$tag" \

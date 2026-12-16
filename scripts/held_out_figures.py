@@ -54,10 +54,10 @@ def runtime_seconds(timing: dict[str, Any], family: str) -> dict[str, float]:
 
 
 def terminal_errors(family: str, classical: Path, learned: Path) -> np.ndarray:
-    """Per-case surface errors, ordered M1 through M6, then the surrogate."""
+    """Per-case surface errors, ordered M1 through M5, then the surrogate."""
     sweep = json.loads((classical / f"{family}.json").read_text())["orders"]
     model = json.loads((learned / f"{family}.json").read_text())["orders"]["hero"]
-    records = [sweep[str(m)] for m in range(1, 7)] + [model]
+    records = [sweep[str(m)] for m in range(1, 6)] + [model]
     return np.asarray([record["terminal_eta_errors"] for record in records], dtype=float)
 
 
@@ -69,14 +69,14 @@ def held_out_panels() -> list[tuple[str, dict[str, float], np.ndarray, tuple[flo
         timing = json.loads(path.read_text())
         steps = timing["families"][family]["steps"]
         runs.append({m: s * 1e6 / steps for m, s in runtime_seconds(timing, family).items()})
-    costs = {m: float(np.median([run[m] for run in runs])) for m in runs[0]}
+    costs = {m: float(np.median([run[m] for run in runs])) for m in runs[0] if m != "M6"}
     panels = []
     for panel, family, title in (
         (FOCUSED, "focused", "Focused wave groups, $T=50$"),
         (HUMP, "hump", "Shallow-water humps, $T=200$"),
     ):
         errors = terminal_errors(family, panel / "classical_optimized", panel / TAG)
-        panels.append((title, costs, errors, (45, 190)))
+        panels.append((title, costs, errors, (50, 165)))
     return panels
 
 
