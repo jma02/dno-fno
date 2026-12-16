@@ -39,7 +39,7 @@ from scripts.benchmark_dno_dense import pack_tail_weights  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
 
 SOURCE = ROOT / "scripts/classical_optimized.cu"
-LIBRARY = ROOT / "outputs/classical_optimized/classical_optimized.so"
+LIBRARY = Path(os.environ.get("DNO_CLASSICAL_LIBRARY", ROOT / "outputs/classical_optimized/classical_optimized.so"))
 HERO = "fourier_fused_features_product_overlap_exactg0_nestedfused_contextbatch_projectiontranspose_fieldstride_gelureuse_branchmajor_contextreal_cudacontext_cudahead_cudatail_cudaexactg1_cudafields"
 MAXORDER, MAXPROD = 6, 8
 SCHED_STRIDE = 3 + 2 * MAXPROD

@@ -16,7 +16,7 @@ For a carrier of wavenumber $k_0$, define $r(t)$ as the Fourier norm of the surf
 | 46 with large final M6 nonharmonic amplitude | 2.779 | 4.319 |
 | Remaining 978 | 0.0907 | 0.0819 |
 
-Both columns use the production kernel. The split uses the final reference and cannot serve as a prospective classifier. It explains how typical accuracy can improve while the mean deteriorates. The tests below isolate an inference effect for the projected checkpoint. They do not establish why training changed sensitivity to that effect.
+Both columns use the original production kernel. Throughout these comparisons, production refers to the kernel before the activation fix. The split uses the final reference and cannot serve as a prospective classifier. It explains how typical accuracy can improve while the mean deteriorates. The tests below isolate an inference effect for the projected checkpoint. They do not establish why training changed sensitivity to that effect.
 
 ## Paired replays
 
@@ -65,22 +65,20 @@ On a shared RTX 6000 Ada, higher precision added **2.03%** to total wall time ov
 
 ## Reproduction and scope
 
-Use the Stokes archive in `outputs/test_panel_s004_1024_T200` and the projected EMA in `outputs/fb384_projected/epoch10`. The CSV lists zero-based panel indices, simulation IDs and the measured first-harmonic steepness $k_0 A_1$. The diagnostic [CUDA patch](activation_precision.patch) applies to the solver source in this revision. To build a separate library on an RTX 6000 Ada from the repository root, run
+The production CUDA source now includes the higher precision mix and head. On Stokes cases 699 and 649 the integrated kernel reproduced every saved surface and potential value from the diagnostic at all 251 times. The CSV lists zero-based panel indices, simulation IDs and measured first-harmonic steepness $k_0 A_1$.
+
+To rescore all four families on RTX 6000 Ada, use the same projected epoch-10 EMA and the cached classical panel. A separate output directory keeps the original histories available for paired comparisons. From the repository root, run the following with a fresh output directory.
 
 ```bash
-out=outputs/fb384_projected/epoch10/stokes_diagnostic
-mkdir -p "$out"
-patch -s -o "$out/residual.cu" scripts/classical_optimized.cu < notes/stokes_drift_20261216/activation_precision.patch
-uv run --no-sync python - "$out" <<'PY'
-import sys
-from pathlib import Path
-from scripts import classical_optimized as solver
-out = Path(sys.argv[1])
-solver.SOURCE = out / "residual.cu"
-solver.build(library=out / "residual.so")
-PY
+export DNO_CLASSICAL_LIBRARY="$PWD/outputs/classical_optimized/activation_precision_ada.so"
+uv run --no-sync python scripts/classical_optimized.py --build
+run=outputs/fb384_projected/epoch10/activation_precision
+mkdir -p "$run"
+ln -s ../config.json ../weight_ema_ckpt "$run/"
+for family in stokes tanaka benjamin_feir jonswap_tma; do
+    CUDA_VISIBLE_DEVICES=0 uv run --no-sync python scripts/score_test_panel.py \
+        --reference outputs/test_panel_s004_1024_T200 --family "$family" --ema-run "$run"
+done
 ```
 
-In a fresh process point `scripts.classical_optimized.LIBRARY` to that library before the first registration. Follow the epoch-10 EMA case loop in `final-paper-plots/error_vs_time.py` on the listed indices with 64 network blocks, 80 substeps per saved interval, $\Delta t=0.01$, four GL2 iterations and no change to the 128-mode mask. Save results under the diagnostic directory. Use a new process to switch libraries. The raw replays and analysis remain in that directory on the experiment machine.
-
-This is a diagnostic patch. The production kernel and paper figures are unchanged. Both GPUs were training during the checks. No isolated runtime was measured. A full-panel comparison and fresh timing measurements are needed before adopting it for the paper.
+The scorer uses 64 network blocks, 80 substeps per saved interval, $\Delta t=0.01$, four GL2 iterations and the original 128-mode cutoff. Each report gives the paired geometric mean error ratio to M3. Use an idle GPU for timing. The elapsed time of the shared-GPU rescore includes contention with ablation training.

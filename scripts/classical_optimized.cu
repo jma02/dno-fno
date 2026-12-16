@@ -11,9 +11,8 @@
 // hero_optimized_rollout adds a learned CS-DNO correction (width 128 or 160, 8 context channels, 7 ordinary
 // blocks and 1 nested block of 4 branches). The solver publishes the rotated stage spectra, then computes M1
 // while the network CTAs evaluate the trunk, filters and branch FFTs. The solver adds the filtered spectra
-// in branch order before its Bernoulli transform. The trunk arithmetic follows scripts/dno_trunk_head.cu (TF32 MMA with
-// XLA's GELU), except that the feature projection, context projection and context expansion use 3xTF32 (FP32
-// accuracy); the FFT arithmetic differs from the standalone inference graph.
+// in branch order before its Bernoulli transform. The feature and context projections use 3xTF32.
+// The mix and head retain activation rounding residuals to avoid seeding spurious Stokes sidebands.
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cstdint>
@@ -116,7 +115,10 @@ struct NetShared {
     float2 bufA[NPTS + NPTS / 16], bufB[NPTS + NPTS / 16];  // padded for the intermediate FFT layouts
     float2 tw2[16][16];      // exp(-2 pi i 4 r k / 1024), the second radix-16 pass twiddles
     float2 wbr[16][64];             // exp(+2 pi i b (x0 + r) / 1024) for this CTA's x0 = 16 q, [r][b]
-    float2 eta_hat[2][NPTS / 2 + 1];  // stage-packed eta spectrum u + i v and conj(u) + i conj(v), modes 0..512
+    union {
+        float2 eta_hat[2][NPTS / 2 + 1];  // stage-packed eta spectrum during N1
+        __half low[2][16][WIDTH + 8];     // mix, then head activation residuals during N4
+    };
     float2 ops[NSURF][NPTS / 2 + 1];  // surface operator symbols, modes 0..512 (real at 0, zero at 512)
     float part[10][4][32];          // per-warp partials: feature transform ([w][0]), context projection
     float feat[2][1 + NSURF][16];   // [stage][eta, surface operators][point]
@@ -508,8 +510,14 @@ __device__ __forceinline__ uint32_t tf32(float x) {
     return y;
 }
 
-// FP16 inputs, FP32 accumulation; the TF32-rounded operands are exact in FP16, so only the accumulation order
-// differs from the TF32 product.
+// Multiply both parts by the same packed weights and undo the power-of-two scale in FP32.
+// Scaling keeps small residuals in range when stored in FP16.
+__device__ __forceinline__ void split_activation(float value, __half& hi, __half& lo) {
+    hi = __float2half_rn(__uint_as_float(tf32(value)));
+    lo = __float2half_rn(0x1p12f * __fsub_rn(value, __half2float(hi)));
+}
+
+// FP16 inputs, FP32 accumulation.
 __device__ __forceinline__ void mma_f16(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
     asm("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
         "{%0,%1,%2,%3};"
@@ -945,13 +953,14 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
                     const int c0 = 8 * (warp + TILE_WARPS * tt) + 2 * t;
                     float de[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                     mma_tf32x3(de, ac, acl, we[tt][0], we[tt][1], wel[tt][0], wel[tt][1]);
-                    for (int i = 0; i < 4; ++i)
-                        sn.a16[s][gi + 8 * (i / 2)][kslot(c0 + i % 2)] =
-                            __float2half_rn(__uint_as_float(tf32(__fadd_rn(h1[s][tt][i], de[i]))));
+                    for (int i = 0; i < 4; ++i) {
+                        const int row = gi + 8 * (i / 2), col = kslot(c0 + i % 2);
+                        split_activation(__fadd_rn(h1[s][tt][i], de[i]), sn.a16[s][row][col], sn.low[s][row][col]);
+                    }
                 }
             }
             __syncthreads();
-            float mix[2][2][4] = {};  // [stage][tile]
+            float mix[2][2][4] = {}, mix_lo[2][2][4] = {};
 #pragma unroll
             for (int u = 0; u < WIDTH / 16; ++u)
                 for (int s = 0; s < 2; ++s) {
@@ -959,35 +968,52 @@ __device__ void network(const Params& P, NetShared<WIDTH>& sn) {
                     ldmatrix_x4(ah, reinterpret_cast<const uint32_t*>(&sn.a16[s][lr][16 * u + lc16]));
                     mma_f16(mix[s][0], ah, mix_w0[2 * u], mix_w0[2 * u + 1]);
                     mma_f16(mix[s][1], ah, mix_w1[2 * u], mix_w1[2 * u + 1]);
+                    uint32_t low[4];
+                    ldmatrix_x4(low, reinterpret_cast<const uint32_t*>(&sn.low[s][lr][16 * u + lc16]));
+                    mma_f16(mix_lo[s][0], low, mix_w0[2 * u], mix_w0[2 * u + 1]);
+                    mma_f16(mix_lo[s][1], low, mix_w1[2 * u], mix_w1[2 * u + 1]);
                 }
+            __syncthreads();  // Finish reading the mix residuals before storing the head residuals.
             for (int s = 0; s < 2; ++s)
                 for (int tt = 0; tt < 2; ++tt) {
                     const int c0 = 8 * (warp + TILE_WARPS * tt) + 2 * t;
-                    for (int i = 0; i < 4; ++i)
-                        sn.head_a[s][gi + 8 * (i / 2)][kslot(c0 + i % 2)] = __float2half_rn(
-                            __uint_as_float(tf32(xla_gelu_lift(__fmul_rn(mix[s][tt][i], mix_scale)))));
+                    for (int i = 0; i < 4; ++i) {
+                        const int row = gi + 8 * (i / 2), col = kslot(c0 + i % 2);
+                        const float corrected = __fmaf_rn(0x1p-12f, mix_lo[s][tt][i], mix[s][tt][i]);
+                        split_activation(xla_gelu_lift(__fmul_rn(corrected, mix_scale)),
+                                         sn.head_a[s][row][col], sn.low[s][row][col]);
+                    }
                 }
             __syncthreads();
             if (warp < 8) {
                 constexpr int half = WIDTH / 32;
                 const int s = warp / 4, hw = warp % 4;
                 float first[4] = {0.0f, 0.0f, 0.0f, 0.0f}, second[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                float first_lo[4] = {}, second_lo[4] = {};
 #pragma unroll
                 for (int u = 0; u < half; ++u) {
                     const int u1 = u + half;
                     uint32_t a0[4], a1[4];
                     ldmatrix_x4(a0, reinterpret_cast<const uint32_t*>(&sn.head_a[s][lr][16 * u + lc16]));
                     ldmatrix_x4(a1, reinterpret_cast<const uint32_t*>(&sn.head_a[s][lr][16 * u1 + lc16]));
+                    uint32_t low0[4], low1[4];
+                    ldmatrix_x4(low0, reinterpret_cast<const uint32_t*>(&sn.low[s][lr][16 * u + lc16]));
+                    ldmatrix_x4(low1, reinterpret_cast<const uint32_t*>(&sn.low[s][lr][16 * u1 + lc16]));
                     mma_f16(first, a0, head_w[2 * u], head_w[2 * u + 1]);
                     mma_f16(second, a1, head_w[2 * u1], head_w[2 * u1 + 1]);
+                    mma_f16(first_lo, low0, head_w[2 * u], head_w[2 * u + 1]);
+                    mma_f16(second_lo, low1, head_w[2 * u1], head_w[2 * u1 + 1]);
                 }
                 for (int i = 0; i < 4; ++i) {
+                    first[i] = __fmaf_rn(0x1p-12f, first_lo[i], first[i]);
+                    second[i] = __fmaf_rn(0x1p-12f, second_lo[i], second[i]);
                     const int column = 8 * hw + 2 * t + i % 2, x = x0 + gi + 8 * (i / 2);
                     if (column < NORD)
                         __stcg(P.wf + (s * NORD + column) * NPTS + x,
                                __fmul_rn(__fmul_rn(__fadd_rn(first[i], second[i]), head_scale), fv[i]));
                 }
             }
+            __syncthreads();  // Release the shared storage for the next eta spectrum.
         }
         signal_count(P.counter + 6);
         NMARK(12);
