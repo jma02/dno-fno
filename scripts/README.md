@@ -89,6 +89,27 @@ CUDA_VISIBLE_DEVICES=0 uv run --no-sync python scripts/score_test_panel.py \
   --ema-run outputs/fb384_projected/epoch10
 ```
 
+## Projected FB384 ablations
+
+Run these queues on separate GPUs. Each arm starts from scratch with the
+same seed and one-epoch schedule as `outputs/fb384_projected/epoch1`.
+The launcher requires a fresh directory per arm under
+`outputs/fb384_projected/ablations`.
+
+```bash
+bash scripts/ablate_fb384.sh 0 imp0 mb0 data
+bash scripts/ablate_fb384.sh 1 cp1 ts0 roll0
+```
+
+`imp0`, `mb0`, `ts0` and `roll0` remove momentum, mode balancing,
+translation speed and rollout supervision respectively. `data` removes
+all four while retaining the two-way weight of 9.589. `cp1` keeps all
+losses and gives one-way and two-way snapshots equal weight.
+After full validation each EMA runs to T=200 on the tuning and original
+test panels (32 per family each), 64 Tanaka cases and 64 shallow seas.
+Compare relative L2 errors and rollout scores across arms. The composite
+validation objective changes when losses are disabled.
+
 ## Launcher defaults
 
 The paper trainer is `train-jax-10m/1d_dno_fno_jax_ema_grad.py`.
