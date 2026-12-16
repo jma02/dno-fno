@@ -72,7 +72,5 @@ with PdfPages(out / "stokes-histories-1024.pdf", metadata={"CreationDate": None}
                         va="center", fontsize=13, color=ink)
         fig.legend(handles, legend, handler_map={tuple: HandlerTuple(ndivide=None, pad=0)}, loc="upper left",
                    bbox_to_anchor=(0.034, 0.911), ncol=len(handles), fontsize=14)
-        fig.text(0.046, 0.037, "M1 uses the 1,020 trajectories that completed the simulation. All other curves use 1,024.",
-                 color=style.GRAY, fontsize=12)
         style.save(fig, str(out / f"stokes-{name}-1024"))
         pdf.savefig(fig)

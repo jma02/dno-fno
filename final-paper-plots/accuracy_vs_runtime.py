@@ -79,15 +79,12 @@ labels = []
 for i, (ax, (title, costs, samples, xlim)) in enumerate(zip(axes.flat, panels, strict=True)):
     errors = np.nanmedian(samples[:5], axis=1)
     model_error = np.nanmedian(samples[-1])
-    finite = np.isfinite(samples).sum(axis=1)
-    n = samples.shape[1]
     times = [costs[f"M{m}"] for m in ORDERS]
     if not args.held_out:
         ax.axvline(costs["M6"], color=AXIS, ls=":", lw=1, zorder=1)
     ax.plot(times, errors, color=MUTED, lw=1, zorder=2)
     ax.scatter(times, errors, s=22, color="white", edgecolors=MUTED, linewidths=1, zorder=3)
-    row = [ax.annotate(f"$M = {m}$" + ("" if finite[m-1] == n else f" ({finite[m-1]}/{n})"),
-                       (t, e), xytext=(5, 3), textcoords="offset points", color=INK_2, fontsize=7)
+    row = [ax.annotate(f"$M = {m}$", (t, e), xytext=(5, 3), textcoords="offset points", color=INK_2, fontsize=7)
            for m, t, e in zip(ORDERS, times, errors, strict=True)]
     ax.scatter(costs["model"], model_error, s=90, marker="*", color=BLUE, edgecolors="white", linewidths=0.6, zorder=5)
     model_label = ax.annotate(f"${error_label(model_error)}$", (costs["model"], model_error), xytext=(-6, -3),

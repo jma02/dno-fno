@@ -120,8 +120,6 @@ def histories() -> None:
                     if not valid.all():
                         # Keep the same completed trajectories at every time, including before a failure.
                         samples = samples[:, valid]
-                        ax.text(1, 1.04, f"{label} ({valid.sum()}/{valid.size})", transform=ax.transAxes,
-                                ha="right", va="bottom", color=GRAY, fontsize=14)
                 values = np.abs(samples).mean(axis=1)
                 ax.plot(times, values, color=color, lw=3.2 if method == MODEL else 1.85,
                         ls="--" if method == "reference" else "-", solid_capstyle="butt",
