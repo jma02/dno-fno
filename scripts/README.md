@@ -16,8 +16,13 @@ from rejected draws. It needs no intermediate dataset copies.
 Build the batched CUDA solver with
 `uv run --no-sync python scripts/classical_batched.py --build` on the
 RTX 6000 Ada. Use `generate_paper_dataset.py --gpu` for each seed, with
-`--solver-batch-size 128` for trajectories. The group selections for
-Tanaka and JONSWAP/TMA are in `outputs/dataset_s004_20261202/generate.sh`.
+`--solver-batch-size 128` for trajectories. Pass `--groups` in the order
+of the family's parameter dictionary. For two-way Tanaka waves select
+`main_m2_q1`, `main_m3_q1` and `main_m3_q2`. For two-way JONSWAP/TMA seas
+select the groups ending in `__right_0p5`. Use the remaining groups for
+the one-way runs. Give each run its own subdirectory under
+`outputs/dataset_s004_20261202/generated`.
+
 From the project root, assemble the 20,644,000 rows in a fresh directory.
 The original trainer used normalization statistics from the 128-mode
 training labels, so compute them before relabeling.
@@ -87,13 +92,17 @@ To score a new EMA on the completed panel, run this for each of
 `stokes`, `tanaka`, `benjamin_feir`, and `jonswap_tma`. This reuses the
 M6 trajectories and M1–M5 histories. Each family's report and histories
 are saved under the run in `test_panel_s004_1024_T200`, with the new
-model keyed as `ema`. For the [activation precision comparison](../notes/stokes_drift_20261216/README.md#reproduction-and-scope)
-use the separate run directory described there to keep both sets of scores.
+model keyed as `ema`. For the activation precision comparison, create a
+separate directory once so that both sets of scores remain available.
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 uv run --no-sync python scripts/score_test_panel.py \
-  --reference outputs/test_panel_s004_1024_T200 --family stokes \
-  --ema-run outputs/fb384_projected/epoch10/activation_precision
+run=outputs/fb384_projected/epoch10/activation_precision
+mkdir "$run"
+ln -s ../config.json ../weight_ema_ckpt "$run/"
+for family in stokes tanaka benjamin_feir jonswap_tma; do
+  CUDA_VISIBLE_DEVICES=0 uv run --no-sync python scripts/score_test_panel.py \
+    --reference outputs/test_panel_s004_1024_T200 --family "$family" --ema-run "$run"
+done
 ```
 
 ## Projected FB384 ablations
