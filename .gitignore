@@ -23,6 +23,7 @@ wheels/
 /experiments/
 /EXPERIMENTS.md
 /notes/
+/paper-plots/
 
 # data but not util
 data/

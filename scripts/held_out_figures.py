@@ -12,6 +12,15 @@ HUMP = DATA / "hump_shallow_test_panel_32_T200"
 TAG = "s004_c45_had0_normuon_fb_d384_e10_f32"
 
 
+def tanaka_translation_case() -> tuple[int, float, np.ndarray, np.ndarray, np.ndarray]:
+    """Read the single-crest M6 reference from the Ada timing cases."""
+    case_id = 3686647
+    with np.load(DATA / "steep_stokes_figures_20261105/reference_T200/tanaka_trajs.npz") as data:
+        i, = np.flatnonzero(data["simulation_ids"] == case_id)
+        return (case_id, float(data["depths"][i]), data["times"],
+                data["truth_eta"][:, i].copy(), data["truth_xi"][0, i].copy())
+
+
 def test_histories(families: tuple[tuple[str, str], ...], panel: Path = TEST_PANEL) -> dict[str, np.ndarray]:
     """Read the per-family archives produced by the panel scorer."""
     data = {}

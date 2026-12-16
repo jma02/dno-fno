@@ -1,4 +1,4 @@
-"""Plot the single-crest Tanaka translation comparison from plot-data.npz.
+"""Plot the single-crest Tanaka translation comparison from the Ada reference.
 
 Run from the repository with uv run --no-sync final-paper-plots/tanaka_translation.py.
 """
@@ -14,6 +14,7 @@ from style import AQUA, BLUE, INK, plt
 
 PLOT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(PLOT_DIR.parent))
+from scripts.held_out_figures import tanaka_translation_case  # noqa: E402
 from scripts.translation_alignment import aligned_fields, optimal_displacement  # noqa: E402
 from solver.solvers.time_integrator import State, make_solver_params, rollout  # noqa: E402
 
@@ -23,12 +24,8 @@ BAND = 128
 
 if __name__ == "__main__":
     jax.config.update("jax_enable_x64", True)
-    with np.load(PLOT_DIR.parent / "paper-plots/plot-data.npz") as archive:
-        reference = archive["rollout_tanaka_truth_eta"]
-        initial = State(jnp.asarray(reference[0]), jnp.asarray(archive["rollout_tanaka_truth_xi"][0]))
-        times = archive["rollout_tanaka_times"]
-        depth = float(archive["rollout_tanaka_depth"])
-        case_id = int(archive["rollout_tanaka_case_id"])
+    case_id, depth, times, reference, xi0 = tanaka_translation_case()
+    initial = State(jnp.asarray(reference[0]), jnp.asarray(xi0))
 
     nx = reference.shape[-1]
     params = make_solver_params(nx, LENGTH, depth, dno_order=1, pad_factor=8, filter_fraction=2 * BAND / nx)

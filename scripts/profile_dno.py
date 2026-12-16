@@ -112,6 +112,8 @@ if __name__ == "__main__":
         parser.error("capture and trace must run separately")
     if args.variant != "original" and args.depth_mode != "fixed":
         parser.error("optimized variants require fixed depth")
+    if args.analyze or args.analyze_current or args.analyze_decoder:
+        (ROOT / "paper-plots/figures").mkdir(parents=True, exist_ok=True)
     if args.analyze_decoder:
         import matplotlib
         matplotlib.use("Agg")

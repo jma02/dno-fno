@@ -4,20 +4,19 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from scripts.held_out_figures import tanaka_translation_case
 from scripts.translation_alignment import aligned_fields, optimal_displacement
 from solver.solvers.time_integrator import State, make_solver_params, rollout
-from style import BLUE, INK, ROOT, TEAL, WIDTH, panel_title, plt, save
+from style import BLUE, INK, TEAL, WIDTH, panel_title, plt, save
 
 
 def translations() -> None:
-    # The archived prediction is a surrogate. Recompute the first-order rollout.
     length = 2 * np.pi
-    with np.load(ROOT / "paper-plots/plot-data.npz") as data, jax.enable_x64(True):
-        times = data["rollout_tanaka_times"]
-        reference = data["rollout_tanaka_truth_eta"]
+    _, depth, times, reference, xi0 = tanaka_translation_case()
+    with jax.enable_x64(True):
         nx = reference.shape[-1]
-        initial = State(jnp.asarray(reference[0]), jnp.asarray(data["rollout_tanaka_truth_xi"][0]))
-        params = make_solver_params(nx, length, float(data["rollout_tanaka_depth"]),
+        initial = State(jnp.asarray(reference[0]), jnp.asarray(xi0))
+        params = make_solver_params(nx, length, depth,
                                     dno_order=1, pad_factor=8, filter_fraction=2 * 128 / nx)
         steps = round((times[1] - times[0]) / 0.01)
         prediction = np.asarray(jax.jit(lambda state: rollout(
