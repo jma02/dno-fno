@@ -59,6 +59,10 @@ Case 649, simulation 2611642, has carrier 9. In M6 the fourteenth harmonic, mode
 
 The full-domain cutoff study used CPU FP64 M6 with twofold product padding. At $K=128$ the maximum relative surface difference from the archived eightfold-padded reference was $1.28\times10^{-8}$ or less. We used $K=144$ as a comparison point. Its convergence remains unverified. The original production drift at $K=128$ was 1.784%. Changing activation precision alone does not resolve this case. The low drift at $K=125$ also coexists with a 10% surface error.
 
+## Runtime check
+
+On a shared RTX 6000 Ada, higher precision added **2.03%** to total wall time over 16 warmed 2,000-step runs per kernel on case 699. Each of eight blocks ran production, higher precision, higher precision, production, synchronizing after each call. The block overhead ranged from 1.03% to 3.46%. Both kernels reproduced their respective saved surface and potential arrays exactly through $t=20$. This estimate is specific to the short run while another job was training. The paper timing still needs an idle GPU and the full 20,000 steps.
+
 ## Reproduction and scope
 
 Use the Stokes archive in `outputs/test_panel_s004_1024_T200` and the projected EMA in `outputs/fb384_projected/epoch10`. The CSV lists zero-based panel indices, simulation IDs and the measured first-harmonic steepness $k_0 A_1$. The diagnostic [CUDA patch](activation_precision.patch) applies to the solver source in this revision. To build a separate library on an RTX 6000 Ada from the repository root, run
