@@ -55,9 +55,9 @@ sizes are 16,544,920 training, 2,065,440 validation and 2,033,640 test rows.
 
 Use a fresh run name. These overrides specify the ten-epoch schedule with
 128-mode states and supervision through mode 384. The current trainer uses
-projected inputs and double-precision analytic terms. The saved paper
-comparisons use the original epoch-ten EMA trained with single-precision
-`G0`, so a fresh run can give different results.
+projected inputs and double-precision analytic terms. The main test
+panel uses the projected epoch-ten EMA. Earlier comparisons with
+single-precision `G0` use the original checkpoint.
 
 ```bash
 DATASET=outputs/dataset_s004_fullband_20261207/arrays RUN_NAME=fb384_rebuild \
@@ -77,24 +77,31 @@ paper scores. `score_pointwise_test.py` scores stored test labels.
 The [figure guide](../final-paper-plots-chenliu/README.md) lists the
 required histories, timings and held-out comparisons.
 
+Build the optimized solver before scoring. On RTX 6000 Ada, run
+`uv run --no-sync python scripts/classical_optimized.py --build`.
+The CUDA mix and head retain the activation rounding residuals.
+To use an isolated library, set `DNO_CLASSICAL_LIBRARY` to the same
+absolute output path for the build and the scoring processes.
+
 To score a new EMA on the completed panel, run this for each of
 `stokes`, `tanaka`, `benjamin_feir`, and `jonswap_tma`. This reuses the
 M6 trajectories and M1–M5 histories. Each family's report and histories
 are saved under the run in `test_panel_s004_1024_T200`, with the new
-model keyed as `ema`.
+model keyed as `ema`. For the [activation precision comparison](../notes/stokes_drift_20261216/README.md#reproduction-and-scope)
+use the separate run directory described there to keep both sets of scores.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 uv run --no-sync python scripts/score_test_panel.py \
   --reference outputs/test_panel_s004_1024_T200 --family stokes \
-  --ema-run outputs/fb384_projected/epoch10
+  --ema-run outputs/fb384_projected/epoch10/activation_precision
 ```
 
 ## Projected FB384 ablations
 
 Run these queues on separate GPUs. Each arm starts from scratch with the
-same seed and one-epoch schedule as `outputs/fb384_projected/epoch1`.
+same seed and ten-epoch schedule as `outputs/fb384_projected/epoch10`.
 The launcher requires a fresh directory per arm under
-`outputs/fb384_projected/ablations`.
+`outputs/fb384_projected/ablations_epoch10`.
 
 ```bash
 bash scripts/ablate_fb384.sh 0 imp0 mb0 data

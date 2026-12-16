@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# One epoch from scratch per arm, matched to the projected FB384 epoch1 control.
+# Ten epochs from scratch per arm, matched to the projected FB384 epoch10 control.
 # bash scripts/ablate_fb384.sh 0 imp0 mb0 data
 # bash scripts/ablate_fb384.sh 1 cp1 ts0 roll0
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export CUDA_VISIBLE_DEVICES=${1:?GPU index required}
 shift
-export DATASET=outputs/dataset_s004_fullband_20261207/arrays STOP_AFTER_EPOCH=1
-export OUTPUT_ROOT="$PWD/outputs/fb384_projected/ablations"
+export DATASET=outputs/dataset_s004_fullband_20261207/arrays STOP_AFTER_EPOCH=10
+export OUTPUT_ROOT="$PWD/outputs/fb384_projected/ablations_epoch10"
 export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 export JAX_PLATFORMS=cuda XLA_PYTHON_CLIENT_PREALLOCATE=false XLA_PYTHON_CLIENT_MEM_FRACTION=0.40
 export UV_CACHE_DIR="$HOME/.cache/uv" MPLCONFIGDIR="$HOME/.cache/dno-matplotlib"
@@ -30,7 +30,7 @@ for arm in "$@"; do
     mkdir "$run"
     echo "$(date '+%F %R') training $arm on GPU $CUDA_VISIBLE_DEVICES"
     RUN_NAME=$arm scripts/train_paper.sh \
-        --early_stopping_patience 0 --epochs 1 --schedule_epochs 1 --batch_size 48 \
+        --early_stopping_patience 0 --epochs "$STOP_AFTER_EPOCH" --schedule_epochs "$STOP_AFTER_EPOCH" --batch_size 48 \
         --width 256 --cs_mult_hidden 320 --cs_mult_layers 7 --cs_mult_residual \
         --cs_fused_multiplier --cs_context_hidden 56 --normuon --lr 0.000489 --muon_lr 0.0009863 \
         --gradient_ema_decay 0.08239 --weight_ema_decay 0.993 --weight_ema_start_fraction 0.8869 \
