@@ -91,7 +91,7 @@ def test_batched_muon_matches_independent_matrix_updates() -> None:
 def test_sharded_rollouts_use_global_batch_prefix() -> None:
     rows = np.arange(48 * 3 + 40)
     expected = np.random.default_rng(17).permutation(rows)
-    for devices in (1, 2, 4):
+    for devices in (1, 2, 4, 8):
         batches = get_batches(
             rows, rows + 1, rows + 2, rows + 3, rows, 48, np.random.default_rng(17),
             device_count=devices, rollout_rows=8,

@@ -8,14 +8,16 @@ dataset=${DATASET:-outputs/paper_dataset/arrays}
 run_name=${RUN_NAME:-paper_csdno}
 output_root=${OUTPUT_ROOT:-outputs}
 stop_after_epoch=${STOP_AFTER_EPOCH:-1}
-export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
-export JAX_PLATFORMS=cuda PYTHONUNBUFFERED=1
+export JAX_PLATFORMS=${JAX_PLATFORMS:-cuda} PYTHONUNBUFFERED=1
+if [[ $JAX_PLATFORMS == cuda ]]; then
+  export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
+fi
 export UV_CACHE_DIR=${UV_CACHE_DIR:-/tmp/dno-uv-cache} MPLCONFIGDIR=${MPLCONFIGDIR:-/tmp/dno-matplotlib}
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=true XLA_PYTHON_CLIENT_MEM_FRACTION=${XLA_PYTHON_CLIENT_MEM_FRACTION:-0.40}
 mkdir -p "$output_root/$run_name"
 exec >> "$output_root/$run_name/launch.log" 2>&1
-printf '%s training %s through epoch %s on GPU %s\n' "$(date +%H:%M)" "$run_name" "$stop_after_epoch" "$CUDA_VISIBLE_DEVICES"
+printf '%s training %s through epoch %s on GPU %s\n' "$(date +%H:%M)" "$run_name" "$stop_after_epoch" "${CUDA_VISIBLE_DEVICES:-$JAX_PLATFORMS}"
 uv run --no-sync python train-jax-10m/1d_dno_fno_jax_ema_grad.py \
   --model cs_dno --norm scale \
   --dataset "$dataset" \

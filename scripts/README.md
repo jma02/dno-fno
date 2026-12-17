@@ -126,6 +126,37 @@ test panels (32 per family each), 64 Tanaka cases and 64 shallow seas.
 Compare relative L2 errors and rollout scores across arms. The composite
 validation objective changes when losses are disabled.
 
+### Eight AMD GPUs
+
+The `plain` ablation replaces the four nested terms with four more
+ordinary terms. It keeps 32 terms, batch size 48, eight rollout examples
+and the ten-epoch schedule. ROCm uses the JAX implementation of the
+multiplier networks. Build the image from tracked source only.
+
+```bash
+git archive HEAD pyproject.toml conftest.py solver models/dno-net models/fno-jax train-jax-10m scripts |
+  docker build -t dno-rocm:fb384 -f scripts/rocm.Dockerfile -
+gpu=(--device=/dev/kfd --device=/dev/dri --group-add=video --shm-size=16g)
+docker run --rm "${gpu[@]}" dno-rocm:fb384
+```
+
+Check that JAX lists eight ROCm devices. Stage the full FB384 arrays
+under `outputs/dataset_s004_fullband_20261207/arrays` with `rsync -aL`
+to copy the contents of the source symlinks. Include the original
+`stats.json`. Bind the output directory so checkpoints survive container exit.
+
+```bash
+docker run --rm "${gpu[@]}" -v "$PWD/outputs:/dno/outputs" dno-rocm:fb384 \
+  bash scripts/ablate_fb384.sh rocm plain
+```
+
+The ROCm launcher stops after training. Copy
+`outputs/fb384_projected/ablations_epoch10/plain` back before releasing an
+ephemeral node. Score the epoch-10 EMA for both `plain` and the original
+control with `JAX_DEFAULT_MATMUL_PRECISION=highest` and
+`scripts/eval_jax_panel.py` on the same hardware. The optimized CUDA
+scorer requires 28 ordinary and four nested terms.
+
 ## Launcher defaults
 
 The paper trainer is `train-jax-10m/1d_dno_fno_jax_ema_grad.py`.
