@@ -1,8 +1,9 @@
-"""Extend the 32-case s004 test panel to T=1000 with its epoch-10 EMA and FP64 pad-8 M6.
+"""Extend the 32-case s004 test panel to T=1000 with the projected FB384 EMA and FP64 pad-8 M6.
 
-Run scripts/eval_long_panel.py with CUDA_VISIBLE_DEVICES set to an Ada GPU. The model runs
-from t=0. The reference continues from the archived T=200 states after a one-interval replay
-check. No cases are replaced. Outputs go to outputs/test_panel_s004_32_T1000, not the paper panel.
+Run the model stage on an Ada GPU after scoring the same EMA on the original 32 cases
+per family at T=200. Each trajectory starts at t=0 and must reproduce its saved errors
+through T=200. The score stage reuses the shared M6 archive. If it is missing, run
+check and then reference to extend M6 from the saved T=200 states.
 """
 import argparse
 import json
@@ -29,9 +30,10 @@ from solver.solvers import time_integrator as ti  # noqa: E402
 from solver.solvers.dno_series_jax import dno_series_eval  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
-OUT = ROOT / "outputs/test_panel_s004_32_T1000"
+RUN = ROOT / "outputs/fb384_projected/epoch10/activation_precision"
+OUT = RUN / "test_panel_s004_32_T1000"
+REFERENCE = ROOT / "outputs/test_panel_s004_32_T1000/reference"
 SHORT = ROOT / "outputs/test_panel_s004_32_T200"
-TAG = "s004_c45_had0_normuon_fb_d384_e10_f32"
 TIMES = np.arange(1251, dtype=np.float64) * 0.8
 BATCH = 16
 FIELDS = ("eta", "xi", "gxi")
@@ -51,12 +53,12 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("stage", choices=("check", "model", "reference", "score"))
 parser.add_argument("--families", nargs="+", default=list(FAMILY_CONFIGS), choices=FAMILY_CONFIGS)
 args = parser.parse_args()
-for folder in ("model", "reference", "scores"):
-    (OUT / folder).mkdir(parents=True, exist_ok=True)
+for folder in (OUT / "model", REFERENCE, OUT / "scores"):
+    folder.mkdir(parents=True, exist_ok=True)
 
 if args.stage == "model":
-    hero = pad_trunk(load_run(ROOT / f"outputs/c27_nested_b16_{TAG}", checkpoint="best_weight_ema",
-                              checkpoint_dir=ROOT / f"outputs/jonswap_slope_panel_20261114/{TAG}_ckpts/epoch10"))
+    hero = pad_trunk(load_run(RUN, checkpoint="weight_ema"))
+    print(f"Scoring {RUN} EMA epoch {hero.epoch}", flush=True)
 
 for family in args.families:
     cfg = FAMILY_CONFIGS[family]
@@ -65,7 +67,7 @@ for family in args.families:
     t, h, ids = short["times"], short["depths"], short["simulation_ids"]
     np.testing.assert_array_equal(t, TIMES[:len(t)])
     model_path = OUT / "model" / f"{family}_trajs.npz"
-    truth_path = OUT / "reference" / f"{family}_trajs.npz"
+    truth_path = REFERENCE / f"{family}_trajs.npz"
 
     if args.stage == "model" and not model_path.exists():
         @jax.jit
@@ -78,8 +80,8 @@ for family in args.families:
                                        predict_hat=saved, network=hero_network(hero, jnp.log(depth)), nnet=64)
             return fields["eta"][:, 0], fields["xi"][:, 0]
 
-        with np.load(SHORT / "error_vs_time.npz") as cache:
-            previous = cache[f"{family}_{TAG}"]
+        with np.load(RUN / SHORT.name / f"{family}_histories.npz") as cache:
+            previous = cache[f"{family}_ema"]
         eta, xi = [], []
         for i, sim_id in enumerate(ids):
             tic = time.monotonic()
@@ -111,7 +113,7 @@ for family in args.families:
         chunks = []
         for i in range(0, len(h), BATCH):
             sl = slice(i, i+BATCH)
-            path = OUT / "reference" / f"{family}_tail_{i:02d}.npz"
+            path = REFERENCE / f"{family}_tail_{i:02d}.npz"
             if args.stage == "check" or not path.exists():
                 tic = time.monotonic()
                 old = {s: short[f"truth_{s}"][:, sl] for s in FIELDS}
