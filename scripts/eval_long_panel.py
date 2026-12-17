@@ -8,6 +8,9 @@ Use --reference-pad 2 for check, reference and score to keep the faster continua
 and their scores separate. Saved Neumann data always use 8x padding.
 On Ada, build scripts/classical_batched.py --build --pad-factor 2 and add
 --cuda-batched to check and reference for the dealiased FP64 kernel.
+For an unpadded classical comparison, build scripts/classical_batched.py --build
+and pass --order 1 through --order 5 to model and score. Each order has its own
+output directory and reuses the shared M6 reference.
 With JAX_PLATFORMS=cpu, run one process per socket on disjoint families.
 For remote M6 workers, use pack to save the last two reference frames, then run
 check and reference with --restart-dir and disjoint half-open --cases ranges.
@@ -17,6 +20,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import partial
@@ -60,21 +64,44 @@ def snapshot(path: Path, *, keep_existing: bool = False, **arrays: np.ndarray) -
             temp.replace(path)
 
 
+def cuda_history(solve: Callable[[ti.State, jax.Array, jax.Array], dict[str, jax.Array]],
+                 initial: dict[str, np.ndarray], depths: np.ndarray, times: np.ndarray,
+                 label: str) -> dict[str, np.ndarray]:
+    """Limit each launch to 800 steps and keep the original frame at chunk boundaries."""
+    tic = time.monotonic()
+    result = {s: np.empty((len(times), *frame.shape), dtype=frame.dtype) for s, frame in initial.items()}
+    for s, frame in initial.items():
+        result[s][0] = frame
+    depth = jnp.asarray(depths)
+    for offset in range(0, len(times) - 1, 10):
+        state = ti.State(result["eta"][offset], result["xi"][offset])
+        grid = jnp.asarray(times[offset:offset + 11])
+        chunk = jax.device_get(solve(state, depth, grid))
+        for s in result:
+            result[s][offset + 1:offset + 11] = chunk[s][1:]
+        if (offset + 10) % 100 == 0:
+            print(f"{label} t={times[offset+10]:g} after {time.monotonic()-tic:.1f}s", flush=True)
+    return result
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("stage", choices=("pack", "check", "model", "reference", "score"))
 parser.add_argument("--restart-dir", type=Path, help="Compact M6 restarts written by pack or read by check/reference")
 parser.add_argument("--cases", type=int, nargs=2, metavar=("START", "STOP"), help="M6 case range, excluding STOP")
 parser.add_argument("--n-ics", type=int, choices=(32, 1024), default=32)
+parser.add_argument("--order", type=int, choices=range(1, 6), help="Evaluate a batched classical order in model/score")
 parser.add_argument("--reference-pad", type=int, choices=(2, 8), default=8)
 parser.add_argument("--cuda-batched", action="store_true", help="Run 2x M6 with the batched Ada kernel")
 parser.add_argument("--families", nargs="+", default=["stokes", "tanaka", "benjamin_feir", "jonswap_tma"],
                     choices=FAMILY_CONFIGS)
 args = parser.parse_args()
-if args.cuda_batched:
-    if args.stage not in ("check", "reference") or args.reference_pad != 2:
-        parser.error("--cuda-batched requires check/reference with --reference-pad 2")
+if args.order and args.stage not in ("model", "score"):
+    parser.error("--order requires model or score")
+if args.cuda_batched and (args.stage not in ("check", "reference") or args.reference_pad != 2):
+    parser.error("--cuda-batched requires check/reference with --reference-pad 2")
+if args.cuda_batched or (args.order and args.stage == "model"):
     if jax.default_backend() != "gpu":
-        parser.error("--cuda-batched requires an NVIDIA GPU")
+        parser.error("Batched rollouts require an NVIDIA GPU")
 
 if args.stage == "pack" and not args.restart_dir:
     parser.error("pack requires --restart-dir")
@@ -88,11 +115,13 @@ SHORT = ROOT / f"outputs/test_panel_s004_{args.n_ics}_T200"
 OUT = RUN / f"test_panel_s004_{args.n_ics}_T1000"
 suffix = "_pad2" if args.reference_pad == 2 else ""
 REFERENCE = ROOT / "outputs" / OUT.name / f"reference{suffix}"
+if args.order:
+    OUT = OUT / f"M{args.order}"
 SCORES = OUT / f"scores{suffix}"
 for folder in (OUT / "model", REFERENCE, SCORES):
     folder.mkdir(parents=True, exist_ok=True)
 
-if args.stage == "model":
+if args.stage == "model" and not args.order:
     from scripts.classical_optimized import pad_trunk
     from solver.evals.model_rollout import load_run
 
@@ -119,6 +148,38 @@ for family in args.families:
         continue
     model_paths = {i: OUT / "model" / (f"{family}_trajs.npz" if len(ids) == MODEL_BLOCK else f"{family}_{i:04d}.npz")
                    for i in range(0, len(ids), MODEL_BLOCK)}
+
+    if args.stage == "model" and args.order:
+        from scripts.classical_batched import batched_rollout
+
+        @jax.jit
+        def classical(state: ti.State, depth: jax.Array, times: jax.Array) -> dict[str, jax.Array]:
+            a, b = batched_rollout(state.eta, state.xi, depth, times, substeps=cfg.substeps,
+                                   order=args.order, filter_fraction=cfg.filter_fraction, lagged=True)
+            return {"eta": a, "xi": b}
+
+        with np.load(RUN / SHORT.name / f"{family}_histories.npz") as cache:
+            previous = cache[f"{family}_{args.order}"]
+        pending = [start for start, path in model_paths.items() if not path.exists()]
+        blocks = 256 // MODEL_BLOCK
+        for i in range(0, len(pending), blocks):
+            starts = pending[i:i + blocks]
+            sl = np.concatenate([np.arange(j, j + MODEL_BLOCK) for j in starts])
+            label = f"{family} M{args.order} batch starting at {starts[0]}"
+            initial = {s: short[f"truth_{s}"][0, sl] for s in ("eta", "xi")}
+            result = cuda_history(classical, initial, h[sl], TIMES, label)
+            # The batched FFT has different roundoff from the single-trajectory FFT.
+            with np.errstate(all="ignore"):
+                error = rel_l2(result["eta"][:len(t)], short["truth_eta"][:, sl])
+                gap = np.abs(error - previous[:, sl])
+            changed = np.count_nonzero(np.isfinite(error) != np.isfinite(previous[:, sl]))
+            print(f"{label} T=200 prefix max error difference {np.nanmax(gap):.3g}, "
+                  f"finite-status differences {changed}", flush=True)
+            for j, start in enumerate(starts):
+                cols = slice(j * MODEL_BLOCK, (j + 1) * MODEL_BLOCK)
+                snapshot(model_paths[start], times=TIMES, depths=h[sl[cols]], simulation_ids=ids[sl[cols]],
+                         eta=result["eta"][:, cols], xi=result["xi"][:, cols])
+        continue
 
     if args.stage == "model":
         from scripts.benchmark_classical import classical_hat
@@ -208,21 +269,8 @@ for family in args.families:
                         ))
                     result = {s: np.concatenate([w[s] for w in waves], axis=1) for s in FIELDS}
                 elif args.cuda_batched and args.stage == "reference":
-                    # Limit each kernel launch to 800 steps on the shared GPU. Keep the
-                    # original saved frame at each restart, including its 8x diagnostic.
-                    result = {s: np.empty((len(times), *eta.shape), dtype=np.float64) for s in FIELDS}
-                    for s in FIELDS:
-                        result[s][0] = old[s][-1]
-                    depth = jnp.asarray(h[sl])
-                    for offset in range(0, len(times) - 1, 10):
-                        state = ti.State(result["eta"][offset], result["xi"][offset])
-                        grid = jnp.asarray(times[offset:offset + 11])
-                        chunk = jax.device_get(reference(state, depth, grid))
-                        for s in FIELDS:
-                            result[s][offset + 1:offset + 11] = chunk[s][1:]
-                        if (offset + 10) % 100 == 0:
-                            print(f"{family} M6 cases {i}:{end} t={times[offset+10]:g} "
-                                  f"after {time.monotonic()-tic:.1f}s", flush=True)
+                    result = cuda_history(reference, {s: old[s][-1] for s in FIELDS}, h[sl], times,
+                                          f"{family} M6 cases {i}:{end}")
                 else:
                     state = ti.State(jnp.asarray(eta), jnp.asarray(xi))
                     result = jax.device_get(reference(state, jnp.asarray(h[sl]), jnp.asarray(times)))

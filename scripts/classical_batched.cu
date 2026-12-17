@@ -1,7 +1,7 @@
 // Throughput FP64 classical CS-DNO rollout: one CTA integrates one simulation, all B simulations in one launch,
 // no grid barriers. Scheme: scripts/benchmark_surrogate_rhs.rollout_if_trial with carry_spectral, local_if, four
-// GL2 fixed-point iterations that each evaluate the full RHS at their own stages, the interleaved M1-M6
-// recurrence (benchmark_classical.classical_hat, backend "interleaved") and the 2N Bernoulli grid.
+// GL2 fixed-point iterations, the interleaved M1-M6 recurrence and the 2N Bernoulli grid. The unpadded
+// paper comparison uses classical_optimized.cu's lagged correction. Reference and data runs are synchronous.
 //
 // Every transform is a natural-order radix-4 Stockham 1024-point FFT over the CTA's 256 threads (one butterfly per
 // thread and stage) between two shared buffers. Both GL2 stages are evaluated together and each complex transform
@@ -131,6 +131,7 @@ __device__ __forceinline__ double bernoulli(double ex, double xx, double gx) {
     return numerator * numerator / denominator - xx * xx;
 }
 
+template <bool Lagged>
 __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
     extern __shared__ __align__(16) unsigned char smem[];
     Shared& sm = *reinterpret_cast<Shared*>(smem);
@@ -196,8 +197,12 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
 
     // Step start time and size, read by rhs for the ramp.
     double t_step = 0.0, dt_step = 0.0;
+    // Each thread owns the same two modes of both GL2 stages throughout the step.
+    double2 previous[2][2];
     // f = the rotated-back, low-passed (and ramped) nonlinear RHS at both stages cand.
-    auto rhs = [&] {
+    auto rhs = [&](int iteration) {
+        // The final evaluation consumes sweep 3's correction without computing another.
+        const int last = Lagged && iteration == 4 ? 1 : order;
         // Dommermuth factor 1 - exp(-(t / T)^p) at each stage time, as time_integrator.nonlinear_ramp_factor.
         double ramp[2] = {1.0, 1.0};
         if (P.ramp[sim] > 0.0)
@@ -207,7 +212,7 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
                 for (int p = 0; p < P.ramp_order; ++p) power *= x;
                 ramp[s] = 1.0 - exp(-power);
             }
-        double2 gsum[2][2];
+        double2 gsum[2][2], base[2][2];
 #pragma unroll
         for (int q = 0; q < 2; ++q) {
             const int k = tid + THREADS * q;
@@ -216,7 +221,7 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
                 const double2 e = cand[2 * s * H + k], x = cand[(2 * s + 1) * H + k];
                 rs[2 * s * H + k] = cadd(rmul(cs, e), rmul(sn * g0[k], x));
                 rs[(2 * s + 1) * H + k] = csub(rmul(cs, x), rmul(sn, e));
-                gsum[s][q] = make_double2(0.0, 0.0);
+                gsum[s][q] = Lagged ? rmul(g0[k], rs[(2 * s + 1) * H + k]) : make_double2(0.0, 0.0);
             }
         }
         __syncthreads();
@@ -261,7 +266,7 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
             inverse([&](int m) { return cmul(sm.sa[m], P.shift[m]); },
                     [&](int m) { return cmul(sm.sb[m], P.shift[m]); }, ODD + target);
         };
-        for (int m = 2; m <= order; ++m) {
+        for (int m = 2; m <= last; ++m) {
             double2 value[2][2];
             product(0, m == 2 ? 0 : order + m - 1, value);
 #pragma unroll
@@ -274,7 +279,7 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
         }
 #else
         // P_m = (eta P_{m-1} minus its Nyquist mode) / m.
-        for (int m = 2; m <= order; ++m) {
+        for (int m = 2; m <= last; ++m) {
             double y[2][4], part[2] = {0.0, 0.0};
 #pragma unroll
             for (int s = 0; s < 2; ++s)
@@ -304,7 +309,7 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
             __syncthreads();
         }
 #endif
-        for (int m = 1; m <= order; ++m) {
+        for (int m = 1; m <= last; ++m) {
             const int* row = sm.sched + 1 + (m - 1) * SCHED_STRIDE;
             const int nsym = row[1];
             const double* sym = sigma + row[2] * H;
@@ -340,8 +345,11 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
             }
 #pragma unroll
             for (int q = 0; q < 2; ++q)
-                for (int s = 0; s < 2; ++s) gsum[s][q] = cadd(gsum[s][q], acc[s][q]);
-            if (m < order) {
+                for (int s = 0; s < 2; ++s) {
+                    gsum[s][q] = cadd(gsum[s][q], acc[s][q]);
+                    if (Lagged && m == 1) base[s][q] = gsum[s][q];
+                }
+            if (m < last) {
 #pragma unroll
                 for (int q = 0; q < 2; ++q) {
                     sm.sa[tid + THREADS * q] = acc[0][q];
@@ -359,8 +367,21 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
 #pragma unroll
         for (int q = 0; q < 2; ++q) {
             const int k = tid + THREADS * q;
-            sm.sa[k] = cadd(rmul(g0[k], rs[H + k]), gsum[0][q]);
-            sm.sb[k] = cadd(rmul(g0[k], rs[3 * H + k]), gsum[1][q]);
+#pragma unroll
+            for (int s = 0; s < 2; ++s) {
+                const double2 linear = rmul(g0[k], rs[(2 * s + 1) * H + k]);
+                double2& velocity = s == 0 ? sm.sa[k] : sm.sb[k];
+                if constexpr (Lagged) {
+                    // As in the single-wave solver, form G2+...+GM by subtracting G0+G1.
+                    // Sweep zero always uses its own correction, resetting the lag each step.
+                    const double2 correction = csub(gsum[s][q], base[s][q]);
+                    velocity = cadd(base[s][q], iteration == 0 ? correction : previous[s][q]);
+                    previous[s][q] = correction;
+                    gsum[s][q] = csub(velocity, linear);
+                } else {
+                    velocity = cadd(linear, gsum[s][q]);
+                }
+            }
         }
         __syncthreads();
         inverse([&](int m) { return sm.sa[m]; }, [&](int m) { return sm.sb[m]; }, GE);
@@ -417,7 +438,7 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
                     for (int fld = 0; fld < 2; ++fld) cand[(2 * s + fld) * H + k] = v0[fld * H + k];
             }
             for (int iteration = 0; iteration < 5; ++iteration) {
-                rhs();
+                rhs(iteration);
 #pragma unroll
                 for (int q = 0; q < 2; ++q) {
                     const int k = tid + THREADS * q;
@@ -461,6 +482,7 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
     }
 }
 
+template <bool Lagged>
 ffi::Error execute(cudaStream_t stream, ffi::AnyBuffer eta0, ffi::AnyBuffer xi0, ffi::AnyBuffer init,
                    ffi::AnyBuffer g0, ffi::AnyBuffer sigma, ffi::AnyBuffer dts, ffi::AnyBuffer starts,
                    ffi::AnyBuffer ramp, ffi::AnyBuffer tw,
@@ -490,22 +512,28 @@ ffi::Error execute(cudaStream_t stream, ffi::AnyBuffer eta0, ffi::AnyBuffer xi0,
     P.intervals = static_cast<int>(dts.element_count());
     P.substeps = static_cast<int>(substeps);
     P.nsym = static_cast<int>(sigma.element_count() / g0.element_count());
-    cudaError_t error = cudaFuncSetAttribute(batched_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+    cudaError_t error = cudaFuncSetAttribute(batched_kernel<Lagged>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                              sizeof(Shared));
     if (error == cudaSuccess) {
-        batched_kernel<<<P.batch, THREADS, sizeof(Shared), stream>>>(P);
+        batched_kernel<Lagged><<<P.batch, THREADS, sizeof(Shared), stream>>>(P);
         error = cudaGetLastError();
     }
     return error == cudaSuccess ? ffi::Error::Success() : ffi::Error::Internal(cudaGetErrorString(error));
 }
 
-}  // namespace
-
-XLA_FFI_DEFINE_HANDLER_SYMBOL(classical_batched_rollout, execute,
-    ffi::Ffi::Bind().Ctx<ffi::PlatformStream<cudaStream_t>>()
+auto binding() {
+    return ffi::Ffi::Bind().Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
         .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
         .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
         .Arg<ffi::AnyBuffer>().Arg<ffi::AnyBuffer>()
         .Ret<ffi::AnyBuffer>().Ret<ffi::AnyBuffer>().Ret<ffi::AnyBuffer>().Attr<int64_t>("substeps")
-        .Attr<int64_t>("ramp_order"));
+        .Attr<int64_t>("ramp_order");
+}
+
+}  // namespace
+
+XLA_FFI_DEFINE_HANDLER_SYMBOL(classical_batched_rollout, execute<false>, binding());
+#if DNO_PAD_FACTOR == 1
+XLA_FFI_DEFINE_HANDLER_SYMBOL(classical_batched_lagged_rollout, execute<true>, binding());
+#endif

@@ -4,9 +4,11 @@ The scheme of rollout_if_trial(..., carry_spectral=True, local_if=True, predict_
 backend="interleaved", pad_factor=1, precision="fp64")): GL2 with four fixed-point iterations that each evaluate the
 full RHS, local integrating factors, the interleaved M1..M6 recurrence and the 2N Bernoulli grid.
 Use pad_factor=2 for dealiased DNO products. nx = 1024 only.
+For the unpadded M1--M5 comparison, lagged=True uses the single-wave solver's stage schedule.
 
     uv run --no-sync python scripts/classical_batched.py --build
     uv run --no-sync python scripts/classical_batched.py --build --pad-factor 2
+    uv run --no-sync python scripts/classical_batched.py --check-lagged
     CUDA_VISIBLE_DEVICES=1 uv run --no-sync python scripts/classical_batched.py --reference --dataset --time
 """
 from __future__ import annotations
@@ -52,22 +54,25 @@ def build(pad_factor: int = 1) -> None:
 
 
 @cache
-def register(pad_factor: int) -> str:
+def register(pad_factor: int, lagged: bool) -> str:
     path = LIBRARIES[pad_factor]
     library = ctypes.CDLL(str(path))
-    target = f"{path.stem}_rollout"
-    jax.ffi.register_ffi_target(target, jax.ffi.pycapsule(library.classical_batched_rollout), platform="CUDA")
+    target = f"{path.stem}_lagged_rollout" if lagged else f"{path.stem}_rollout"
+    handler = library.classical_batched_lagged_rollout if lagged else library.classical_batched_rollout
+    jax.ffi.register_ffi_target(target, jax.ffi.pycapsule(handler), platform="CUDA")
     return target
 
 
 def batched_rollout(eta0: jax.Array, xi0: jax.Array, depth: jax.Array, times: jax.Array, *, substeps: int,
                     order: int, filter_fraction: float, ramp_time: jax.Array | None = None,
-                    ramp_order: int = 4, pad_factor: int = 1) -> tuple[jax.Array, jax.Array]:
+                    ramp_order: int = 4, pad_factor: int = 1, lagged: bool = False) -> tuple[jax.Array, jax.Array]:
     """eta, xi [len(times), B, 1024] from eta0, xi0 [B, 1024] and depth [B]; requires jax_enable_x64.
 
     ramp_time [B] multiplies the nonlinear RHS by 1 - exp(-(t / ramp_time)^ramp_order) (Dommermuth start-up).
     """
-    target = register(pad_factor)
+    if lagged and (pad_factor != 1 or not 1 <= order <= 5):
+        raise ValueError("Lagged evaluation requires unpadded M1–M5")
+    target = register(pad_factor, lagged)
     params = ti.make_solver_params(NX, 2 * np.pi, depth[:, None], dno_order=order, pad_factor=pad_factor,
                                    filter_fraction=filter_fraction)
     k, g0 = params.k[:HALF + 1], params.g0[:, :HALF + 1]
@@ -107,6 +112,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--pad-factor", type=int, choices=LIBRARIES, default=1)
+    parser.add_argument("--check-lagged", action="store_true", help="Compare M1–M5 with the single-wave CUDA solver.")
     parser.add_argument("--reference", action="store_true",
                         help="Compare with rollout_if_trial in FP64 (Tanaka M6 and Benjamin-Feir M4).")
     parser.add_argument("--cases", type=int, default=4)
@@ -116,6 +122,30 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.build:
         build(args.pad_factor)
+    if args.check_lagged:
+        from scripts.benchmark_classical import classical_hat
+        from scripts.classical_optimized import optimized_rollout
+
+        jax.config.update("jax_enable_x64", True)
+        x = 2 * jnp.pi * jnp.arange(NX) / NX
+        depth = jnp.array([0.04, 1.0])
+        eta0 = jnp.stack((0.004 * jnp.cos(23 * x), 0.003 * jnp.sin(31 * x))) + 0.001 * jnp.sin(19 * x)
+        xi0 = jnp.stack((0.001 * jnp.sin(23 * x), -0.0006 * jnp.cos(31 * x)))
+        times = jnp.arange(5) * 0.2
+        for order in range(1, 6):
+            actual = batched_rollout(eta0, xi0, depth, times, substeps=20, order=order,
+                                     filter_fraction=0.25, lagged=True)
+            for i in range(len(depth)):
+                params = ti.make_solver_params(NX, 2 * np.pi, depth[i:i + 1, None], dno_order=order,
+                                               pad_factor=1, filter_fraction=0.25)
+                predict = partial(classical_hat, k=params.k[:HALF + 1], g0=params.g0[:, :HALF + 1], nx=NX,
+                                  order=order, pad_factor=1, backend="interleaved", precision="fp64")
+                expected = optimized_rollout(ti.State(eta0[i:i + 1], xi0[i:i + 1]), times, params=params,
+                                             substeps=20, predict_hat=predict)
+                for name, field in zip(("eta", "xi"), actual, strict=True):
+                    error = relative(np.asarray(field[:, i]), np.asarray(expected[name][:, 0]))
+                    np.testing.assert_array_less(error, 1e-11, err_msg=f"M{order} wave {i} {name}")
+            print(f"M{order} lagged eta and xi passed", flush=True)
     if not (args.reference or args.dataset or args.time):
         sys.exit(0)
     jax.config.update("jax_enable_x64", True)
