@@ -6,6 +6,8 @@ through T=200. The score stage reuses the shared M6 archive. If it is missing, r
 check and then reference to extend M6 from the saved T=200 states.
 Use --reference-pad 2 for check, reference and score to keep the faster continuations
 and their scores separate. Saved Neumann data always use 8x padding.
+On Ada, build scripts/classical_batched.py --build --pad-factor 2 and add
+--cuda-batched to check and reference for the dealiased FP64 kernel.
 With JAX_PLATFORMS=cpu, run one process per socket on disjoint families.
 For remote M6 workers, use pack to save the last two reference frames, then run
 check and reference with --restart-dir and disjoint half-open --cases ranges.
@@ -64,9 +66,16 @@ parser.add_argument("--restart-dir", type=Path, help="Compact M6 restarts writte
 parser.add_argument("--cases", type=int, nargs=2, metavar=("START", "STOP"), help="M6 case range, excluding STOP")
 parser.add_argument("--n-ics", type=int, choices=(32, 1024), default=32)
 parser.add_argument("--reference-pad", type=int, choices=(2, 8), default=8)
+parser.add_argument("--cuda-batched", action="store_true", help="Run 2x M6 with the batched Ada kernel")
 parser.add_argument("--families", nargs="+", default=["stokes", "tanaka", "benjamin_feir", "jonswap_tma"],
                     choices=FAMILY_CONFIGS)
 args = parser.parse_args()
+if args.cuda_batched:
+    if args.stage not in ("check", "reference") or args.reference_pad != 2:
+        parser.error("--cuda-batched requires check/reference with --reference-pad 2")
+    if jax.default_backend() != "gpu":
+        parser.error("--cuda-batched requires an NVIDIA GPU")
+
 if args.stage == "pack" and not args.restart_dir:
     parser.error("pack requires --restart-dir")
 if args.restart_dir and args.stage not in ("pack", "check", "reference"):
@@ -159,8 +168,15 @@ for family in args.families:
             # projection. A 2048-point FFT resolves it without aliasing.
             params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=6,
                                            pad_factor=args.reference_pad, filter_fraction=cfg.filter_fraction)
-            fields = ti.rollout(state, times, params, save_gxi=False, substeps_per_interval=cfg.substeps,
-                                method="gl2_if", implicit_iterations=4, zero_mean_xi=True)
+            if args.cuda_batched:
+                from scripts.classical_batched import batched_rollout
+
+                a, b = batched_rollout(state.eta, state.xi, depth, times, substeps=cfg.substeps, order=6,
+                                       filter_fraction=cfg.filter_fraction, pad_factor=2)
+                fields = {"eta": a, "xi": b}
+            else:
+                fields = ti.rollout(state, times, params, save_gxi=False, substeps_per_interval=cfg.substeps,
+                                    method="gl2_if", implicit_iterations=4, zero_mean_xi=True)
             # Evaluate saved-frame Gxi one frame at a time: padding all 1001 frames together exhausts VRAM.
             def gxi(frame: tuple[jax.Array, jax.Array]) -> jax.Array:
                 value = dno_series_eval(*frame, params.k, params.depth, 6, pad_factor=8)
@@ -191,6 +207,22 @@ for family in args.families:
                             eta, xi, h[sl, None],
                         ))
                     result = {s: np.concatenate([w[s] for w in waves], axis=1) for s in FIELDS}
+                elif args.cuda_batched and args.stage == "reference":
+                    # Limit each kernel launch to 800 steps on the shared GPU. Keep the
+                    # original saved frame at each restart, including its 8x diagnostic.
+                    result = {s: np.empty((len(times), *eta.shape), dtype=np.float64) for s in FIELDS}
+                    for s in FIELDS:
+                        result[s][0] = old[s][-1]
+                    depth = jnp.asarray(h[sl])
+                    for offset in range(0, len(times) - 1, 10):
+                        state = ti.State(result["eta"][offset], result["xi"][offset])
+                        grid = jnp.asarray(times[offset:offset + 11])
+                        chunk = jax.device_get(reference(state, depth, grid))
+                        for s in FIELDS:
+                            result[s][offset + 1:offset + 11] = chunk[s][1:]
+                        if (offset + 10) % 100 == 0:
+                            print(f"{family} M6 cases {i}:{end} t={times[offset+10]:g} "
+                                  f"after {time.monotonic()-tic:.1f}s", flush=True)
                 else:
                     state = ti.State(jnp.asarray(eta), jnp.asarray(xi))
                     result = jax.device_get(reference(state, jnp.asarray(h[sl]), jnp.asarray(times)))

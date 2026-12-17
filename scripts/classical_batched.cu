@@ -1,6 +1,6 @@
 // Throughput FP64 classical CS-DNO rollout: one CTA integrates one simulation, all B simulations in one launch,
 // no grid barriers. Scheme: scripts/benchmark_surrogate_rhs.rollout_if_trial with carry_spectral, local_if, four
-// GL2 fixed-point iterations that each evaluate the full RHS at their own stages, the interleaved pad-1 M1-M6
+// GL2 fixed-point iterations that each evaluate the full RHS at their own stages, the interleaved M1-M6
 // recurrence (benchmark_classical.classical_hat, backend "interleaved") and the 2N Bernoulli grid.
 //
 // Every transform is a natural-order radix-4 Stockham 1024-point FFT over the CTA's 256 threads (one butterfly per
@@ -8,6 +8,7 @@
 // carries one real field of each stage, so the packed fields have similar magnitudes (packing unrelated fields lets
 // the larger one's roundoff swamp the smaller, which the high-order symbols then amplify at high k).
 // At pad 1 the projected power eta * P_m only loses its Nyquist mode, so P_2..P_M are formed without transforms.
+// At pad 2 the powers and recurrence products use the same two shifted grids as the Bernoulli term.
 // The 2048-point Bernoulli grid is its even and odd points: for spectra without the Nyquist mode, the odd points are
 // the 1024-point inverse of the spectrum times exp(i pi k / 1024), and the forward 2048 modes 0..511 are
 // E_k + exp(-i pi k / 1024) O_k. Physical fields are kept unnormalized (N times the field) in a per-simulation global
@@ -19,11 +20,17 @@ namespace ffi = xla::ffi;
 
 namespace {
 
+#ifndef DNO_PAD_FACTOR
+#define DNO_PAD_FACTOR 1
+#endif
+static_assert(DNO_PAD_FACTOR == 1 || DNO_PAD_FACTOR == 2);
+
 constexpr int N = 1024, H = 512, THREADS = 256, WARPS = THREADS / 32;
 constexpr int MAXORDER = 6, MAXPROD = 8, SCHED_STRIDE = 3 + 2 * MAXPROD, SCHED_SIZE = 1 + MAXORDER * SCHED_STRIDE;
 // Physical slots per stage: schedule()'s E, X, Q0..Q_{M-1}, P2..P_M, then the Bernoulli grid's eta_x (even, odd),
 // xi_x (odd; its even points are X) and G xi (even, odd).
-constexpr int EXE = 2 * MAXORDER + 1, EXO = EXE + 1, XXO = EXE + 2, GE = EXE + 3, GO = EXE + 4, SLOTS = EXE + 5;
+constexpr int EXE = 2 * MAXORDER + 1, EXO = EXE + 1, XXO = EXE + 2, GE = EXE + 3, GO = EXE + 4;
+constexpr int ODD = EXE + 5, SLOTS = ODD + (DNO_PAD_FACTOR - 1) * EXE;
 // Per-simulation workspace in doubles: slots [stage][slot][N], then complex v0 [field][H], cand, f and the rotated
 // stages rs, each [stage][field][H], then rot [tau][cos, sin / omega][H].
 constexpr size_t WORK = 2 * SLOTS * N + 2 * (2 + 4 + 4 + 4) * H + 3 * 2 * H;
@@ -219,6 +226,53 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
         inverse(ikr(0, 0), ikr(1, 0), EXE);
         inverse(ikrs(0, 0), ikrs(1, 0), EXO);
         inverse(ikrs(0, 1), ikrs(1, 1), XXO);
+#if DNO_PAD_FACTOR == 2
+        inverse([&](int m) { return cmul(rs[m], P.shift[m]); },
+                [&](int m) { return cmul(rs[2 * H + m], P.shift[m]); }, ODD);
+        inverse([&](int m) { return cmul(rmul(g0[m], rs[H + m]), P.shift[m]); },
+                [&](int m) { return cmul(rmul(g0[m], rs[3 * H + m]), P.shift[m]); }, ODD + 2);
+        // Average the even and dephased odd spectra to cancel aliases. Slot 1 is xi_x,
+        // whose odd samples already occupy XXO on the Bernoulli grid.
+        auto product = [&](int left, int right, double2 (&value)[2][2]) {
+            for (int phase = 0; phase < 2; ++phase) {
+                const int l = phase == 0 ? left : (left == 1 ? XXO : ODD + left);
+                const int r = phase == 0 ? right : (right == 1 ? XXO : ODD + right);
+                const double *l0 = slot(0, l), *r0 = slot(0, r), *l1 = slot(1, l), *r1 = slot(1, r);
+                const double2* z = forward([&](int n) { return make_double2(l0[n] * r0[n], l1[n] * r1[n]); });
+#pragma unroll
+                for (int q = 0; q < 2; ++q) {
+                    const int k = tid + THREADS * q;
+                    double2 v[2];
+                    split(z, k, v[0], v[1]);
+#pragma unroll
+                    for (int s = 0; s < 2; ++s) {
+                        if (phase == 0) value[s][q] = v[s];
+                        else {
+                            const double2 sh = make_double2(P.shift[k].x, -P.shift[k].y);
+                            value[s][q] = rmul(0.5, cadd(value[s][q], cmul(sh, v[s])));
+                        }
+                    }
+                }
+            }
+        };
+        auto expand = [&](int target) {
+            __syncthreads();
+            inverse([&](int m) { return sm.sa[m]; }, [&](int m) { return sm.sb[m]; }, target);
+            inverse([&](int m) { return cmul(sm.sa[m], P.shift[m]); },
+                    [&](int m) { return cmul(sm.sb[m], P.shift[m]); }, ODD + target);
+        };
+        for (int m = 2; m <= order; ++m) {
+            double2 value[2][2];
+            product(0, m == 2 ? 0 : order + m - 1, value);
+#pragma unroll
+            for (int q = 0; q < 2; ++q) {
+                const int k = tid + THREADS * q;
+                sm.sa[k] = rmul(0.5 / (N * N * m), value[0][q]);
+                sm.sb[k] = rmul(0.5 / (N * N * m), value[1][q]);
+            }
+            expand(order + m);
+        }
+#else
         // P_m = (eta P_{m-1} minus its Nyquist mode) / m.
         for (int m = 2; m <= order; ++m) {
             double y[2][4], part[2] = {0.0, 0.0};
@@ -249,6 +303,7 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
             }
             __syncthreads();
         }
+#endif
         for (int m = 1; m <= order; ++m) {
             const int* row = sm.sched + 1 + (m - 1) * SCHED_STRIDE;
             const int nsym = row[1];
@@ -256,17 +311,28 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
             double2 acc[2][2] = {};
             for (int j = 0; j < nsym; ++j) {
                 const int left = row[3 + 2 * j], right = row[4 + 2 * j];
+#if DNO_PAD_FACTOR == 2
+                double2 parts[2][2];
+                product(left, right, parts);
+#else
                 const double *l0 = slot(0, left), *r0 = slot(0, right), *l1 = slot(1, left), *r1 = slot(1, right);
                 const double2* z = forward([&](int n) { return make_double2(l0[n] * r0[n], l1[n] * r1[n]); });
+#endif
 #pragma unroll
                 for (int q = 0; q < 2; ++q) {
                     const int k = tid + THREADS * q;
                     const double t = sym[j * H + k];
+#if DNO_PAD_FACTOR == 1
                     double2 parts[2];
                     split(z, k, parts[0], parts[1]);
+#endif
 #pragma unroll
                     for (int s = 0; s < 2; ++s) {
+#if DNO_PAD_FACTOR == 2
+                        const double2 v = parts[s][q];
+#else
                         const double2 v = parts[s];
+#endif
                         acc[s][q] = j == 0 ? make_double2(acc[s][q].x - t * v.y, acc[s][q].y + t * v.x)
                                            : make_double2(acc[s][q].x + t * v.x, acc[s][q].y + t * v.y);
                     }
@@ -281,8 +347,12 @@ __global__ void __launch_bounds__(THREADS, 2) batched_kernel(Params P) {
                     sm.sa[tid + THREADS * q] = acc[0][q];
                     sm.sb[tid + THREADS * q] = acc[1][q];
                 }
+#if DNO_PAD_FACTOR == 2
+                expand(2 + m);
+#else
                 __syncthreads();
                 inverse([&](int m) { return sm.sa[m]; }, [&](int m) { return sm.sb[m]; }, 2 + m);
+#endif
             }
         }
         // G xi on the even and odd Bernoulli points, then xi_t's 2048-point modes 0..511.
