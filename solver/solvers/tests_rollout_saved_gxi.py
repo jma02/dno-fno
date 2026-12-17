@@ -111,6 +111,19 @@ def test_batched_first_order_matches_g0_g1_identity() -> None:
         np.testing.assert_allclose(actual, expected, atol=2e-13, rtol=2e-12)
 
 
+def test_double_padding_resolves_projected_m6_products() -> None:
+    nx = 64
+    x = 2.0 * jnp.pi * jnp.arange(nx) / nx
+    # Inputs lie in the state band. Higher powers reach and cross the Nyquist mode.
+    eta = jnp.stack((0.02 * jnp.cos(7 * x), 0.03 * jnp.cos(8 * x)))
+    xi = jnp.stack((0.03 * jnp.sin(8 * x), 0.02 * jnp.sin(7 * x)))
+    params = make_solver_params(nx, 2.0 * np.pi, jnp.asarray([0.1, 5.0])[:, None])
+    terms = partial(dno_series_eval, eta, xi, params.k, params.depth, 6, return_terms=True)
+    reference = terms(8)
+    np.testing.assert_allclose(terms(2), reference, atol=2e-14, rtol=2e-12)
+    assert np.max(np.abs(terms(1) - reference)) > 1e-6
+
+
 def main() -> None:
     test_saved_gxi_respects_rollout_lowpass()
     print("[PASS] saved gxi respects the rollout low-pass")
@@ -118,6 +131,8 @@ def main() -> None:
     print("[PASS] surrogate states and saved gxi match the classical predictor")
     test_batched_first_order_matches_g0_g1_identity()
     print("[PASS] batched first order matches the G0+G1 identity at three padding factors")
+    test_double_padding_resolves_projected_m6_products()
+    print("[PASS] double padding resolves all projected M6 products")
 
 
 if __name__ == "__main__":

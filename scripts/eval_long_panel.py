@@ -1,15 +1,19 @@
-"""Extend an s004 test panel to T=1000 with the projected FB384 EMA and FP64 pad-8 M6.
+"""Extend an s004 test panel to T=1000 with the projected FB384 EMA and FP64 M6.
 
 Run the model stage on an Ada GPU after scoring the same EMA at T=200.
 Use --n-ics 1024 for the expanded panel. Each trajectory starts at t=0 and must reproduce its saved errors
 through T=200. The score stage reuses the shared M6 archive. If it is missing, run
 check and then reference to extend M6 from the saved T=200 states.
+Use --reference-pad 2 for check, reference and score to keep the faster continuations
+and their scores separate. Saved Neumann data always use 8x padding.
+With JAX_PLATFORMS=cpu, run one process per socket on disjoint families.
 """
 import argparse
 import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
@@ -50,14 +54,16 @@ def snapshot(path: Path, **arrays: np.ndarray) -> None:
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("stage", choices=("check", "model", "reference", "score"))
 parser.add_argument("--n-ics", type=int, choices=(32, 1024), default=32)
+parser.add_argument("--reference-pad", type=int, choices=(2, 8), default=8)
 parser.add_argument("--families", nargs="+", default=["stokes", "tanaka", "benjamin_feir", "jonswap_tma"],
                     choices=FAMILY_CONFIGS)
 args = parser.parse_args()
 SHORT = ROOT / f"outputs/test_panel_s004_{args.n_ics}_T200"
 OUT = RUN / f"test_panel_s004_{args.n_ics}_T1000"
-REFERENCE = ROOT / "outputs" / OUT.name / "reference"
-BATCH = 128 if args.n_ics == 1024 else TAIL_BLOCK
-for folder in (OUT / "model", REFERENCE, OUT / "scores"):
+suffix = "_pad2" if args.reference_pad == 2 else ""
+REFERENCE = ROOT / "outputs" / OUT.name / f"reference{suffix}"
+SCORES = OUT / f"scores{suffix}"
+for folder in (OUT / "model", REFERENCE, SCORES):
     folder.mkdir(parents=True, exist_ok=True)
 
 if args.stage == "model":
@@ -110,10 +116,19 @@ for family in args.families:
                      eta=np.stack(eta, axis=1), xi=np.stack(xi, axis=1))
 
     if args.stage in ("check", "reference"):
+        cpu = jax.default_backend() == "cpu"
+        batch = 256 if args.reference_pad == 2 else 128
+        if cpu:
+            batch = 32
+        elif args.n_ics == 32:
+            batch = TAIL_BLOCK
+
         @jax.jit
         def reference(state: ti.State, depth: jax.Array, times: jax.Array) -> dict[str, jax.Array]:
+            # Each binary product has bandwidth at most 2*511 before the next
+            # projection. A 2048-point FFT resolves it without aliasing.
             params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=6,
-                                           pad_factor=8, filter_fraction=cfg.filter_fraction)
+                                           pad_factor=args.reference_pad, filter_fraction=cfg.filter_fraction)
             fields = ti.rollout(state, times, params, save_gxi=False, substeps_per_interval=cfg.substeps,
                                 method="gl2_if", implicit_iterations=4, zero_mean_xi=True)
             # Evaluate saved-frame Gxi one frame at a time: padding all 1001 frames together exhausts VRAM.
@@ -123,20 +138,30 @@ for family in args.families:
 
             return {**fields, "gxi": jax.lax.map(gxi, (fields["eta"], fields["xi"]))}
 
-        for i in range(0, len(h), BATCH):
-            sl = slice(i, i+BATCH)
-            paths = [REFERENCE / f"{family}_tail_{j:02d}.npz" for j in range(i, i+BATCH, TAIL_BLOCK)]
+        for i in range(0, len(h), batch):
+            sl = slice(i, i+batch)
+            paths = [REFERENCE / f"{family}_tail_{j:02d}.npz" for j in range(i, i+batch, TAIL_BLOCK)]
             if args.stage == "check" or not all(path.exists() for path in paths):
                 tic = time.monotonic()
                 old = {s: short[f"truth_{s}"][-2:, sl] for s in FIELDS}
                 start = -2 if args.stage == "check" else -1
                 times = t[-2:] if args.stage == "check" else TIMES[len(t)-1:]
-                state = ti.State(jnp.asarray(old["eta"][start]), jnp.asarray(old["xi"][start]))
-                values = reference(state, jnp.asarray(h[sl]), jnp.asarray(times))
-                result = {s: np.asarray(values[s]) for s in FIELDS}
+                eta, xi = old["eta"][start], old["xi"][start]
+                if cpu:
+                    # Independent single-wave solves avoid batched CPU FFT contention.
+                    with ThreadPoolExecutor(max_workers=batch) as pool:
+                        waves = list(pool.map(
+                            partial(reference, times=jnp.asarray(times)),
+                            (ti.State(e[None], x[None]) for e, x in zip(eta, xi, strict=True)),
+                            h[sl, None],
+                        ))
+                    result = {s: np.concatenate([w[s] for w in waves], axis=1) for s in FIELDS}
+                else:
+                    state = ti.State(jnp.asarray(eta), jnp.asarray(xi))
+                    result = jax.device_get(reference(state, jnp.asarray(h[sl]), jnp.asarray(times)))
                 if args.stage == "check":
                     delta = {s: float(np.max(rel_l2(result[s][-1], old[s][-1]))) for s in FIELDS}
-                    print(f"{family} M6 restart at t={t[-2]:g}, cases {i}:{i+BATCH}: max relative "
+                    print(f"{family} M6 restart at t={t[-2]:g}, cases {i}:{i+batch}: max relative "
                           f"differences at T=200 {delta}", flush=True)
                     if not all(v < 1e-8 for v in delta.values()):
                         raise ValueError("M6 restart does not reproduce the saved interval within 1e-8")
@@ -144,7 +169,7 @@ for family in args.families:
                     for block, path in enumerate(paths):
                         columns = slice(block * TAIL_BLOCK, (block + 1) * TAIL_BLOCK)
                         snapshot(path, **{s: result[s][1:, columns] for s in FIELDS})
-                    print(f"{family} M6 T=1000 cases {i}:{i+BATCH} saved; {time.monotonic()-tic:.1f}s", flush=True)
+                    print(f"{family} M6 T=1000 cases {i}:{i+batch} saved in {time.monotonic()-tic:.1f}s", flush=True)
     if args.stage == "score":
         errors = np.empty((len(TIMES), len(ids)))
         truth_ok = np.empty_like(errors, dtype=bool)
@@ -180,5 +205,5 @@ for family in args.families:
         record = dict(family=family, simulation_ids=ids.tolist(), horizons=stats,
                       first_reference_invalid_t=[float(TIMES[np.argmax(~a)]) if not a.all() else None for a in truth_ok.T],
                       first_model_invalid_t=[float(TIMES[np.argmax(~a)]) if not a.all() else None for a in model_ok.T])
-        (OUT / "scores" / f"{family}.json").write_text(json.dumps(record, indent=1, allow_nan=False) + "\n")
+        (SCORES / f"{family}.json").write_text(json.dumps(record, indent=1, allow_nan=False) + "\n")
         print(f"{family} T=1000: { {k:v for k,v in stats['1000'].items() if k != 'eta_errors'} }", flush=True)
