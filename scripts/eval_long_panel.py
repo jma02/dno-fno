@@ -1,7 +1,7 @@
-"""Extend the 32-case s004 test panel to T=1000 with the projected FB384 EMA and FP64 pad-8 M6.
+"""Extend an s004 test panel to T=1000 with the projected FB384 EMA and FP64 pad-8 M6.
 
-Run the model stage on an Ada GPU after scoring the same EMA on the original 32 cases
-per family at T=200. Each trajectory starts at t=0 and must reproduce its saved errors
+Run the model stage on an Ada GPU after scoring the same EMA at T=200.
+Use --n-ics 1024 for the expanded panel. Each trajectory starts at t=0 and must reproduce its saved errors
 through T=200. The score stage reuses the shared M6 archive. If it is missing, run
 check and then reference to extend M6 from the saved T=200 states.
 """
@@ -31,11 +31,9 @@ from solver.solvers.dno_series_jax import dno_series_eval  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 RUN = ROOT / "outputs/fb384_projected/epoch10/activation_precision"
-OUT = RUN / "test_panel_s004_32_T1000"
-REFERENCE = ROOT / "outputs/test_panel_s004_32_T1000/reference"
-SHORT = ROOT / "outputs/test_panel_s004_32_T200"
 TIMES = np.arange(1251, dtype=np.float64) * 0.8
-BATCH = 16
+MODEL_BLOCK = 32
+TAIL_BLOCK = 16
 FIELDS = ("eta", "xi", "gxi")
 
 
@@ -51,8 +49,14 @@ def snapshot(path: Path, **arrays: np.ndarray) -> None:
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("stage", choices=("check", "model", "reference", "score"))
-parser.add_argument("--families", nargs="+", default=list(FAMILY_CONFIGS), choices=FAMILY_CONFIGS)
+parser.add_argument("--n-ics", type=int, choices=(32, 1024), default=32)
+parser.add_argument("--families", nargs="+", default=["stokes", "tanaka", "benjamin_feir", "jonswap_tma"],
+                    choices=FAMILY_CONFIGS)
 args = parser.parse_args()
+SHORT = ROOT / f"outputs/test_panel_s004_{args.n_ics}_T200"
+OUT = RUN / f"test_panel_s004_{args.n_ics}_T1000"
+REFERENCE = ROOT / "outputs" / OUT.name / "reference"
+BATCH = 128 if args.n_ics == 1024 else TAIL_BLOCK
 for folder in (OUT / "model", REFERENCE, OUT / "scores"):
     folder.mkdir(parents=True, exist_ok=True)
 
@@ -63,13 +67,18 @@ if args.stage == "model":
 for family in args.families:
     cfg = FAMILY_CONFIGS[family]
     with np.load(SHORT / f"{family}_trajs.npz") as archive:
-        short = {k: archive[k] for k in ("times", "depths", "simulation_ids", *(f"truth_{s}" for s in FIELDS))}
+        fields = ("eta", "xi") if args.stage == "model" else FIELDS
+        short = {k: archive[k] for k in ("times", "depths", "simulation_ids")}
+        for field in fields:
+            key = f"truth_{field}"
+            short[key] = archive[key][-2:].copy() if args.stage in ("check", "reference") else archive[key]
     t, h, ids = short["times"], short["depths"], short["simulation_ids"]
     np.testing.assert_array_equal(t, TIMES[:len(t)])
-    model_path = OUT / "model" / f"{family}_trajs.npz"
-    truth_path = REFERENCE / f"{family}_trajs.npz"
+    np.testing.assert_equal(len(ids), args.n_ics)
+    model_paths = {i: OUT / "model" / (f"{family}_trajs.npz" if len(ids) == MODEL_BLOCK else f"{family}_{i:04d}.npz")
+                   for i in range(0, len(ids), MODEL_BLOCK)}
 
-    if args.stage == "model" and not model_path.exists():
+    if args.stage == "model":
         @jax.jit
         def predict(state: ti.State, depth: jax.Array) -> tuple[jax.Array, jax.Array]:
             params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=1,
@@ -82,21 +91,25 @@ for family in args.families:
 
         with np.load(RUN / SHORT.name / f"{family}_histories.npz") as cache:
             previous = cache[f"{family}_ema"]
-        eta, xi = [], []
-        for i, sim_id in enumerate(ids):
-            tic = time.monotonic()
-            state = ti.State(*(jnp.asarray(short[f"truth_{s}"][0, i:i+1]) for s in ("eta", "xi")))
-            e, x = map(np.asarray, predict(state, jnp.asarray(h[i:i+1])))
-            np.testing.assert_array_equal(rel_l2(e[:len(t)], short["truth_eta"][:, i]), previous[:, i])
-            eta.append(e)
-            xi.append(x)
-            ok = np.isfinite(e).all() and np.isfinite(x).all() and (e + h[i] > 0).all()
-            print(f"{family} model {i+1}/{len(ids)} id={sim_id}: T=200 prefix exact; "
-                  f"T=1000 finite and positive depth={ok}; {time.monotonic()-tic:.1f}s", flush=True)
-        snapshot(model_path, times=TIMES, depths=h, simulation_ids=ids,
-                 eta=np.stack(eta, axis=1), xi=np.stack(xi, axis=1))
+        for start, model_path in model_paths.items():
+            if model_path.exists():
+                continue
+            sl = slice(start, start + MODEL_BLOCK)
+            eta, xi = [], []
+            for i in range(start, start + MODEL_BLOCK):
+                tic = time.monotonic()
+                state = ti.State(*(jnp.asarray(short[f"truth_{s}"][0, i:i+1]) for s in ("eta", "xi")))
+                e, x = map(np.asarray, predict(state, jnp.asarray(h[i:i+1])))
+                np.testing.assert_array_equal(rel_l2(e[:len(t)], short["truth_eta"][:, i]), previous[:, i])
+                eta.append(e)
+                xi.append(x)
+                ok = np.isfinite(e).all() and np.isfinite(x).all() and (e + h[i] > 0).all()
+                print(f"{family} model {i+1}/{len(ids)} id={ids[i]}: T=200 prefix exact, "
+                      f"T=1000 finite and positive depth={ok}, {time.monotonic()-tic:.1f}s", flush=True)
+            snapshot(model_path, times=TIMES, depths=h[sl], simulation_ids=ids[sl],
+                     eta=np.stack(eta, axis=1), xi=np.stack(xi, axis=1))
 
-    if args.stage in ("check", "reference") and not truth_path.exists():
+    if args.stage in ("check", "reference"):
         @jax.jit
         def reference(state: ti.State, depth: jax.Array, times: jax.Array) -> dict[str, jax.Array]:
             params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=6,
@@ -110,13 +123,12 @@ for family in args.families:
 
             return {**fields, "gxi": jax.lax.map(gxi, (fields["eta"], fields["xi"]))}
 
-        chunks = []
         for i in range(0, len(h), BATCH):
             sl = slice(i, i+BATCH)
-            path = REFERENCE / f"{family}_tail_{i:02d}.npz"
-            if args.stage == "check" or not path.exists():
+            paths = [REFERENCE / f"{family}_tail_{j:02d}.npz" for j in range(i, i+BATCH, TAIL_BLOCK)]
+            if args.stage == "check" or not all(path.exists() for path in paths):
                 tic = time.monotonic()
-                old = {s: short[f"truth_{s}"][:, sl] for s in FIELDS}
+                old = {s: short[f"truth_{s}"][-2:, sl] for s in FIELDS}
                 start = -2 if args.stage == "check" else -1
                 times = t[-2:] if args.stage == "check" else TIMES[len(t)-1:]
                 state = ti.State(jnp.asarray(old["eta"][start]), jnp.asarray(old["xi"][start]))
@@ -129,33 +141,33 @@ for family in args.families:
                     if not all(v < 1e-8 for v in delta.values()):
                         raise ValueError("M6 restart does not reproduce the saved interval within 1e-8")
                 else:
-                    snapshot(path, **{s: result[s][1:] for s in FIELDS})
+                    for block, path in enumerate(paths):
+                        columns = slice(block * TAIL_BLOCK, (block + 1) * TAIL_BLOCK)
+                        snapshot(path, **{s: result[s][1:, columns] for s in FIELDS})
                     print(f"{family} M6 T=1000 cases {i}:{i+BATCH} saved; {time.monotonic()-tic:.1f}s", flush=True)
-            chunks.append(path)
-        if args.stage == "reference":
-            extended = {}
-            for s in FIELDS:
-                blocks = []
-                for path in chunks:
-                    with np.load(path) as part:
-                        blocks.append(part[s])
-                extended[f"truth_{s}"] = np.concatenate((short[f"truth_{s}"], np.concatenate(blocks, axis=1)))
-            snapshot(truth_path, times=TIMES, depths=h, simulation_ids=ids, **extended)
-
     if args.stage == "score":
-        with np.load(truth_path) as truth, np.load(model_path) as model:
-            for z in (model, truth):
-                np.testing.assert_array_equal(z["simulation_ids"], ids)
-                np.testing.assert_array_equal(z["times"], TIMES)
-            eta, xi, q = (truth[f"truth_{s}"] for s in FIELDS)
-            pred, pred_xi = model["eta"], model["xi"]
-        with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
-            energy = (np.pi / 1024) * np.sum(eta**2 + xi * q, axis=-1)
-            drift = np.abs(energy - energy[:1]) / (np.abs(energy[:1]) + 1e-12)
-            truth_ok = (np.isfinite(eta).all(-1) & np.isfinite(xi).all(-1) & np.isfinite(q).all(-1)
-                        & ((eta + h[:, None]).min(-1) > 0) & (drift <= TRUTH_DRIFT_TOL))
-            model_ok = np.isfinite(pred).all(-1) & np.isfinite(pred_xi).all(-1) & ((pred + h[:, None]).min(-1) > 0)
-            errors = rel_l2(pred, eta)
+        errors = np.empty((len(TIMES), len(ids)))
+        truth_ok = np.empty_like(errors, dtype=bool)
+        model_ok = np.empty_like(truth_ok)
+        for start, model_path in model_paths.items():
+            sl = slice(start, start + MODEL_BLOCK)
+            with np.load(model_path) as model:
+                np.testing.assert_array_equal(model["simulation_ids"], ids[sl])
+                np.testing.assert_array_equal(model["times"], TIMES)
+                pred, pred_xi = model["eta"], model["xi"]
+            tails = []
+            for i in range(start, start + MODEL_BLOCK, TAIL_BLOCK):
+                with np.load(REFERENCE / f"{family}_tail_{i:02d}.npz") as part:
+                    tails.append({s: part[s] for s in FIELDS})
+            eta, xi, q = (np.concatenate((short[f"truth_{s}"][:, sl],
+                                         np.concatenate([a[s] for a in tails], axis=1))) for s in FIELDS)
+            with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+                energy = (np.pi / 1024) * np.sum(eta**2 + xi * q, axis=-1)
+                drift = np.abs(energy - energy[:1]) / (np.abs(energy[:1]) + 1e-12)
+                truth_ok[:, sl] = (np.isfinite(eta).all(-1) & np.isfinite(xi).all(-1) & np.isfinite(q).all(-1)
+                                   & (eta.min(-1) > -h[sl]) & (drift <= TRUTH_DRIFT_TOL))
+                model_ok[:, sl] = np.isfinite(pred).all(-1) & np.isfinite(pred_xi).all(-1) & (pred.min(-1) > -h[sl])
+                errors[:, sl] = rel_l2(pred, eta)
         truth_ok, model_ok = (np.logical_and.accumulate(a, axis=0) for a in (truth_ok, model_ok))
         stats = {}
         for j in (250, 500, 750, 1000, 1250):
