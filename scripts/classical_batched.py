@@ -124,6 +124,7 @@ if __name__ == "__main__":
         build(args.pad_factor)
     if args.check_lagged:
         from scripts.benchmark_classical import classical_hat
+        from scripts.classical_lagged import lagged_rollout
         from scripts.classical_optimized import optimized_rollout
 
         jax.config.update("jax_enable_x64", True)
@@ -135,6 +136,10 @@ if __name__ == "__main__":
         for order in range(1, 6):
             actual = batched_rollout(eta0, xi0, depth, times, substeps=20, order=order,
                                      filter_fraction=0.25, lagged=True)
+            portable = lagged_rollout(eta0, xi0, depth, times, substeps=20, order=order)
+            for name, field, baseline in zip(("eta", "xi"), portable, actual, strict=True):
+                error = relative(np.asarray(field), np.asarray(baseline))
+                np.testing.assert_array_less(error, 1e-11, err_msg=f"Portable M{order} {name}")
             for i in range(len(depth)):
                 params = ti.make_solver_params(NX, 2 * np.pi, depth[i:i + 1, None], dno_order=order,
                                                pad_factor=1, filter_fraction=0.25)

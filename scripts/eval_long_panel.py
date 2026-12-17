@@ -11,6 +11,8 @@ On Ada, build scripts/classical_batched.py --build --pad-factor 2 and add
 For an unpadded classical comparison, build scripts/classical_batched.py --build
 and pass --order 1 through --order 5 to model and score. Each order has its own
 output directory and reuses the shared M6 reference.
+The score stage also reads the six FP64 frames and full validity history
+produced by scripts.classical_lagged on ROCm.
 With JAX_PLATFORMS=cpu, run one process per socket on disjoint families.
 For remote M6 workers, use pack to save the last two reference frames, then run
 check and reference with --restart-dir and disjoint half-open --cases ranges.
@@ -287,15 +289,24 @@ for family in args.families:
                     print(f"{family} M6 T=1000 cases {i}:{end} ({len(sl)} waves) saved in "
                           f"{time.monotonic()-tic:.1f}s", flush=True)
     if args.stage == "score":
-        errors = np.empty((len(TIMES), len(ids)))
-        truth_ok = np.empty_like(errors, dtype=bool)
+        horizons = (250, 500, 750, 1000, 1250)
+        errors = np.empty((len(horizons), len(ids)))
+        truth_ok = np.empty((len(TIMES), len(ids)), dtype=bool)
         model_ok = np.empty_like(truth_ok)
         for start, model_path in model_paths.items():
             sl = slice(start, start + MODEL_BLOCK)
             with np.load(model_path) as model:
                 np.testing.assert_array_equal(model["simulation_ids"], ids[sl])
-                np.testing.assert_array_equal(model["times"], TIMES)
+                compact = "valid" in model
+                np.testing.assert_array_equal(model["times"], TIMES[::250] if compact else TIMES)
                 pred, pred_xi = model["eta"], model["xi"]
+                valid = np.isfinite(pred).all(-1) & np.isfinite(pred_xi).all(-1) & (pred.min(-1) > -h[sl])
+                if compact:
+                    model_ok[:, sl] = model["valid"]
+                    np.testing.assert_array_equal(model_ok[::250, sl], valid)
+                else:
+                    model_ok[:, sl] = valid
+                    pred = pred[::250]
             tails = []
             for i in range(start, start + MODEL_BLOCK, TAIL_BLOCK):
                 with np.load(REFERENCE / f"{family}_tail_{i:02d}.npz") as part:
@@ -307,17 +318,16 @@ for family in args.families:
                 drift = np.abs(energy - energy[:1]) / (np.abs(energy[:1]) + 1e-12)
                 truth_ok[:, sl] = (np.isfinite(eta).all(-1) & np.isfinite(xi).all(-1) & np.isfinite(q).all(-1)
                                    & (eta.min(-1) > -h[sl]) & (drift <= TRUTH_DRIFT_TOL))
-                model_ok[:, sl] = np.isfinite(pred).all(-1) & np.isfinite(pred_xi).all(-1) & (pred.min(-1) > -h[sl])
-                errors[:, sl] = rel_l2(pred, eta)
+                errors[:, sl] = rel_l2(pred[1:], eta[250::250])
         truth_ok, model_ok = (np.logical_and.accumulate(a, axis=0) for a in (truth_ok, model_ok))
         stats = {}
-        for j in (250, 500, 750, 1000, 1250):
-            keep = truth_ok[j] & model_ok[j] & np.isfinite(errors[j])
-            e = errors[j, keep]
+        for j, error in zip(horizons, errors, strict=True):
+            keep = truth_ok[j] & model_ok[j] & np.isfinite(error)
+            e = error[keep]
             stats[str(int(TIMES[j]))] = dict(reference_valid=int(truth_ok[j].sum()), model_valid=int(model_ok[j].sum()),
                                              scored=int(keep.sum()), mean=float(e.mean()) if e.size else None,
                                              median=float(np.median(e)) if e.size else None,
-                                             eta_errors=[float(v) if ok else None for v, ok in zip(errors[j], keep, strict=True)])
+                                             eta_errors=[float(v) if ok else None for v, ok in zip(error, keep, strict=True)])
         record = dict(family=family, simulation_ids=ids.tolist(), horizons=stats,
                       first_reference_invalid_t=[float(TIMES[np.argmax(~a)]) if not a.all() else None for a in truth_ok.T],
                       first_model_invalid_t=[float(TIMES[np.argmax(~a)]) if not a.all() else None for a in model_ok.T])
