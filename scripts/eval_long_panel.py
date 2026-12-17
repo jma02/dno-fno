@@ -148,12 +148,14 @@ for family in args.families:
                 times = t[-2:] if args.stage == "check" else TIMES[len(t)-1:]
                 eta, xi = old["eta"][start], old["xi"][start]
                 if cpu:
-                    # Independent single-wave solves avoid batched CPU FFT contention.
+                    # Keep one solve per worker even when JAX dispatches asynchronously.
+                    grid = jnp.asarray(times)
                     with ThreadPoolExecutor(max_workers=batch) as pool:
                         waves = list(pool.map(
-                            partial(reference, times=jnp.asarray(times)),
-                            (ti.State(e[None], x[None]) for e, x in zip(eta, xi, strict=True)),
-                            h[sl, None],
+                            lambda e, x, depth: jax.block_until_ready(
+                                reference(ti.State(e[None], x[None]), depth, grid)
+                            ),
+                            eta, xi, h[sl, None],
                         ))
                     result = {s: np.concatenate([w[s] for w in waves], axis=1) for s in FIELDS}
                 else:
