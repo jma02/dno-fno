@@ -105,6 +105,36 @@ for family in stokes tanaka benjamin_feir jonswap_tma; do
 done
 ```
 
+### Extending M6 to T=1000
+
+For a remote worker, extract the last two saved frames of each T=200
+reference on the source machine. Copy only the restart directory and
+the solver environment to the worker.
+
+```bash
+panel=(--n-ics 1024 --reference-pad 2 --restart-dir outputs/restarts)
+uv run --no-sync python scripts/eval_long_panel.py pack "${panel[@]}" --families benjamin_feir jonswap_tma
+```
+
+Assign each process one GPU and a disjoint half-open case range aligned
+to 16 cases. For example, on ROCm with the image described below,
+
+```bash
+export ROCR_VISIBLE_DEVICES=0 JAX_PLATFORMS=rocm
+panel=(--n-ics 1024 --reference-pad 2 --restart-dir outputs/restarts)
+for stage in check reference; do
+  python scripts/eval_long_panel.py "$stage" "${panel[@]}" --families benjamin_feir --cases 0 224 || exit 1
+done
+```
+
+The check replays the final interval from 199.2 to 200. Reference
+generation starts at the saved state at 200, uses 2× padding for M6
+steps and 8× for saved Neumann data, and preserves existing blocks.
+Return the completed files under
+`outputs/test_panel_s004_1024_T1000/reference_pad2` to the source machine.
+Run `score` there with `--n-ics 1024 --reference-pad 2` after both the
+model and reference finish. The model stage requires the Ada kernel.
+
 ## Projected FB384 ablations
 
 Run these queues on separate GPUs. Each arm starts from scratch with the

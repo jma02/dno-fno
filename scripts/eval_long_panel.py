@@ -7,6 +7,8 @@ check and then reference to extend M6 from the saved T=200 states.
 Use --reference-pad 2 for check, reference and score to keep the faster continuations
 and their scores separate. Saved Neumann data always use 8x padding.
 With JAX_PLATFORMS=cpu, run one process per socket on disjoint families.
+For remote M6 workers, use pack to save the last two reference frames, then run
+check and reference with --restart-dir and disjoint half-open --cases ranges.
 """
 import argparse
 import json
@@ -14,8 +16,10 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 os.environ.setdefault("JAX_PLATFORMS", "cuda")
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
@@ -26,16 +30,14 @@ import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 
-from scripts.benchmark_classical import classical_hat  # noqa: E402
-from scripts.classical_optimized import hero_network, optimized_rollout, pad_trunk  # noqa: E402
 from solver.evals.eval_suite import FAMILY_CONFIGS, TRUTH_DRIFT_TOL  # noqa: E402
-from solver.evals.model_rollout import load_run  # noqa: E402
 from solver.solvers import time_integrator as ti  # noqa: E402
 from solver.solvers.dno_series_jax import dno_series_eval  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 RUN = ROOT / "outputs/fb384_projected/epoch10/activation_precision"
 TIMES = np.arange(1251, dtype=np.float64) * 0.8
+RESTART = 250
 MODEL_BLOCK = 32
 TAIL_BLOCK = 16
 FIELDS = ("eta", "xi", "gxi")
@@ -45,19 +47,34 @@ def rel_l2(actual: np.ndarray, reference: np.ndarray) -> np.ndarray:
     return np.linalg.norm(actual - reference, axis=-1) / np.linalg.norm(reference, axis=-1)
 
 
-def snapshot(path: Path, **arrays: np.ndarray) -> None:
-    temp = path.with_suffix(".tmp.npz")
-    np.savez(temp, allow_pickle=False, **arrays)
-    temp.replace(path)
+def snapshot(path: Path, *, keep_existing: bool = False, **arrays: np.ndarray) -> None:
+    with TemporaryDirectory(dir=path.parent) as folder:
+        temp = Path(folder) / path.name
+        np.savez(temp, allow_pickle=False, **arrays)
+        if keep_existing:
+            with suppress(FileExistsError):
+                os.link(temp, path)
+        else:
+            temp.replace(path)
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("stage", choices=("check", "model", "reference", "score"))
+parser.add_argument("stage", choices=("pack", "check", "model", "reference", "score"))
+parser.add_argument("--restart-dir", type=Path, help="Compact M6 restarts written by pack or read by check/reference")
+parser.add_argument("--cases", type=int, nargs=2, metavar=("START", "STOP"), help="M6 case range, excluding STOP")
 parser.add_argument("--n-ics", type=int, choices=(32, 1024), default=32)
 parser.add_argument("--reference-pad", type=int, choices=(2, 8), default=8)
 parser.add_argument("--families", nargs="+", default=["stokes", "tanaka", "benjamin_feir", "jonswap_tma"],
                     choices=FAMILY_CONFIGS)
 args = parser.parse_args()
+if args.stage == "pack" and not args.restart_dir:
+    parser.error("pack requires --restart-dir")
+if args.restart_dir and args.stage not in ("pack", "check", "reference"):
+    parser.error("compact restarts are only for M6 generation")
+first, stop = args.cases or (0, args.n_ics)
+if args.cases and (args.stage not in ("check", "reference") or not 0 <= first < stop <= args.n_ics
+                   or first % TAIL_BLOCK or stop % TAIL_BLOCK):
+    parser.error("--cases requires check/reference and an in-range interval aligned to 16 cases")
 SHORT = ROOT / f"outputs/test_panel_s004_{args.n_ics}_T200"
 OUT = RUN / f"test_panel_s004_{args.n_ics}_T1000"
 suffix = "_pad2" if args.reference_pad == 2 else ""
@@ -67,24 +84,37 @@ for folder in (OUT / "model", REFERENCE, SCORES):
     folder.mkdir(parents=True, exist_ok=True)
 
 if args.stage == "model":
+    from scripts.classical_optimized import pad_trunk
+    from solver.evals.model_rollout import load_run
+
     hero = pad_trunk(load_run(RUN, checkpoint="weight_ema"))
     print(f"Scoring {RUN} EMA epoch {hero.epoch}", flush=True)
 
 for family in args.families:
     cfg = FAMILY_CONFIGS[family]
-    with np.load(SHORT / f"{family}_trajs.npz") as archive:
+    compact = args.restart_dir and args.stage != "pack"
+    source = args.restart_dir / f"{family}_restart.npz" if compact else SHORT / f"{family}_trajs.npz"
+    with np.load(source) as archive:
         fields = ("eta", "xi") if args.stage == "model" else FIELDS
         short = {k: archive[k] for k in ("times", "depths", "simulation_ids")}
         for field in fields:
             key = f"truth_{field}"
-            short[key] = archive[key][-2:].copy() if args.stage in ("check", "reference") else archive[key]
+            short[key] = archive[key][-2:].copy() if args.stage in ("pack", "check", "reference") else archive[key]
     t, h, ids = short["times"], short["depths"], short["simulation_ids"]
-    np.testing.assert_array_equal(t, TIMES[:len(t)])
+    np.testing.assert_array_equal(t, TIMES[RESTART-1:RESTART+1] if compact else TIMES[:RESTART+1])
     np.testing.assert_equal(len(ids), args.n_ics)
+    if args.stage == "pack":
+        args.restart_dir.mkdir(parents=True, exist_ok=True)
+        short["times"] = t[-2:]
+        snapshot(args.restart_dir / f"{family}_restart.npz", **short)
+        continue
     model_paths = {i: OUT / "model" / (f"{family}_trajs.npz" if len(ids) == MODEL_BLOCK else f"{family}_{i:04d}.npz")
                    for i in range(0, len(ids), MODEL_BLOCK)}
 
     if args.stage == "model":
+        from scripts.benchmark_classical import classical_hat
+        from scripts.classical_optimized import hero_network, optimized_rollout
+
         @jax.jit
         def predict(state: ti.State, depth: jax.Array) -> tuple[jax.Array, jax.Array]:
             params = ti.make_solver_params(1024, 2 * np.pi, depth[:, None], dno_order=1,
@@ -138,14 +168,17 @@ for family in args.families:
 
             return {**fields, "gxi": jax.lax.map(gxi, (fields["eta"], fields["xi"]))}
 
-        for i in range(0, len(h), batch):
-            sl = slice(i, i+batch)
-            paths = [REFERENCE / f"{family}_tail_{j:02d}.npz" for j in range(i, i+batch, TAIL_BLOCK)]
-            if args.stage == "check" or not all(path.exists() for path in paths):
+        for i in range(first, stop, batch):
+            end = min(i + batch, stop)
+            paths = {j: REFERENCE / f"{family}_tail_{j:02d}.npz" for j in range(i, end, TAIL_BLOCK)}
+            if args.stage == "reference":
+                paths = {j: path for j, path in paths.items() if not path.exists()}
+            if paths:
+                sl = np.concatenate([np.arange(j, j + TAIL_BLOCK) for j in paths])
                 tic = time.monotonic()
                 old = {s: short[f"truth_{s}"][-2:, sl] for s in FIELDS}
                 start = -2 if args.stage == "check" else -1
-                times = t[-2:] if args.stage == "check" else TIMES[len(t)-1:]
+                times = t[-2:] if args.stage == "check" else TIMES[RESTART:]
                 eta, xi = old["eta"][start], old["xi"][start]
                 if cpu:
                     # Keep one solve per worker even when JAX dispatches asynchronously.
@@ -163,15 +196,16 @@ for family in args.families:
                     result = jax.device_get(reference(state, jnp.asarray(h[sl]), jnp.asarray(times)))
                 if args.stage == "check":
                     delta = {s: float(np.max(rel_l2(result[s][-1], old[s][-1]))) for s in FIELDS}
-                    print(f"{family} M6 restart at t={t[-2]:g}, cases {i}:{i+batch}: max relative "
+                    print(f"{family} M6 restart at t={t[-2]:g}, cases {i}:{end}: max relative "
                           f"differences at T=200 {delta}", flush=True)
                     if not all(v < 1e-8 for v in delta.values()):
                         raise ValueError("M6 restart does not reproduce the saved interval within 1e-8")
                 else:
-                    for block, path in enumerate(paths):
+                    for block, path in enumerate(paths.values()):
                         columns = slice(block * TAIL_BLOCK, (block + 1) * TAIL_BLOCK)
-                        snapshot(path, **{s: result[s][1:, columns] for s in FIELDS})
-                    print(f"{family} M6 T=1000 cases {i}:{i+batch} saved in {time.monotonic()-tic:.1f}s", flush=True)
+                        snapshot(path, keep_existing=True, **{s: result[s][1:, columns] for s in FIELDS})
+                    print(f"{family} M6 T=1000 cases {i}:{end} ({len(sl)} waves) saved in "
+                          f"{time.monotonic()-tic:.1f}s", flush=True)
     if args.stage == "score":
         errors = np.empty((len(TIMES), len(ids)))
         truth_ok = np.empty_like(errors, dtype=bool)
