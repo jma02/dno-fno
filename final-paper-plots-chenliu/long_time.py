@@ -19,14 +19,7 @@ from style import BLUE, DATA, FAMILIES, GRAY, GREEN, OUT, RED, WIDTH, panel_titl
 
 PANEL = PROJECTED_RUN / "test_panel_s004_1024_T1000"
 FOLLOW = PANEL / "continuations"
-METHODS = ("M1", "M2", "M3", "M4", "M5", "model")
-
-
-def finite_frames(path: Path, indices: np.ndarray, offset: int) -> np.ndarray:
-    """Last saved index with both fields finite. Ignore depth and the energy cutoff."""
-    with np.load(path) as f:
-        ok = np.isfinite(f["eta"][:, indices]).all(-1) & np.isfinite(f["xi"][:, indices]).all(-1)
-    return offset + np.logical_and.accumulate(ok, axis=0).sum(axis=0) - 1
+CS_ORDERS = ("M1", "M2", "M3", "M4", "M5", "M6")
 
 
 def collect_fields() -> None:
@@ -35,7 +28,11 @@ def collect_fields() -> None:
     for family, _ in FAMILIES:
         score = json.loads((PANEL / "scores_pad2" / f"{family}.json").read_text())
         ids = score["simulation_ids"]
+        with np.load(DATA / "test_panel_s004_1024_T200" / f"{family}_trajs.npz") as short:
+            np.testing.assert_array_equal(short["simulation_ids"], ids)
+            depths = short["depths"]
         model, m6 = np.full((2, len(ids)), 1250, dtype=int)
+        m6_survived = np.ones(len(ids), dtype=bool)
         for ends, key, size in ((model, "model", 32), (m6, "reference", 16)):
             flagged = np.isfinite(np.asarray(score[f"first_{key}_invalid_t"], float))
             for start in range(0, len(ids), size):
@@ -44,23 +41,32 @@ def collect_fields() -> None:
                     continue
                 if key == "model":
                     path = PANEL / "model" / f"{family}_{start:04d}.npz"
-                    with np.load(path) as f:
-                        np.testing.assert_array_equal(f["simulation_ids"], ids[start:start + size])
-                    ends[start + cols] = finite_frames(path, cols, 0)
+                    offset = 0
                 else:
                     # All M6 cases passed through T=200. Tail frame zero is at t=200.8.
-                    tail = DATA / PANEL.name / "reference_pad2" / f"{family}_tail_{start:02d}.npz"
-                    ends[start + cols] = finite_frames(tail, cols, 251)
-        rows.extend((family, sid, t, r) for sid, t, r in zip(ids, model, m6, strict=True))
-        print(f"{family}: {(model == 1250).sum()} surrogate and {(m6 == 1250).sum()} M6 survivors", flush=True)
+                    path = DATA / PANEL.name / "reference_pad2" / f"{family}_tail_{start:02d}.npz"
+                    offset = 251
+                with np.load(path) as f:
+                    if key == "model":
+                        np.testing.assert_array_equal(f["simulation_ids"], ids[start:start + size])
+                    eta = f["eta"][:, cols]
+                    finite = np.isfinite(eta).all(-1) & np.isfinite(f["xi"][:, cols]).all(-1)
+                ends[start + cols] = offset + np.logical_and.accumulate(finite, axis=0).sum(axis=0) - 1
+                if key == "reference":
+                    # The bars also require positive depth, independent of the M6 energy check.
+                    m6_survived[start + cols] = finite.all(axis=0) & (eta.min(axis=(0, 2)) > -depths[start + cols])
+        rows.extend((family, sid, t, r, int(ok)) for sid, t, r, ok in zip(ids, model, m6, m6_survived, strict=True))
+        print(f"{family}: {(model == 1250).sum()} surrogate and {(m6 == 1250).sum()} M6 finite", flush=True)
     with (FOLLOW / "finite-frames.csv").open("w") as file:
         writer = csv.writer(file)
-        writer.writerow(["family", "simulation_id", "model_last_finite_frame", "M6_last_finite_frame"])
+        writer.writerow(["family", "simulation_id", "model_last_finite_frame", "M6_last_finite_frame", "M6_survived"])
         writer.writerows(rows)
 
 
-def runtime_figures() -> None:
+def runtime_figures(cases: list[dict[str, str]]) -> None:
     """Use the common cases for accuracy and the full family for survival."""
+    comparisons = (*CS_ORDERS[:-1], "model")
+    methods = (*CS_ORDERS, "model")
     accuracy, err_axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
     survival, rate_axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5))
     cs_color = "#828282"
@@ -70,18 +76,14 @@ def runtime_figures() -> None:
         steps = timing["families"][family]["steps"]
         costs = {k: s * 1e6 / steps for k, s in runtime_seconds(timing, family).items()}
         scores = [json.loads(((PANEL if name == "model" else PANEL / name) / "scores_pad2" /
-                              f"{family}.json").read_text()) for name in METHODS]
+                              f"{family}.json").read_text()) for name in comparisons]
         for score in scores[:-1]:
             np.testing.assert_array_equal(score["simulation_ids"], scores[-1]["simulation_ids"])
         results = [s["horizons"]["1000"] for s in scores]
         errors = np.array([r["eta_errors"] for r in results], float)
         common = np.isfinite(errors).all(axis=0)
         samples = errors[:, common]
-        counts = np.array([r["model_valid"] for r in results])
-        wall = [costs[k] for k in METHODS]
         medians = np.median(samples, axis=1)
-        rows.extend((family, method, t, n, common.sum(), e)
-                    for method, t, n, e in zip(METHODS, wall, counts, medians, strict=True))
         letter = "abcd"[i]
         ax = err_axes.flat[i]
         runtime_panel(ax, letter, title, costs, samples)
@@ -89,10 +91,14 @@ def runtime_figures() -> None:
 
         ax = rate_axes.flat[i]
         panel_title(ax, letter, title)
-        rates = counts / len(scores[-1]["simulation_ids"])
-        bars = ax.bar([*METHODS[:-1], r"$G_\theta$"], rates, width=.68, color=[cs_color] * 5 + [BLUE])
+        counts = {k: r["model_valid"] for k, r in zip(comparisons, results, strict=True)}
+        counts["M6"] = sum(int(r["M6_survived"]) for r in cases if r["family"] == family)
+        errors_by_method: dict[str, float] = dict(zip(comparisons, medians, strict=True))
+        rows.extend((family, k, costs[k], counts[k], common.sum(), errors_by_method.get(k)) for k in methods)
+        rates = np.array([counts[k] for k in methods]) / len(scores[-1]["simulation_ids"])
+        bars = ax.bar([*CS_ORDERS, r"$G_\theta$"], rates, width=.68, color=[cs_color] * len(CS_ORDERS) + [BLUE])
         labels = ax.bar_label(bars, labels=[f"{r:.2%}" if r < 1 else "100%" for r in rates],
-                              padding=4, fontsize=13, bbox=dict(facecolor="white", edgecolor="none", pad=1))
+                              padding=4, fontsize=12, bbox=dict(facecolor="white", edgecolor="none", pad=1))
         labels[-1].set_color(BLUE)
         ax.get_xticklabels()[-1].set_color(BLUE)
         low, high, step = {
@@ -129,10 +135,8 @@ def runtime_figures() -> None:
         writer.writerows(rows)
 
 
-def finite_figures() -> None:
+def finite_figures(cases: list[dict[str, str]]) -> None:
     """Compare all methods on every initial condition through T=1000."""
-    with (FOLLOW / "finite-frames.csv").open() as file:
-        cases = list(csv.DictReader(file))
     model = np.array([int(r["model_last_finite_frame"]) for r in cases])
     cs = np.full((6, len(cases)), 1250, dtype=int)
     cs[5] = [int(r["M6_last_finite_frame"]) for r in cases]
@@ -191,8 +195,10 @@ if __name__ == "__main__":
     parser.add_argument("--collect", action="store_true", help="Refresh last finite frames from full histories")
     if parser.parse_args().collect or not (FOLLOW / "finite-frames.csv").exists():
         collect_fields()
-    finite_figures()
-    runtime_figures()
+    with (FOLLOW / "finite-frames.csv").open() as file:
+        cases = list(csv.DictReader(file))
+    finite_figures(cases)
+    runtime_figures(cases)
     with PdfWriter() as pdf:
         for stem, title in (("last-finite-times", "Fraction of trajectories still finite"),
                             ("accuracy-vs-runtime-T1000", "Accuracy and runtime at T = 1000"),
