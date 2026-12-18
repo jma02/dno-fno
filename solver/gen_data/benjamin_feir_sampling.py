@@ -48,18 +48,8 @@ BenjaminFeirSample = NamedTuple(
 )
 
 
-def sample_benjamin_feir_simulation(
-    parameter_group_id: str,
-    *,
-    seed: int,
-    attempt_number: int,
-) -> BenjaminFeirSample:
-    """Sample one Benjamin--Feir state in the assigned mode-pair group."""
-
-    carrier_mode, sideband_offset = BENJAMIN_FEIR_PARAMETER_GROUPS[parameter_group_id]
-    rng = np.random.Generator(
-        np.random.PCG64((seed, PhysicalFamilyId.BENJAMIN_FEIR, attempt_number))
-    )
+def carrier_steepness_bounds(carrier_mode: int, sideband_offset: int) -> tuple[float, float]:
+    """Return the admissible interval (lower, upper] for one mode pair."""
     steepness_lower = max(
         CARRIER_STEEPNESS_MIN,
         sideband_offset / (2.0 * math.sqrt(2.0) * carrier_mode),
@@ -78,6 +68,22 @@ def sample_benjamin_feir_simulation(
             / 3.0
         ),
     )
+    return steepness_lower, steepness_upper
+
+
+def sample_benjamin_feir_simulation(
+    parameter_group_id: str,
+    *,
+    seed: int,
+    attempt_number: int,
+) -> BenjaminFeirSample:
+    """Sample one Benjamin--Feir state in the assigned mode-pair group."""
+
+    carrier_mode, sideband_offset = BENJAMIN_FEIR_PARAMETER_GROUPS[parameter_group_id]
+    rng = np.random.Generator(
+        np.random.PCG64((seed, PhysicalFamilyId.BENJAMIN_FEIR, attempt_number))
+    )
+    steepness_lower, steepness_upper = carrier_steepness_bounds(carrier_mode, sideband_offset)
     carrier_steepness = steepness_upper - (steepness_upper - steepness_lower) * float(
         rng.random()
     )

@@ -46,6 +46,8 @@ def summarize(family: str, expanded: bool) -> tuple[np.ndarray, np.ndarray, np.n
     sweeps = (family, "benjamin_feir_wide") if family == "benjamin_feir" else (family,)
     draws = [scores(PANEL, sweep) for sweep in sweeps]
     if expanded:
+        if family == "benjamin_feir":
+            draws.append(scores(PANEL / "controls", family))
         for sweep in sweeps:
             draws.append(scores(EXPANSION, sweep))
             if (EXPANSION / "extra" / f"{sweep}.npz").is_file():
@@ -53,7 +55,7 @@ def summarize(family: str, expanded: bool) -> tuple[np.ndarray, np.ndarray, np.n
     source, sweep_names, groups, levels, drift, valid, errors = (
         np.concatenate(rows, axis=-1) for rows in zip(*draws, strict=True)
     )
-    fresh = source != PANEL.name
+    fresh = np.isin(source, (EXPANSION.name, "extra"))
     # Half-open slope bins of width 0.01, split exactly at both training limits.
     bins = np.searchsorted(np.arange(2, 9) / 100, levels, side="right") if family == "jonswap_tma" else levels
     ratios = errors[-1] / errors[1]

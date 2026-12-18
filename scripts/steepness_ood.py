@@ -10,7 +10,9 @@ from steepness_panel import OUT, classical, model, reference
 import jax.numpy as jnp
 import numpy as np
 
-from solver.gen_data.benjamin_feir_sampling import BenjaminFeirSample
+from solver.gen_data.benjamin_feir_sampling import (
+    BENJAMIN_FEIR_PARAMETER_GROUPS, BenjaminFeirSample, carrier_steepness_bounds,
+)
 from solver.gen_data.pipeline.dno_target import project_fixed_band
 from solver.gen_data.pipeline.trajectory_config import PAPER_ROLLOUT_NUMERICS
 from solver.gen_data.stokes_batch_generator import _construct_stokes_batch
@@ -132,11 +134,13 @@ def replenish(name: str) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=["prepare", "reference", "replenish", "classical", "model"])
+    parser.add_argument("stage", choices=["prepare", "controls", "reference", "replenish", "classical", "model"])
     parser.add_argument("families", nargs="+", choices=[*LEVELS, "jonswap_tma"])
     parser.add_argument("--worker", type=int, choices=[0, 1])
-    parser.add_argument("--out", type=Path, default=PANEL)
+    parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.out is None:
+        args.out = OUT / "controls" if args.stage == "controls" else PANEL
     args.out.mkdir(parents=True, exist_ok=True)
     if args.stage == "prepare":
         for family in args.families:
@@ -146,6 +150,22 @@ if __name__ == "__main__":
             else:
                 levels = LEVELS[family]
                 prepare(family, args.out, np.repeat(np.arange(64), len(levels)), np.tile(levels, 64), 0)
+    elif args.stage == "controls":
+        if args.families != ["benjamin_feir"]:
+            parser.error("controls requires benjamin_feir")
+        # Balance all admissible mode pairs at every measured in-range steepness.
+        rng = np.random.default_rng(2026121803)
+        bounds = {pair: carrier_steepness_bounds(*pair) for pair in BENJAMIN_FEIR_PARAMETER_GROUPS.values()}
+        controls = []
+        for step in range(11, 27):
+            level = step / 200
+            pairs = [pair for pair, (lo, hi) in bounds.items() if lo < level <= hi]
+            for n, d in rng.permutation(pairs)[np.arange(32) % len(pairs)]:
+                controls.append(BenjaminFeirSample(int(n), int(d), level, rng.uniform(.05, .10), rng.uniform(0, 2*np.pi)))
+        eta, xi, h = construct_benjamin_feir_trajectory_batch(tuple(controls), PAPER_ROLLOUT_NUMERICS["benjamin_feir"])
+        np.savez(args.out / "benjamin_feir.npz", eta=eta, xi=xi, depths=h,
+                 level=[w.carrier_steepness for w in controls],
+                 group=[f"{w.carrier_mode}_{w.sideband_offset}" for w in controls])
     elif args.stage == "reference":
         if args.worker is None:
             parser.error("reference requires --worker 0 or 1")

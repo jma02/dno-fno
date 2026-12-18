@@ -83,11 +83,13 @@ uv run --no-sync python "$panel" model stokes tanaka benjamin_feir benjamin_feir
 PYTHONPATH=final-paper-plots-chenliu uv run --no-sync python -c 'from steepness import render; render(expanded=False)'
 ```
 
-### Additional out-of-range cases
+### Additional steepness cases
 
 For each family we draw 256 new cases below the training range and 256 above it. Each controlled sweep uses 64 initial conditions per steepness. The lower and upper Benjamin–Feir cases use narrow and wide sidebands respectively. The Benjamin–Feir curves pool all eligible cases at each steepness. The mix of sideband spacings varies across levels. JONSWAP/TMA uses 128 accepted seas per slope bin and the current dataset generator. Its pilot used an older adjustment and production solver.
 
 When a reference fails we draw additional cases at the same steepness or in the same slope bin. Only M6 determines eligibility. The first successful references in draw order fill the deficit, so carrier and depth distributions can change with steepness. Failed surrogate or Craig–Sulem runs stay in the case files. The summary rows `new_below` and `new_above` isolate the expansion. The figures pool it with the pilot.
+
+The additional Benjamin–Feir controls span 0.055 to 0.130 in steps of 0.005. For each steepness we distribute 32 waves as evenly as possible over the carrier and sideband combinations allowed by the training sampler. These 512 in-range draws are separate from the 512 out-of-range reference cases.
 
 After building the pilot, run these commands from the repository root with the same CUDA library. The reference workers can run concurrently.
 
@@ -97,11 +99,15 @@ extra=outputs/fb384_projected/epoch10/activation_precision/steepness_T200/ood512
 families=(stokes tanaka benjamin_feir benjamin_feir_wide jonswap_tma)
 JAX_PLATFORMS=cpu uv run --no-sync python "$ood" prepare stokes benjamin_feir benjamin_feir_wide
 uv run --no-sync python "$ood" prepare tanaka jonswap_tma
+controls=outputs/fb384_projected/epoch10/activation_precision/steepness_T200/controls
+JAX_PLATFORMS=cpu uv run --no-sync python "$ood" controls benjamin_feir --out "$controls"
 for worker in 0 1; do
     JAX_PLATFORMS=cpu uv run --no-sync python "$ood" reference "${families[@]}" --worker "$worker"
+    JAX_PLATFORMS=cpu uv run --no-sync python "$ood" reference benjamin_feir --out "$controls" --worker "$worker"
 done
 uv run --no-sync python "$ood" replenish "${families[@]}"
 for stage in model classical; do
+    uv run --no-sync python "$ood" "$stage" benjamin_feir --out "$controls"
     for family in "${families[@]}"; do
         uv run --no-sync python "$ood" "$stage" "$family"
         if test -f "$extra/$family.npz"; then
