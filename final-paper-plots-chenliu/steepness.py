@@ -38,34 +38,37 @@ def scores(folder: Path, family: str) -> tuple[np.ndarray, ...]:
             keep = valid & data["valid"]
             row[keep] = (np.linalg.norm(data["terminal"][keep] - truth[keep], axis=1)
                          / np.linalg.norm(truth[keep], axis=1))
-    return np.repeat(folder.name, len(levels)), groups, levels, drift, valid, errors
+    return np.repeat(folder.name, len(levels)), np.repeat(family, len(levels)), groups, levels, drift, valid, errors
 
 
 def summarize(family: str, expanded: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Pool the pilot and the expanded panel, retaining individual ratios."""
-    draws = [scores(PANEL, family)]
+    sweeps = (family, "benjamin_feir_wide") if family == "benjamin_feir" else (family,)
+    draws = [scores(PANEL, sweep) for sweep in sweeps]
     if expanded:
-        draws.append(scores(EXPANSION, family))
-        if (EXPANSION / "extra" / f"{family}.npz").is_file():
-            draws.append(scores(EXPANSION / "extra", family))
-    source, groups, levels, drift, valid, errors = (
+        for sweep in sweeps:
+            draws.append(scores(EXPANSION, sweep))
+            if (EXPANSION / "extra" / f"{sweep}.npz").is_file():
+                draws.append(scores(EXPANSION / "extra", sweep))
+    source, sweep_names, groups, levels, drift, valid, errors = (
         np.concatenate(rows, axis=-1) for rows in zip(*draws, strict=True)
     )
     fresh = source != PANEL.name
-    expected = 256 if family.startswith("benjamin_feir") else 512
-    if expanded and (fresh & valid).sum() != expected:
-        raise ValueError(f"{family} needs {expected} new M6 references before rendering")
     # Half-open slope bins of width 0.01, split exactly at both training limits.
     bins = np.searchsorted(np.arange(2, 9) / 100, levels, side="right") if family == "jonswap_tma" else levels
     ratios = errors[-1] / errors[1]
     paired = np.isfinite(ratios)
     common = np.isfinite(errors).all(axis=0)
-    lo, hi = AXES[family.removesuffix("_wide")][1]
+    lo, hi = AXES[family][1]
     region = np.where(levels < lo, "below", np.where(levels > hi, "above", "within"))
+    if expanded:
+        for side in ("below", "above"):
+            if (fresh & valid & (region == side)).sum() != 256:
+                raise ValueError(f"{family} needs 256 new M6 references {side} the training range")
     with (PANEL / f"{family}_cases.csv").open("w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(("source", "group", "steepness", "range", "M6_peak_drift", "M6_valid", *METHODS, "ema_over_M3"))
-        writer.writerows(zip(source, groups, levels, region, drift, valid.astype(int), *errors, ratios, strict=True))
+        writer.writerow(("source", "sweep", "group", "steepness", "range", "M6_peak_drift", "M6_valid", *METHODS, "ema_over_M3"))
+        writer.writerows(zip(source, sweep_names, groups, levels, region, drift, valid.astype(int), *errors, ratios, strict=True))
 
     points = []
     with (PANEL / f"{family}_summary.csv").open("w", newline="") as f:
@@ -113,28 +116,15 @@ def render(*, expanded: bool = True) -> None:
             panel.set(xlabel=label, xlim=limits, xticks=ticks, yscale="log")
             panel.yaxis.set_major_locator(LogLocator(base=10, numticks=9 if panel is ax else 6))
             panel.yaxis.set_minor_locator(NullLocator())
-            panel.margins(y=.20 if panel is err and family == "benjamin_feir" else .12)
-        sweeps = [family, "benjamin_feir_wide"] if family == "benjamin_feir" else [family]
-        samples = [summarize(sweep, expanded) for sweep in sweeps]
-        if family == "benjamin_feir":
-            # Connect only the two measured endpoints. The spacing changes between them.
-            narrow, wide = (sample[2] for sample in samples)
-            for col, style in enumerate((series[-1], *series), start=1):
-                left = narrow[np.isfinite(narrow[:, col])][-1]
-                right = wide[np.isfinite(wide[:, col])][0]
-                (ax if col == 1 else err).plot([left[0], right[0]], [left[col], right[col]],
-                                               ls=(0, (2.2, 1.5)), color=style["color"], lw=style["lw"], zorder=1.5)
-        for levels, values, points in samples:
-            ax.plot(points[:, 0], points[:, 1], label="Median ratio", **series[-1])
-            ax.scatter(levels, values, color=SKY, alpha=.26, s=16, linewidths=0, label="Individual wave")
-            for data, style, name in zip(points[:, 2:].T, series, ("M2", "M3", "M4", r"Surrogate $G_\theta$"), strict=True):
-                err.plot(points[:, 0], data, label=name, **style)
+            panel.margins(y=.12)
+        levels, values, points = summarize(family, expanded)
+        ax.plot(points[:, 0], points[:, 1], label="Median ratio", **series[-1])
+        ax.scatter(levels, values, color=SKY, alpha=.26, s=16, linewidths=0, label="Individual wave")
+        for data, style, name in zip(points[:, 2:].T, series, ("M2", "M3", "M4", r"Surrogate $G_	heta$"), strict=True):
+            err.plot(points[:, 0], data, label=name, **style)
         ax.axhline(1, color=RED, ls="--", lw=1.8, label="Equal errors", zorder=1)
         for panel in (ax, err):
             panel.axvspan(*bounds, color=GREEN, lw=0, zorder=0, label="Family training range")
-            if family == "benjamin_feir":
-                panel.text(.34, .94, r"$\Delta n=1$", transform=panel.transAxes, fontsize=14, va="top", ha="center")
-                panel.text(.84, .94, r"$\Delta n=n_c/3$", transform=panel.transAxes, fontsize=14, va="top", ha="center")
 
     ratios.supylabel(r"Surrogate error / M3 error in $\eta$ at $T=200$", x=.012, fontsize=17)
     absolute.supylabel(r"Median relative error in $\eta$ at $T=200$", x=.012, fontsize=17)

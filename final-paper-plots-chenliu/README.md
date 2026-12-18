@@ -54,7 +54,7 @@ Both figures use the projected FB384 epoch-10 weight EMA. The shading marks the 
 
 The curves describe accuracy conditional on completion. At each of 251 saved times both fields must be finite and water depth positive everywhere. M6 must also stay within $10^{-3}$ relative energy drift. The three controlled families use M6 with twofold padding for time stepping and eightfold padding for energy. The archived JONSWAP/TMA references use eightfold padding throughout. The renderer writes per-case errors and summary counts to `outputs/fb384_projected/epoch10/activation_precision/steepness_T200/`.
 
-Each curve requires at least two comparisons per marker. The single narrow-sideband case at 0.125 appears as an individual point only. These counts and median ratios pool individual comparisons across each side of the training range.
+Each curve requires at least two comparisons per marker. At 0.125 the Benjamin–Feir median includes one narrow and eight wide cases. These counts and median ratios pool individual comparisons across each side of the training range.
 
 | Family | Below range | Median ratio | Above range | Median ratio |
 | --- | ---: | ---: | ---: | ---: |
@@ -85,7 +85,7 @@ PYTHONPATH=final-paper-plots-chenliu uv run --no-sync python -c 'from steepness 
 
 ### Additional out-of-range cases
 
-For each family we draw 256 new cases below the training range and 256 above it. Each controlled sweep uses 64 initial conditions per steepness. The lower and upper Benjamin–Feir cases use narrow and wide sidebands respectively. Dashed segments join the last narrow and first wide medians to show where the spacing changes. JONSWAP/TMA uses 128 accepted seas per slope bin and the current dataset generator. Its pilot used an older adjustment and production solver.
+For each family we draw 256 new cases below the training range and 256 above it. Each controlled sweep uses 64 initial conditions per steepness. The lower and upper Benjamin–Feir cases use narrow and wide sidebands respectively. The Benjamin–Feir curves pool all eligible cases at each steepness. The mix of sideband spacings varies across levels. JONSWAP/TMA uses 128 accepted seas per slope bin and the current dataset generator. Its pilot used an older adjustment and production solver.
 
 When a reference fails we draw additional cases at the same steepness or in the same slope bin. Only M6 determines eligibility. The first successful references in draw order fill the deficit, so carrier and depth distributions can change with steepness. Failed surrogate or Craig–Sulem runs stay in the case files. The summary rows `new_below` and `new_above` isolate the expansion. The figures pool it with the pilot.
 
