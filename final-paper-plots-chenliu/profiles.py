@@ -5,7 +5,6 @@ from string import ascii_lowercase
 
 import numpy as np
 from matplotlib.axes import Axes
-from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import ConnectionPatch
 from matplotlib.ticker import MaxNLocator
@@ -18,10 +17,10 @@ from style import (
 
 # Row in the reference archive and saved times.
 SEVERE = {
-    "stokes": (23, (0, 40, 80, 127.2, 160, 200)),
-    "tanaka": (3, (0, 0.8, 1.11, 1.6, 3.2, 200)),
-    "benjamin_feir": (0, (0, 40, 80, 120, 153.58, 200)),
-    "jonswap_tma": (27, (0, 40, 80, 101.6, 160, 200)),
+    "stokes": (23, (0, 80, 127.2, 200)),
+    "tanaka": (3, (0, 1.11, 3.2, 200)),
+    "benjamin_feir": (0, (0, 80, 153.58, 200)),
+    "jonswap_tma": (27, (0, 80, 101.6, 200)),
 }
 PERIOD = 2 * np.pi
 DASH = (0, (3.0, 2.2))
@@ -79,7 +78,7 @@ def interpolate(profile: np.ndarray, points: np.ndarray) -> np.ndarray:
     return np.real(np.exp(1j * np.outer(points, np.arange(coefficients.size))) @ coefficients)
 
 
-def zoom(ax: Axes, x: np.ndarray, ref: np.ndarray, prediction: np.ndarray, *, compact: bool = False) -> None:
+def zoom(ax: Axes, x: np.ndarray, ref: np.ndarray, prediction: np.ndarray) -> None:
     # Refine the worst grid location within one cell, then narrow the window until the gap is visible.
     j = int(np.argmax(abs(prediction - ref)))
     fine = x[j] + np.linspace(-1, 1, 401) * x[1]
@@ -93,32 +92,25 @@ def zoom(ax: Axes, x: np.ndarray, ref: np.ndarray, prediction: np.ndarray, *, co
             break
         width /= 2
     b = interpolate(prediction, window)
-    if compact:
-        on_left = centre % PERIOD < PERIOD / 2
-        inset = ax.inset_axes((.025 if on_left else .555, 1.08, .42, .37))
-        ax.text(.72 if on_left else .28, 1.26, rf"$\Delta={scientific(worst)}$", ha="center",
-                va="center", color=GRAY, fontsize=7.4, transform=ax.transAxes)
-    else:
-        left = float(np.clip(centre / PERIOD - 0.16, 0.027, 0.653))
-        inset = ax.inset_axes((left, 0.63, 0.32, 0.228))
-        inset.text(0.5, 1.07, rf"Max. gap  ${scientific(worst)}$", ha="center", va="bottom",
-                   color=GRAY, fontsize=13, transform=inset.transAxes)
-    scale = .45 if compact else 1.
-    inset.plot(window, a, color=INK, lw=2.5 * scale)
-    inset.plot(window, b, color=SKY, ls=DASH, lw=2.5 * scale)
+    left = float(np.clip(centre / PERIOD - 0.16, 0.027, 0.653))
+    inset = ax.inset_axes((left, 0.63, 0.32, 0.228))
+    inset.plot(window, a, color=INK)
+    inset.plot(window, b, color=SKY, ls=DASH)
     lo, hi = min(a.min(), b.min()), max(a.max(), b.max())
     inset.set(xlim=(window[0], window[-1]), ylim=(lo - 0.23 * (hi - lo), hi + 0.23 * (hi - lo)),
               xticks=[], yticks=[])
     for spine in inset.spines.values():
-        spine.set(visible=True, color="#767676", linewidth=1.1 * scale)
+        spine.set(visible=True, color="#767676", linewidth=1.1)
+    inset.text(0.5, 1.07, rf"Max. gap  ${scientific(worst)}$", ha="center", va="bottom",
+               color=GRAY, fontsize=13, transform=inset.transAxes)
     point = (centre % PERIOD, interpolate(ref, np.array([centre]))[0])
     ax.add_artist(ConnectionPatch(point, (0.5, 0), ax.transData, inset.transAxes,
-                                  color="#767676", lw=1.3 * scale, shrinkA=5 * scale, zorder=1, clip_on=not compact))
-    ax.plot(*point, "o", ms=11 * scale, mfc="none", mec=RED, mew=1.65 * scale, zorder=5, clip_on=False)
+                                  color="#767676", lw=1.3, shrinkA=5, zorder=1))
+    ax.plot(*point, "o", ms=11, mfc="none", mec=RED, mew=1.65, zorder=5, clip_on=False)
 
 
 def snapshot_data(severe: bool) -> Iterator[tuple[str, str, float, np.ndarray, np.ndarray, np.ndarray]]:
-    """Load each reference and surrogate at the same six times, including off-grid events."""
+    """Load each reference and surrogate at the same times, including off-grid events."""
     suffix = "-severe" if severe else ""
     panel = PANEL if severe else TEST_PANEL
     surrogate = dict(np.load(panel / TAG / f"profile_snapshots{suffix}.npz"))
@@ -152,14 +144,18 @@ def snapshots(severe: bool) -> None:
         return
 
     with plt.rc_context(RC):
-        overview, panels = plt.subplots(4, 3, figsize=(6.5, 4.85))
-        overview.subplots_adjust(left=.10, right=.982, bottom=.094, top=.804, hspace=.68, wspace=.105)
-        profile_labels(overview, envelope=True)
-        for ax, label in zip(panels[0], ("Initial state, $t=0$", "Selected event", "Final state, $t=200$"), strict=True):
-            ax.text(.5, 1.56, label, transform=ax.transAxes, ha="center", va="bottom", fontsize=9.1, weight="bold")
+        fig, axes = plt.subplots(4, 4, figsize=(6.5, 4.3), sharex=True, sharey="row")
+        fig.subplots_adjust(left=.093, right=.984, bottom=.104, top=.847, hspace=.72, wspace=.115)
+        fig.supxlabel(r"Position $x$", y=.01, fontsize=8.5)
+        fig.supylabel(r"Surface elevation $\eta$", x=.004, y=.49, fontsize=8.5)
+        handles = [Line2D([], [], color=INK, lw=1.4, label=r"M6 reference $\eta$"),
+                   Line2D([], [], color=SKY, lw=1.2, ls=DASH, label=r"Surrogate $\eta_\theta$"),
+                   Line2D([], [], lw=1, color=RED, ls=":", label="Benjamin–Feir envelope")]
+        fig.legend(handles=handles, loc="upper center", ncol=3, borderaxespad=.35, handletextpad=.5,
+                   columnspacing=1.7, fontsize=8.3)
         for row, data in enumerate(snapshot_data(True)):
-            compact_profiles(row, panels[row], *data)
-        save(overview, "profiles/four-families")
+            profile_row(row, axes[row], *data)
+        save(fig, "profiles/four-families")
 
 
 def held_out_snapshots() -> None:
@@ -221,20 +217,9 @@ def draw_snapshots(stem: str, title: str, parameters: str, times: np.ndarray, re
     save(fig, stem)
 
 
-def profile_labels(fig: Figure, envelope: bool) -> None:
-    fig.supxlabel(r"Position $x$", y=.011, fontsize=8.5)
-    fig.supylabel(r"Surface elevation $\eta$", x=.006, y=.49, fontsize=8.5)
-    handles = [Line2D([], [], color=INK, lw=1.5, label=r"M6 reference $\eta$"),
-               Line2D([], [], color=SKY, lw=1.25, ls=DASH, label=r"Surrogate $\eta_\theta$")]
-    if envelope:
-        handles.append(Line2D([], [], lw=1, color=RED, ls=":", label="Benjamin–Feir envelope"))
-    fig.legend(handles=handles, loc="upper center", ncol=len(handles), borderaxespad=.35,
-               handletextpad=.5, columnspacing=1.7, fontsize=8.3)
-
-
-def compact_profiles(row: int, panels: np.ndarray, family: str, title: str, depth: float,
+def profile_row(row: int, panels: np.ndarray, family: str, title: str, depth: float,
                      times: np.ndarray, reference: np.ndarray, model: np.ndarray) -> None:
-    """Use the same spatial scales and error labels in the overview and six-frame views."""
+    """Keep the surface elevation scale fixed within each wave family."""
     nx = reference.shape[-1]
     x = PERIOD * np.arange(nx) / nx
     low, high = min(reference.min(), model.min()), max(reference.max(), model.max())
@@ -247,45 +232,28 @@ def compact_profiles(row: int, panels: np.ndarray, family: str, title: str, dept
     margin = .08 * (high - low)
     ticks = MaxNLocator(3, steps=[1, 2, 2.5, 5, 10]).tick_values(low, high)
     ticks = ticks[(ticks >= low) & (ticks <= high)]
-    event = {"stokes": 3, "tanaka": 2, "benjamin_feir": 4, "jonswap_tma": 3}[family]
-    selected = {0: panels[0], event: panels[1], 5: panels[2]}
-    fig, axes = plt.subplots(2, 3, figsize=(6.5, 3.62))
-    fig.subplots_adjust(left=.10, right=.982, bottom=.125, top=.69, wspace=.105, hspace=1.25)
-    profile_labels(fig, envelope is not None)
-    for i, (t, ref, pred) in enumerate(zip(times, reference, model, strict=True)):
-        if t:
-            diff = pred - ref
-            relative = np.linalg.norm(diff) / np.linalg.norm(ref), np.max(abs(diff)) / np.max(abs(ref))
-            l2, linf = [scientific(float(e)) if e < .001 else f"{e:.3g}" for e in relative]
-            detail = rf"$L_2={l2}$" + "\n" + rf"$L_\infty={linf}$"
-        else:
-            detail = f"$h={depth:.3g}$"
-        views = [axes.flat[i]]
-        if i in selected:
-            views.append(selected[i])
-        for view, ax in enumerate(views):
-            overview = view == 1
-            ax.axhline(0, color=LIGHT, lw=.55, zorder=0)
-            ax.fill_between(x, ref, low - margin, color=SKY, alpha=.13, lw=0)
-            ax.plot(x, ref, color=INK, lw=1.2)
-            ax.plot(x, pred, color=SKY, lw=1.05, ls=(0, (2.3, 1.8)))
-            if envelope is not None:
-                ax.plot(x, envelope[i], color=RED, lw=1, ls=":")
-            ax.set_xticks([0, np.pi, PERIOD], ["0", r"$\pi$", r"$2\pi$"])
-            ax.set_yticks(ticks)
-            ax.set(xlim=(0, PERIOD), ylim=(low - margin, high + margin))
-            ax.tick_params(labelleft=ax.get_subplotspec().is_first_col(), labelbottom=ax.get_subplotspec().is_last_row(),
-                           length=2.2, width=.78, labelsize=7.6, pad=2.5)
-            y = 1.27 if overview else 1.73
-            if overview:
-                label = f"({ascii_lowercase[row]})  {title}" if not t else (f"$t={t:g}$" if i == event else "")
-            else:
-                label = f"({ascii_lowercase[i]})  $t={t:g}$"
-                if t:
-                    zoom(ax, x, ref, pred, compact=True)
-                else:
-                    ax.text(0, 1.18, title, transform=ax.transAxes, va="bottom", fontsize=9.2, weight="bold")
-            ax.text(0, y, label, transform=ax.transAxes, va="center", weight="bold", fontsize=8.5)
-            ax.text(1, y, detail, transform=ax.transAxes, va="center", ha="right", linespacing=1.12,
-                    color=BLUE if t else GRAY, fontsize=7.7)
-    save(fig, f"profiles/profile-snapshots-{family.replace('_', '-')}-severe")
+    panels[0].set(ylim=(low - margin, high + margin), yticks=ticks)
+    panels[0].set_xticks([0, np.pi, PERIOD], ["0", r"$\pi$", r"$2\pi$"])
+    panels[0].set_xlim(0, PERIOD)
+    for i, (ax, t, ref, pred) in enumerate(zip(panels, times, reference, model, strict=True)):
+        ax.axhline(0, color=LIGHT, lw=.55, zorder=0)
+        ax.fill_between(x, ref, low - margin, color=SKY, alpha=.13, lw=0)
+        ax.plot(x, ref, color=INK, lw=.94)
+        ax.plot(x, pred, color=SKY, lw=.84, ls=(0, (2.25, 1.75)))
+        if envelope is not None:
+            ax.plot(x, envelope[i], color=RED, lw=.95, ls=":")
+        ax.tick_params(length=2, width=.75, labelsize=7.5, pad=2.5)
+        if not t:
+            ax.text(0, 1.39, f"({ascii_lowercase[row]})  {title}", transform=ax.transAxes,
+                    va="center", weight="bold", fontsize=8.5)
+            ax.text(0, 1.14, "$t=0$", transform=ax.transAxes, va="center", fontsize=7.8)
+            ax.text(1, 1.14, f"$h={depth:.3g}$", transform=ax.transAxes, va="center", ha="right",
+                    color=GRAY, fontsize=7.6)
+            continue
+        diff = pred - ref
+        relative = np.linalg.norm(diff) / np.linalg.norm(ref), np.max(abs(diff)) / np.max(abs(ref))
+        l2, linf = [scientific(float(e)) if e < .001 else f"{e:.3g}" for e in relative]
+        detail = rf"$L_2={l2}$" + "\n" + rf"$L_\infty={linf}$"
+        ax.text(0, 1.26, f"$t={t:g}$", transform=ax.transAxes, va="center", fontsize=8.2)
+        ax.text(1, 1.26, detail, transform=ax.transAxes, va="center", ha="right",
+                linespacing=1.12, color=BLUE, fontsize=7.6)

@@ -2,12 +2,11 @@
 
 The two wave-example figures use distinct selections of eight profiles. Each renderer reads its own archived `profiles/wave-profile-examples-data.npz` so both figures retain their original curves and labels.
 
-[Browse all 22 figures](all-figures.pdf) using the PDF bookmarks. Each figure also has a vector PDF and a 300 dpi PNG. The filenames mirror `final-paper-plots/`. Typography, line weights, and colors follow [Chen Liu’s scientific figure guide](https://github.com/ChenLiu-1996/figures4papers/tree/main/scientific-figure-making).
+[Browse all 14 figures](all-figures.pdf) using the PDF bookmarks. Each figure also has a vector PDF and a 300 dpi PNG. The filenames mirror `final-paper-plots/`. Typography, line weights, and colors follow [Chen Liu’s scientific figure guide](https://github.com/ChenLiu-1996/figures4papers/tree/main/scientific-figure-making).
 
 From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.py`. The build reads local data from `outputs/`. The translation plot uses Tanaka case 3686647 from the Ada timing archive in `outputs/steep_stokes_figures_20261105/reference_T200/`. It recomputes the first-order Tanaka trajectory and the two mode-balance simulations on CPU.
 
 - The RTX 6000 Ada comparison and both time histories use the projected FB384 epoch-10 weight EMA on 1,024 test cases per family. The standalone `accuracy-vs-runtime.pdf` and H100 figures retain their original 128-case and 32-case comparisons, respectively.
-- The eight snapshot figures use the epoch-10 weight EMA. The near-median case ranks 65th out of 128 by increasing terminal error in each family. The severe examples retain the original cases and event times selected from M6 independently of the new comparisons. Each inset magnifies the largest pointwise gap near the worst grid point using Fourier interpolation. The panel label reports relative L² error over the full surface. To regenerate the trajectories, run `uv run --no-sync final-paper-plots/profile_snapshots.py --gpu 0` once with and once without `--severe` before building this gallery.
 - The held-out comparison pools the 16 finite-depth and 16 deep-water focused groups at $T=50$. Six of the 32 groups reach a crest of at least $1.25H_s$ by then, where $H_s$ is four times the initial standard deviation of the surface. The second panel shows 32 shallow-water Gaussian humps at $T=200$.
 - The error is the median relative surface error against M6. All 32 focused references pass the energy and depth checks through $T=50$. In longer runs, cases 9 and 16 first exceed the relative energy tolerance of $10^{-3}$ at $t=54.4$ and have NaNs at $t=55.2$.
 - Both held-out panels use a single runtime per method for M1–M6 and the learned surrogate. We divide each of the four original Ada benchmark times by 20 and take the median across families.
@@ -17,7 +16,16 @@ From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.
 
 ## Compact wave profiles
 
-The [four-family overview](profiles/four-families.pdf) shows the initial state, a selected event and the final state at $t=200$ for each severe case. The four six-snapshot figures retain the intermediate times and zooms. The upper right of each panel after $t=0$ gives the relative errors $L_p=\|\eta_\theta-\eta\|_p/\|\eta\|_p$ for $p=2,\infty$, evaluated on all 1,024 grid points against M6 at that time. The inset label $\Delta$ gives the absolute gap after Fourier interpolation near the largest grid error.
+The [four-family figure](profiles/four-families.pdf) compares M6 and the projected epoch-10 weight EMA on one case per family. The reference solutions determine the cases and events. Each row shows the same spatial domain and uses a fixed elevation scale. Labels after $t=0$ give the relative errors $L_p=\|\eta_\theta-\eta\|_p/\|\eta\|_p$ for $p=2,\infty$ over all 1,024 grid points.
+
+| Family | Times | Reference event |
+| --- | --- | --- |
+| Stokes | 0, 80, 127.2, 200 | Steepest face at 127.2 |
+| Tanaka | 0, 1.11, 3.2, 200 | Peak collision at 1.11, followed by separation at 3.2 |
+| Benjamin–Feir | 0, 80, 153.58, 200 | Peak carrier envelope at 153.58 |
+| JONSWAP/TMA | 0, 80, 101.6, 200 | Highest crest at 101.6 |
+
+To regenerate the trajectories, run `uv run --no-sync final-paper-plots/profile_snapshots.py --gpu 0 --severe` before building the gallery. The [LaTeX snippet](four-families.tex) includes the figure at manuscript width.
 
 ## Accuracy, runtime and Hamiltonian drift
 

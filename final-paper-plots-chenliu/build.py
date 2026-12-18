@@ -14,7 +14,7 @@ from comparisons import held_out_runtime, histories, runtime  # noqa: E402
 from mode_balance import mode_balance_weights  # noqa: E402
 from profiles import examples, held_out_snapshots, snapshots  # noqa: E402
 from steepness import render as steepness  # noqa: E402
-from style import FAMILIES, OUT  # noqa: E402
+from style import OUT  # noqa: E402
 
 
 def gallery() -> None:
@@ -32,11 +32,8 @@ def gallery() -> None:
         "profiles/focused-profiles-finite": "Focused wave group · Finite depth",
         "profiles/focused-profiles-deep": "Focused wave group · Deep water",
         "profiles/hump-profiles-shallow": "Gaussian hump · Shallow water",
-        "profiles/four-families": "Four wave families at initial, event and final times",
+        "profiles/four-families": "Surface profiles at four times per wave family",
     }
-    for suffix, group in (("-severe", "Severe"), ("", "Near-median error")):
-        for name, family in FAMILIES:
-            pages[f"profiles/profile-snapshots-{name.replace('_', '-')}{suffix}"] = f"{group} · {family}"
     with PdfWriter() as pdf:
         for stem, title in pages.items():
             pdf.append(OUT / f"{stem}.pdf", outline_item=title)
@@ -50,7 +47,6 @@ if __name__ == "__main__":
     steepness()
     examples()
     snapshots(True)
-    snapshots(False)
     held_out_snapshots()
     translations()
     mode_balance_weights()
