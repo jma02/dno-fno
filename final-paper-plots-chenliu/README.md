@@ -80,6 +80,35 @@ for order in 2 3 4; do
     uv run --no-sync python "$panel" classical --order "$order"
 done
 uv run --no-sync python "$panel" model stokes tanaka benjamin_feir benjamin_feir_wide jonswap_tma
+PYTHONPATH=final-paper-plots-chenliu uv run --no-sync python -c 'from steepness import render; render(expanded=False)'
+```
+
+### Additional out-of-range cases
+
+For each family we draw 256 new cases below the training range and 256 above it. Each controlled sweep uses 64 initial conditions per steepness. The lower and upper Benjamin–Feir cases use narrow and wide sidebands respectively. Dashed segments join the last narrow and first wide medians to show where the spacing changes. JONSWAP/TMA uses 128 accepted seas per slope bin and the current dataset generator. Its pilot used an older adjustment and production solver.
+
+When a reference fails we draw additional cases at the same steepness or in the same slope bin. Only M6 determines eligibility. The first successful references in draw order fill the deficit, so carrier and depth distributions can change with steepness. Failed surrogate or Craig–Sulem runs stay in the case files. The summary rows `new_below` and `new_above` isolate the expansion. The figures pool it with the pilot.
+
+After building the pilot, run these commands from the repository root with the same CUDA library. The reference workers can run concurrently.
+
+```bash
+ood=scripts/steepness_ood.py
+extra=outputs/fb384_projected/epoch10/activation_precision/steepness_T200/ood512/extra
+families=(stokes tanaka benjamin_feir benjamin_feir_wide jonswap_tma)
+JAX_PLATFORMS=cpu uv run --no-sync python "$ood" prepare stokes benjamin_feir benjamin_feir_wide
+uv run --no-sync python "$ood" prepare tanaka jonswap_tma
+for worker in 0 1; do
+    JAX_PLATFORMS=cpu uv run --no-sync python "$ood" reference "${families[@]}" --worker "$worker"
+done
+uv run --no-sync python "$ood" replenish "${families[@]}"
+for stage in model classical; do
+    for family in "${families[@]}"; do
+        uv run --no-sync python "$ood" "$stage" "$family"
+        if test -f "$extra/$family.npz"; then
+            uv run --no-sync python "$ood" "$stage" "$family" --out "$extra"
+        fi
+    done
+done
 uv run --no-sync python final-paper-plots-chenliu/steepness.py
 ```
 

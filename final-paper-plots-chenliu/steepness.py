@@ -1,5 +1,6 @@
 """Plot terminal surface errors inside and outside each family's training range."""
 import csv
+from pathlib import Path
 
 import numpy as np
 from matplotlib.ticker import LogLocator, NullLocator
@@ -7,6 +8,7 @@ from matplotlib.ticker import LogLocator, NullLocator
 from style import BLUE, DATA, FAMILIES, GREEN, INK, RED, SKY, WIDTH, panel_title, plt, save
 
 PANEL = DATA / "fb384_projected/epoch10/activation_precision/steepness_T200"
+EXPANSION = PANEL / "ood512"
 # The green span is the family-wide envelope. Benjamin–Feir also has mode-specific constraints.
 AXES = {
     "stokes": (r"Carrier steepness $ka$", (.03, .25), (.005, .295), [.03, .08, .15, .20, .25, .28]),
@@ -21,24 +23,40 @@ def median(values: np.ndarray) -> float:
     return float(np.median(values)) if values.size else np.nan
 
 
-def summarize(family: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Use the same initial conditions for both errors in every ratio."""
-    with np.load(PANEL / f"{family}.npz") as inputs:
+def scores(folder: Path, family: str) -> tuple[np.ndarray, ...]:
+    """Compute errors for one draw against its own T=200 reference."""
+    with np.load(folder / f"{family}.npz") as inputs:
         levels, groups = inputs["level"], inputs["group"]
-        if family == "jonswap_tma":
+        if "terminal" in inputs:
             truth, drift, valid = inputs["terminal"], inputs["drift"], inputs["valid"]
-            # Half-open slope bins of width 0.01, split exactly at both training limits.
-            bins = np.searchsorted(np.arange(2, 9) / 100, levels, side="right")
         else:
-            with np.load(PANEL / f"{family}_M6_0.npz") as a, np.load(PANEL / f"{family}_M6_1.npz") as b:
+            with np.load(folder / f"{family}_M6_0.npz") as a, np.load(folder / f"{family}_M6_1.npz") as b:
                 truth, drift, valid = (np.concatenate([a[k], b[k]]) for k in ("terminal", "drift", "valid"))
-            bins = levels
     errors = np.full((len(METHODS), len(levels)), np.nan)
     for method, row in zip(METHODS, errors, strict=True):
-        with np.load(PANEL / f"{family}_{method}.npz") as data:
+        with np.load(folder / f"{family}_{method}.npz") as data:
             keep = valid & data["valid"]
             row[keep] = (np.linalg.norm(data["terminal"][keep] - truth[keep], axis=1)
                          / np.linalg.norm(truth[keep], axis=1))
+    return np.repeat(folder.name, len(levels)), groups, levels, drift, valid, errors
+
+
+def summarize(family: str, expanded: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Pool the pilot and the expanded panel, retaining individual ratios."""
+    draws = [scores(PANEL, family)]
+    if expanded:
+        draws.append(scores(EXPANSION, family))
+        if (EXPANSION / "extra" / f"{family}.npz").is_file():
+            draws.append(scores(EXPANSION / "extra", family))
+    source, groups, levels, drift, valid, errors = (
+        np.concatenate(rows, axis=-1) for rows in zip(*draws, strict=True)
+    )
+    fresh = source != PANEL.name
+    expected = 256 if family.startswith("benjamin_feir") else 512
+    if expanded and (fresh & valid).sum() != expected:
+        raise ValueError(f"{family} needs {expected} new M6 references before rendering")
+    # Half-open slope bins of width 0.01, split exactly at both training limits.
+    bins = np.searchsorted(np.arange(2, 9) / 100, levels, side="right") if family == "jonswap_tma" else levels
     ratios = errors[-1] / errors[1]
     paired = np.isfinite(ratios)
     common = np.isfinite(errors).all(axis=0)
@@ -46,17 +64,22 @@ def summarize(family: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     region = np.where(levels < lo, "below", np.where(levels > hi, "above", "within"))
     with (PANEL / f"{family}_cases.csv").open("w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(("group", "steepness", "range", "M6_peak_drift", "M6_valid", *METHODS, "ema_over_M3"))
-        writer.writerows(zip(groups, levels, region, drift, valid.astype(int), *errors, ratios, strict=True))
+        writer.writerow(("source", "group", "steepness", "range", "M6_peak_drift", "M6_valid", *METHODS, "ema_over_M3"))
+        writer.writerows(zip(source, groups, levels, region, drift, valid.astype(int), *errors, ratios, strict=True))
 
     points = []
     with (PANEL / f"{family}_summary.csv").open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(("range", "median_level", "cases", "M6_valid", "paired", "wins", "median_ratio",
                          "all_methods", *(f"{m}_median" for m in METHODS)))
-        for band in [*np.unique(bins), "below", "within", "above"]:
+        regions = ["below", "within", "above"]
+        if expanded:
+            regions.extend(["new_below", "new_above"])
+        for band in [*np.unique(bins), *regions]:
             pooled = isinstance(band, str)
-            select = region == band if pooled else bins == band
+            select = region == band.removeprefix("new_") if pooled else bins == band
+            if pooled and band.startswith("new_"):
+                select &= fresh
             keep = select & paired
             mask = select & common
             x = median(levels[select])
@@ -72,7 +95,7 @@ def summarize(family: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return levels[paired], ratios[paired], np.asarray(points)
 
 
-def render() -> None:
+def render(*, expanded: bool = True) -> None:
     ratios, ratio_axes = plt.subplots(2, 2, figsize=(WIDTH, 9.0), sharey=True)
     absolute, error_axes = plt.subplots(2, 2, figsize=(WIDTH, 9.0))
     series = (
@@ -92,10 +115,18 @@ def render() -> None:
             panel.yaxis.set_minor_locator(NullLocator())
             panel.margins(y=.20 if panel is err and family == "benjamin_feir" else .12)
         sweeps = [family, "benjamin_feir_wide"] if family == "benjamin_feir" else [family]
-        for sweep in sweeps:
-            levels, values, points = summarize(sweep)
+        samples = [summarize(sweep, expanded) for sweep in sweeps]
+        if family == "benjamin_feir":
+            # Connect only the two measured endpoints. The spacing changes between them.
+            narrow, wide = (sample[2] for sample in samples)
+            for col, style in enumerate((series[-1], *series), start=1):
+                left = narrow[np.isfinite(narrow[:, col])][-1]
+                right = wide[np.isfinite(wide[:, col])][0]
+                (ax if col == 1 else err).plot([left[0], right[0]], [left[col], right[col]],
+                                               ls=(0, (2.2, 1.5)), color=style["color"], lw=style["lw"], zorder=1.5)
+        for levels, values, points in samples:
             ax.plot(points[:, 0], points[:, 1], label="Median ratio", **series[-1])
-            ax.scatter(levels, values, color=SKY, alpha=.4, s=26, linewidths=0, label="Individual wave")
+            ax.scatter(levels, values, color=SKY, alpha=.26, s=16, linewidths=0, label="Individual wave")
             for data, style, name in zip(points[:, 2:].T, series, ("M2", "M3", "M4", r"Surrogate $G_\theta$"), strict=True):
                 err.plot(points[:, 0], data, label=name, **style)
         ax.axhline(1, color=RED, ls="--", lw=1.8, label="Equal errors", zorder=1)
