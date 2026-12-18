@@ -64,21 +64,27 @@ if __name__ == "__main__":
                              for j in np.flatnonzero(active))
         raise SystemExit
 
+    table = dest / "replay.csv"
+    recovered = set()
+    if table.exists():
+        with table.open() as file:
+            recovered = {(int(r["order"]), r["family"], int(r["simulation_id"])) for r in csv.DictReader(file)}
     jobs = []
     for score in sorted((panel / "scores_pad2").glob("*.json")):
         record = json.loads(score.read_text())
         family = record["family"]
-        failures = np.isfinite(np.array(record["first_model_invalid_t"], dtype=float))
-        for offset in range(0, len(failures), 32):
+        for offset in range(0, len(record["simulation_ids"]), 32):
             block = slice(offset, offset + 32)
-            if not failures[block].any():
-                continue
             for m in solvers:
                 with np.load(panel / f"M{m}/model/{family}_{offset:04d}.npz") as f:
-                    ids, h, eta, xi = f["simulation_ids"], f["depths"], f["eta"], f["xi"]
+                    ids = f["simulation_ids"]
                     np.testing.assert_array_equal(ids, record["simulation_ids"][block])
                     bad = ~f["valid"]
-                    for j in np.flatnonzero(failures[block] & bad.any(0)):
+                    missing = [j for j in np.flatnonzero(bad.any(0)) if (m, family, ids[j]) not in recovered]
+                    if not missing:
+                        continue
+                    h, eta, xi = f["depths"], f["eta"], f["xi"]
+                    for j in missing:
                         hit = int(bad[:, j].argmax())
                         # The first failed observation may itself be on a checkpoint.
                         k = (hit - 1) // 250
@@ -104,9 +110,10 @@ if __name__ == "__main__":
     jobs.sort(key=lambda j: (j[3] - j[4]) * (j[0] + 1), reverse=True)
     print(f"Replaying {len(jobs)} segments on {jax.devices()}", flush=True)
     tic = time.monotonic()
-    with (dest / "replay.csv").open("w") as file, ThreadPoolExecutor(args.workers) as pool:
+    with table.open("a") as file, ThreadPoolExecutor(args.workers) as pool:
         writer = csv.writer(file)
-        writer.writerow(header)
+        if not file.tell():
+            writer.writerow(header)
         for i, result in enumerate(as_completed([pool.submit(replay, *job) for job in jobs]), 1):
             writer.writerow(result.result())
             if i % 25 == 0 or i == len(jobs):

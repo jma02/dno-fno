@@ -2,12 +2,12 @@
 \begin{figure}[tbp]
     \centering
     \includegraphics[width=\linewidth]{last-finite-times.pdf}
-    \caption{Number of trajectories for which both $\eta$ and $\xi$ remain
-    finite through time $t$, sampled every $0.8$ time units. All curves
-    use the same 307 initial conditions for which the learned surrogate
-    $G_\theta$ became nonfinite by $t=1000$. Here $M$ denotes the
-    truncation order of the Craig--Sulem series. For $M=1,\ldots,5$ we
-    estimated failure times by replaying each failed trajectory from
-    its last saved checkpoint.}
+    \caption{Percentage of all $4{,}096$ test cases ($1{,}024$ per wave
+    family) for which both $\eta$ and $\xi$ remain finite through time
+    $t$. We check each method independently every $0.8$ time units.
+    Here $M$ denotes the truncation order of the Craig--Sulem series.
+    For $M=1,\ldots,5$, we replay the final segment to estimate the
+    time between the first failed depth or finiteness check and the
+    first nonfinite field.}
     \label{fig:last-finite-times}
 \end{figure}

@@ -1,5 +1,6 @@
 """Render the original timing panels and cached trajectories, without running the GPU benchmarks."""
 
+from functools import partial
 import json
 
 import numpy as np
@@ -11,9 +12,9 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.ticker import LogLocator, NullLocator
 
-from scripts.held_out_figures import held_out_panels, runtime_seconds, test_errors, test_histories
+from scripts.held_out_figures import held_out_panels, runtime_seconds, terminal_errors, test_errors, test_histories
 from style import (
-    BLUE, DATA, FAMILIES, GRAY, GREEN, INK, LIGHT, RED, SKY, WIDTH,
+    BLUE, DATA, FAMILIES, GRAY, GREEN, INK, LIGHT, PANEL, RED, SKY, WIDTH,
     panel_title, plt, save, scientific,
 )
 
@@ -33,7 +34,7 @@ def log_axis(ax: Axes) -> None:
 
 
 def runtime_panel(ax: Axes, letter: str, title: str, seconds: dict[str, float], samples: np.ndarray) -> None:
-    """Compare M1–M5 and the surrogate against the padded M6 reference."""
+    """Compare M1–M5 and the surrogate against the M6 reference."""
     orders = range(1, 6)
     errors = np.nanmedian(samples[:5], axis=1)
     model_error = np.nanmedian(samples[-1])
@@ -48,34 +49,41 @@ def runtime_panel(ax: Axes, letter: str, title: str, seconds: dict[str, float], 
     ax.plot(seconds["model"], model_error, "*", color=BLUE, ms=18, mec="white", mew=0.8, zorder=4)
     ax.annotate(f"${scientific(model_error)}$", (seconds["model"], model_error),
                 xytext=(0, -12), textcoords="offset points", ha="center", va="top", color=BLUE)
+    # M6 supplies the reference, so its dot has only a runtime coordinate.
+    ax.plot(seconds["M6"], 0, "o", transform=ax.get_xaxis_transform(), clip_on=False,
+            color=GRAY, ms=11, mec="white", mew=1.35, zorder=5)
+    ax.annotate("$M=6$", (seconds["M6"], 0), xycoords=ax.get_xaxis_transform(),
+                xytext=(0, 9), textcoords="offset points", ha="center", color=GRAY, fontsize=14)
 
 
-def runtime_legend(fig: Figure, *, show_m6: bool) -> None:
+def runtime_legend(fig: Figure) -> None:
     handles = [
         Line2D([], [], color=GRAY, marker="o", mfc="white", mew=2, ms=9, label="Craig–Sulem series"),
         Line2D([], [], color=BLUE, marker="*", ls="", ms=19, label=r"Learned surrogate $G_\theta$"),
+        Line2D([], [], color=GRAY, marker="o", ls="", ms=10, label="Reference runtime"),
     ]
-    if show_m6:
-        handles.append(Line2D([], [], color="#767676", ls=":", label=r"Unpadded $M=6$ runtime"))
-    fig.legend(handles=handles, loc="upper center", ncol=len(handles), bbox_to_anchor=(0.53 if show_m6 else 0.5, 0.993))
+    fig.legend(handles=handles, loc="upper center", ncol=len(handles), bbox_to_anchor=(0.5, 0.993))
 
 
 def runtime() -> None:
-    timings = PROJECTED_RUN / "ada_timing_T200"
-    fig, axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
-    fig.subplots_adjust(left=0.103, right=0.985, top=0.86, bottom=0.112, hspace=0.32, wspace=0.21)
-    for ax, letter, (family, title) in zip(axes.flat, "abcd", FAMILIES, strict=True):
-        timing = json.loads((timings / f"ada_{family}.json").read_text())
-        samples = test_errors(family, PROJECTED_PANEL, model=MODEL)
-        seconds = runtime_seconds(timing, family)
-        ax.axvline(seconds["M6"], color="#767676", ls=":", lw=2.3)
-        runtime_panel(ax, letter, title, seconds, samples)
-        ax.set_xlim(0.8, 3.8)
-        ax.set_xticks(np.arange(1, 3.8, 0.5))
-    runtime_legend(fig, show_m6=True)
-    fig.supxlabel("Wall-clock seconds per rollout on RTX 6000 Ada", y=0.018, fontsize=17)
-    fig.supylabel(r"Median relative error in $\eta$ at $T=200$", x=0.012, y=0.49, fontsize=17)
-    save(fig, "accuracy-vs-runtime-1024")
+    projected = partial(test_errors, panel=PROJECTED_PANEL, model=MODEL)
+    h100 = partial(terminal_errors, classical=PANEL / "classical", learned=DATA / "modal_h100_e10_test_panel_T200_exact_w128")
+    for suffix, device, timings, limits, errors in (
+        ("-1024", "RTX 6000 Ada", PROJECTED_RUN / "ada_timing_T200", (0.8, 3.8), projected),
+        ("", "RTX 6000 Ada", DATA / "ada_e10_timing_T200_exact_w128", (0.8, 3.8), test_errors),
+        ("-h100", "H100", DATA / "modal_h100_timing_T200_exact_w128_e10", (0.9, 2.8), h100),
+    ):
+        fig, axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
+        fig.subplots_adjust(left=0.103, right=0.985, top=0.86, bottom=0.112, hspace=0.32, wspace=0.21)
+        for ax, letter, (family, title) in zip(axes.flat, "abcd", FAMILIES, strict=True):
+            path, = timings.glob(f"*_{family}.json")
+            timing = json.loads(path.read_text())
+            runtime_panel(ax, letter, title, runtime_seconds(timing, family), errors(family))
+            ax.set(xlim=limits, xticks=np.arange(1, limits[1], 0.5))
+        runtime_legend(fig)
+        fig.supxlabel(f"Wall-clock seconds per rollout on {device}", y=0.018, fontsize=17)
+        fig.supylabel(r"Median relative error in $\eta$ at $T=200$", x=0.012, y=0.49, fontsize=17)
+        save(fig, "accuracy-vs-runtime" + suffix)
 
 
 def held_out_runtime() -> None:
@@ -84,11 +92,11 @@ def held_out_runtime() -> None:
     for ax, letter, (title, seconds, samples, limits) in zip(axes, "ab", held_out_panels(), strict=True):
         runtime_panel(ax, letter, title, seconds, samples)
         ax.set_xlim(limits)
-        ax.set_xticks(np.arange(60, 161, 20))
+        ax.set_xticks(np.arange(60, 181, 20))
     low, high = zip(*(ax.get_ylim() for ax in axes), strict=True)
     for ax in axes:
         ax.set_ylim(min(low), max(high))
-    runtime_legend(fig, show_m6=False)
+    runtime_legend(fig)
     fig.supxlabel("RTX 6000 Ada benchmark (ms per 1,000 steps)", y=0.028, fontsize=17)
     fig.supylabel(r"Median relative $L^2$ error in $\eta$", x=0.012, y=0.53, fontsize=17)
     save(fig, "accuracy-vs-runtime-ood")

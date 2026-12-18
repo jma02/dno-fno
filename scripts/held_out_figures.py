@@ -69,14 +69,14 @@ def held_out_panels() -> list[tuple[str, dict[str, float], np.ndarray, tuple[flo
         timing = json.loads(path.read_text())
         steps = timing["families"][family]["steps"]
         runs.append({m: s * 1e6 / steps for m, s in runtime_seconds(timing, family).items()})
-    costs = {m: float(np.median([run[m] for run in runs])) for m in runs[0] if m != "M6"}
+    costs = {m: float(np.median([run[m] for run in runs])) for m in runs[0]}
     panels = []
     for panel, family, title in (
         (FOCUSED, "focused", "Focused wave groups, $T=50$"),
         (HUMP, "hump", "Shallow-water humps, $T=200$"),
     ):
         errors = terminal_errors(family, panel / "classical_optimized", panel / TAG)
-        panels.append((title, costs, errors, (50, 165)))
+        panels.append((title, costs, errors, (50, 190)))
     return panels
 
 
@@ -114,7 +114,7 @@ def profile_snapshots(family: str) -> dict[str, tuple[dict[str, Any], np.ndarray
                 params["crest_t"] = times[crest]
                 ratio = truth[crest, case].max() / (4 * truth[0, case].std())
                 params["crest_note"] = (
-                    rf"With $8\times$ padding, M6 reaches ${ratio:.2f}$ times the initial $H_s$, "
+                    rf"M6 reaches ${ratio:.2f}$ times the initial $H_s$, "
                     rf"the highest ratio among the 16 cases in this depth range through $T=50$."
                 )
                 frames = [0, 25, 50, 75, crest, len(times) - 1]

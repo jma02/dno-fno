@@ -1,4 +1,4 @@
-"""Plot the T=1000 comparison and last finite frames of the failed surrogate cases."""
+"""Plot accuracy and survival through T=1000 for the four test families."""
 
 import argparse
 import csv
@@ -26,37 +26,36 @@ def finite_frames(path: Path, indices: np.ndarray, offset: int) -> np.ndarray:
     """Last saved index with both fields finite. Ignore depth and the energy cutoff."""
     with np.load(path) as f:
         ok = np.isfinite(f["eta"][:, indices]).all(-1) & np.isfinite(f["xi"][:, indices]).all(-1)
-    if not ok[0].all() or ok[-1].any() or np.any(ok[1:] & ~ok[:-1]):
-        raise ValueError(f"Expected one transition from finite to nonfinite in {path}")
-    return offset + (~ok).argmax(0) - 1
+    return offset + np.logical_and.accumulate(ok, axis=0).sum(axis=0) - 1
 
 
 def collect_fields() -> None:
-    """Extract the two full histories once. M6 tail frame zero is at t=200.8."""
+    """Inspect both fields wherever the broader validation checks failed."""
     rows = []
     for family, _ in FAMILIES:
         score = json.loads((PANEL / "scores_pad2" / f"{family}.json").read_text())
-        failures = np.isfinite(np.asarray(score["first_model_invalid_t"], float))
         ids = score["simulation_ids"]
-        for start in range(0, len(ids), 32):
-            cols = np.flatnonzero(failures[start:start + 32])
-            if not cols.size:
-                continue
-            path = PANEL / "model" / f"{family}_{start:04d}.npz"
-            with np.load(path) as f:
-                np.testing.assert_array_equal(f["simulation_ids"], ids[start:start + 32])
-            model = finite_frames(path, cols, 0)
-            for half in (0, 16):
-                use = (cols >= half) & (cols < half + 16)
-                if use.any():
-                    tail = DATA / PANEL.name / "reference_pad2" / f"{family}_tail_{start + half:02d}.npz"
-                    m6 = finite_frames(tail, cols[use] - half, 251)
-                    rows.extend((family, i, ids[i], t, r)
-                                for i, t, r in zip(start + cols[use], model[use], m6, strict=True))
-        print(f"{family}: {failures.sum()} failed surrogate cases", flush=True)
-    with (FOLLOW / "fields.csv").open("w") as file:
+        model, m6 = np.full((2, len(ids)), 1250, dtype=int)
+        for ends, key, size in ((model, "model", 32), (m6, "reference", 16)):
+            flagged = np.isfinite(np.asarray(score[f"first_{key}_invalid_t"], float))
+            for start in range(0, len(ids), size):
+                cols = np.flatnonzero(flagged[start:start + size])
+                if not cols.size:
+                    continue
+                if key == "model":
+                    path = PANEL / "model" / f"{family}_{start:04d}.npz"
+                    with np.load(path) as f:
+                        np.testing.assert_array_equal(f["simulation_ids"], ids[start:start + size])
+                    ends[start + cols] = finite_frames(path, cols, 0)
+                else:
+                    # All M6 cases passed through T=200. Tail frame zero is at t=200.8.
+                    tail = DATA / PANEL.name / "reference_pad2" / f"{family}_tail_{start:02d}.npz"
+                    ends[start + cols] = finite_frames(tail, cols, 251)
+        rows.extend((family, sid, t, r) for sid, t, r in zip(ids, model, m6, strict=True))
+        print(f"{family}: {(model == 1250).sum()} surrogate and {(m6 == 1250).sum()} M6 survivors", flush=True)
+    with (FOLLOW / "finite-frames.csv").open("w") as file:
         writer = csv.writer(file)
-        writer.writerow(["family", "index", "simulation_id", "model_last_finite_frame", "M6_last_finite_frame"])
+        writer.writerow(["family", "simulation_id", "model_last_finite_frame", "M6_last_finite_frame"])
         writer.writerows(rows)
 
 
@@ -112,8 +111,8 @@ def runtime_figures() -> None:
 
     accuracy.subplots_adjust(left=0.103, right=0.985, top=0.86, bottom=0.112, hspace=0.32, wspace=0.21)
     for ax in err_axes.flat:
-        ax.set(xlim=(57, 167), xticks=np.arange(60, 161, 20))
-    runtime_legend(accuracy, show_m6=False)
+        ax.set(xlim=(57, 190), xticks=np.arange(60, 181, 20))
+    runtime_legend(accuracy)
     accuracy.supxlabel("RTX 6000 Ada benchmark (ms per 1,000 steps)", y=0.018, fontsize=17)
     accuracy.supylabel(r"Median relative $L^2$ error in $\eta$ at $T=1000$", x=0.012, y=0.49, fontsize=17)
     save(accuracy, "accuracy-vs-runtime-T1000")
@@ -131,69 +130,37 @@ def runtime_figures() -> None:
 
 
 def finite_figures() -> None:
-    """Pair all six CS orders with each failed surrogate. Keep unfinished pairs as bounds."""
-    with (FOLLOW / "fields.csv").open() as file:
+    """Compare all methods on every initial condition through T=1000."""
+    with (FOLLOW / "finite-frames.csv").open() as file:
         cases = list(csv.DictReader(file))
-    keys = [(r["family"], int(r["simulation_id"])) for r in cases]
     model = np.array([int(r["model_last_finite_frame"]) for r in cases])
-    cs = np.empty((6, len(keys)), int)
+    cs = np.full((6, len(cases)), 1250, dtype=int)
     cs[5] = [int(r["M6_last_finite_frame"]) for r in cases]
-    censored = np.zeros_like(cs, bool)
-    shifted = np.zeros_like(cs, bool)
-    replays = {}
-    for name in ("replay", "dry-m1"):
-        with (FOLLOW / f"{name}.csv").open() as file:
-            for r in csv.DictReader(file):
-                key = int(r["order"]), r["family"], int(r["simulation_id"])
-                replays[key] = tuple(int(r[k]) for k in ("archived_invalid", "invalid", "nonfinite"))
+    index = {(r["family"], int(r["simulation_id"])): i for i, r in enumerate(cases)}
 
-    continuations = {}
-    for path in FOLLOW.glob("M?.npz"):
-        with np.load(path) as f:
-            for j, sid in enumerate(f["simulation_ids"]):
-                key = int(path.stem[1]), str(f["families"][j]), int(sid)
-                continuations[key] = int(f["first_invalid_frame"][j]), str(f["reason"][j]), int(f["frame"])
-
-    with (FOLLOW / "last-finite-times.csv").open("w") as file:
-        writer = csv.writer(file)
-        writer.writerow(["order", "family", "index", "simulation_id", "model_last_finite_t",
-                         "cs_last_finite_t", "cs_finite_through_t", "model_minus_cs", "source",
-                         "archived_first_invalid_t", "replay_first_invalid_t"])
-        for i in range(6):
-            for j, (family, sid) in enumerate(keys):
-                key = i + 1, family, sid
-                source = "saved fields"
-                archived = replayed = 0
-                reason = ""
-                extended = key in continuations
-                if extended:
-                    archived, reason, stop = continuations[key]
-                    censored[i, j] = archived < 0
-                    cs[i, j] = stop if archived < 0 else archived - 1
-                    source = "stopped" if archived < 0 else "continuation"
-                if i < 5 and (not extended or reason == "dry"):
-                    archived, replayed, nonfinite = replays.pop(key)
-                    shifted[i, j] = archived != replayed
-                    cs[i, j] = nonfinite - 1
-                    source = "GPU replay" if extended else "CPU replay"
-                t = cs[i, j] * 4 / 5
-                writer.writerow([i + 1, family, cases[j]["index"], sid, model[j] * 4 / 5,
-                                 "" if censored[i, j] else t, t,
-                                 "" if censored[i, j] else (model[j] - cs[i, j]) * 4 / 5, source,
-                                 archived * 4 / 5 if archived > 0 else "", replayed * 4 / 5 if replayed else ""])
-            delta = model - cs[i]
-            print(f"M{i+1}  model later {(delta>0).sum()}, equal {(delta==0).sum()}, "
-                  f"CS later {(delta<0).sum()} ({censored[i].sum()} bounds), "
-                  f"median difference {np.median(delta)*4/5:g}, shifted replays {shifted[i].sum()}")
-    if replays:
-        raise ValueError(f"Unpaired replays: {list(replays)}")
+    # The archive gives the first failed check. Replay estimates the delay
+    # from that check to the first nonfinite field if depth was lost first.
+    with (FOLLOW / "replay.csv").open() as file:
+        delay = {(int(r["order"]), r["family"], int(r["simulation_id"])):
+                 int(r["nonfinite"]) - int(r["invalid"]) for r in csv.DictReader(file)}
+    for order in range(1, 6):
+        for family, _ in FAMILIES:
+            score = json.loads((PANEL / f"M{order}/scores_pad2/{family}.json").read_text())
+            for sid, t in zip(score["simulation_ids"], score["first_model_invalid_t"], strict=True):
+                if t is not None:
+                    first = round(t / .8) + delay[order, family, sid]
+                    cs[order - 1, index[family, sid]] = first - 1
 
     # A case with last finite frame k leaves the curve at k + 1.
     with plt.rc_context(RC):
         fig, ax = plt.subplots(figsize=(6.5, 3.55))
-        fig.subplots_adjust(left=0.104, right=0.969, top=0.975, bottom=0.154)
+        fig.subplots_adjust(left=0.117, right=0.969, top=0.975, bottom=0.154)
         frames = np.arange(1251)
         times = frames * 4 / 5
+
+        def fraction_finite(ends: np.ndarray) -> np.ndarray:
+            return (len(ends) - np.searchsorted(np.sort(ends), frames)) / len(ends)
+
         # Stagger symbols on the closely spaced CS curves. Draw the shared surrogate on top.
         styles = (
             ("#347957", "-", ""),
@@ -203,27 +170,27 @@ def finite_figures() -> None:
             (RED, "-", "o"),
             (GRAY, "--", ""),
         )
-        ax.step(times, len(keys) - np.searchsorted(np.sort(model), frames), where="post",
+        ax.step(times, fraction_finite(model), where="post",
                 label=r"Learned surrogate $G_\theta$", color=BLUE, lw=1.85, zorder=3)
         for order, (ends, (color, line, marker)) in enumerate(zip(cs, styles, strict=True), 1):
-            counts = len(keys) - np.searchsorted(np.sort(ends), frames)
-            ax.step(times, counts, where="post", label=f"$M={order}$", color=color, ls=line, lw=1.22,
+            ax.step(times, fraction_finite(ends), where="post", label=f"$M={order}$", color=color, ls=line, lw=1.22,
                     marker=marker, ms=3.5, mfc="white", mew=0.85, markevery=(330 + 19 * order, 122))
-        ax.set(xlim=(0, 1000), ylim=(-5, 319), xticks=np.arange(0, 1001, 200), yticks=np.arange(0, 301, 50),
+        ax.set(xlim=(0, 1000), ylim=(.875, 1.005), xticks=np.arange(0, 1001, 200), yticks=np.arange(88, 101, 2) / 100,
                xlabel=r"Time $t$", ylabel="Trajectories still finite")
-        ax.legend(loc="upper right", handlelength=2.3, handletextpad=0.55, labelspacing=0.52, fontsize=9.3)
+        ax.yaxis.set_major_formatter("{x:.0%}")
+        ax.legend(loc="lower left", handlelength=2.3, handletextpad=0.55, labelspacing=0.52, fontsize=9.3)
         save(fig, "last-finite-times")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--collect", action="store_true", help="Refresh last finite frames from full histories")
-    if parser.parse_args().collect or not (FOLLOW / "fields.csv").exists():
+    if parser.parse_args().collect or not (FOLLOW / "finite-frames.csv").exists():
         collect_fields()
     finite_figures()
     runtime_figures()
     with PdfWriter() as pdf:
-        for stem, title in (("last-finite-times", "Last finite times by CS order"),
+        for stem, title in (("last-finite-times", "Fraction of trajectories still finite"),
                             ("accuracy-vs-runtime-T1000", "Accuracy and runtime at T = 1000"),
                             ("completion-vs-runtime-T1000", "Survival rate at T = 1000")):
             pdf.append(OUT / f"{stem}.pdf", outline_item=title)

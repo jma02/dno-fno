@@ -1,10 +1,10 @@
 """Surface error against single-rollout runtime: learned surrogate vs Craig-Sulem orders M1-M5.
 
 The Ada plot reports median terminal relative L2 errors in eta over 128 s004 test cases
-per family against FP64 pad-8 M6. The surrogate is the epoch-10 weight EMA of
+per family against FP64 M6. The surrogate is the epoch-10 weight EMA of
 s004_c45_had0_normuon_fb_d384_e10_f32. Runtimes use a separate case per family. Each x coordinate is the median
 of three synchronized warm batch-one rollouts (1024 grid points, 20,000 steps, 251 saved frames) with the
-exact 128-channel cooperative kernel or the unpadded classical kernel. The dotted line times unpadded M6.
+exact 128-channel cooperative kernel or the classical kernel. The dot on the time axis marks M6 runtime.
 
     uv run --no-sync final-paper-plots/accuracy_vs_runtime.py
 
@@ -32,7 +32,7 @@ from matplotlib.lines import Line2D
 from matplotlib.transforms import Bbox
 from matplotlib.ticker import LogLocator, NullLocator
 
-from style import AXIS, BLUE, INK_2, MUTED, TEXT_WIDTH, error_label, plt
+from style import BLUE, INK_2, MUTED, TEXT_WIDTH, error_label, plt
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -80,8 +80,10 @@ for i, (ax, (title, costs, samples, xlim)) in enumerate(zip(axes.flat, panels, s
     errors = np.nanmedian(samples[:5], axis=1)
     model_error = np.nanmedian(samples[-1])
     times = [costs[f"M{m}"] for m in ORDERS]
-    if not args.held_out:
-        ax.axvline(costs["M6"], color=AXIS, ls=":", lw=1, zorder=1)
+    ax.plot(costs["M6"], 0, "o", transform=ax.get_xaxis_transform(), clip_on=False,
+            color=INK_2, ms=5.5, mec="white", mew=.7, zorder=5)
+    ax.annotate("$M = 6$", (costs["M6"], 0), xycoords=ax.get_xaxis_transform(),
+                xytext=(0, 5), textcoords="offset points", ha="center", color=INK_2, fontsize=7)
     ax.plot(times, errors, color=MUTED, lw=1, zorder=2)
     ax.scatter(times, errors, s=22, color="white", edgecolors=MUTED, linewidths=1, zorder=3)
     row = [ax.annotate(f"$M = {m}$", (t, e), xytext=(5, 3), textcoords="offset points", color=INK_2, fontsize=7)
@@ -91,7 +93,7 @@ for i, (ax, (title, costs, samples, xlim)) in enumerate(zip(axes.flat, panels, s
                               textcoords="offset points", ha="right", va="top", color=INK_2, fontsize=7)
     labels.append((ax, row, model_label, list(zip(times, errors)), (costs["model"], model_error)))
     if args.held_out:
-        ax.set_xticks(np.arange(60, 161, 20))
+        ax.set_xticks(np.arange(60, 181, 20))
         title = f"({'ab'[i]})  {title}"
     ax.set_title(title, loc="left", pad=3)
     ax.set_yscale("log")
@@ -106,9 +108,8 @@ if args.held_out:
 handles = [
     Line2D([], [], color=MUTED, lw=1, marker="o", mfc="white", mec=MUTED, ms=4.5, label="Craig–Sulem series, order $M$"),
     Line2D([], [], color=BLUE, marker="*", ls="none", ms=9, mec="white", mew=0.6, label=r"learned surrogate $G_\theta$"),
+    Line2D([], [], color=INK_2, marker="o", ls="none", ms=5, label="reference runtime"),
 ]
-if not args.held_out:
-    handles.append(Line2D([], [], color=AXIS, ls=":", lw=1, label="unpadded $M = 6$ (time only)"))
 fig.legend(handles=handles, loc="upper center", ncol=len(handles), bbox_to_anchor=(0.5, 0.995))
 fig.canvas.draw()
 
@@ -133,11 +134,12 @@ for ax, row, model_label, points, star in labels:
             label.xyann = (-5, -3)
             label.set(ha="right", va="top")
     taken = [*(marker_box(ax, point, 4) for point in points), *(label.get_window_extent() for label in row)]
-    for xytext, ha, va in (((-6, -3), "right", "top"), ((6, 3), "left", "bottom"), ((6, -3), "left", "top"),
-                           ((-6, 3), "right", "bottom")):
+    for xytext, ha, va in (((-6, -3), "right", "top"), ((0, -6), "center", "top"), ((6, 3), "left", "bottom"),
+                           ((6, -3), "left", "top"), ((-6, 3), "right", "bottom")):
         model_label.xyann = xytext
         model_label.set(ha=ha, va=va)
-        if not any(model_label.get_window_extent().overlaps(box) for box in taken):
+        extent = model_label.get_window_extent()
+        if extent.x0 > ax.bbox.x0 + 3 and not any(extent.overlaps(box) for box in taken):
             break
     else:
         model_label.xyann = (-6, -3)

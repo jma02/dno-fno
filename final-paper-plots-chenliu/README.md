@@ -9,15 +9,17 @@ From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.
 - The RTX 6000 Ada comparison and both time histories use the projected FB384 epoch-10 weight EMA on 1,024 test cases per family. The standalone `accuracy-vs-runtime.pdf` and H100 figures retain their original 128-case and 32-case comparisons, respectively.
 - The eight snapshot figures use the epoch-10 weight EMA. The near-median case ranks 65th out of 128 by increasing terminal error in each family. The severe examples retain the original cases and event times selected from M6 independently of the new comparisons. Each inset magnifies the largest pointwise gap near the worst grid point using Fourier interpolation. The panel label reports relative L² error over the full surface. To regenerate the trajectories, run `uv run --no-sync final-paper-plots/profile_snapshots.py --gpu 0` once with and once without `--severe` before building this gallery.
 - The held-out comparison pools the 16 finite-depth and 16 deep-water focused groups at $T=50$. Six of the 32 groups reach a crest of at least $1.25H_s$ by then, where $H_s$ is four times the initial standard deviation of the surface. The second panel shows 32 shallow-water Gaussian humps at $T=200$.
-- The error is the median relative surface error against M6 with eightfold padding. All 32 focused references pass the energy and depth checks through $T=50$. In longer runs, cases 9 and 16 first exceed the relative energy tolerance of $10^{-3}$ at $t=54.4$ and have NaNs at $t=55.2$.
-- Both held-out panels compare M1–M5 and the learned surrogate using the same cost per 1,000 steps. We divide each of the four original Ada benchmark times by 20 and take the median across families.
-- The focused profiles show the largest crest relative to initial significant wave height in each depth group through $T=50$. We select the case and saved time using padded M6 alone. The hump example ranks 17th of 32 by terminal surface error. Both styles read the same snapshots through `scripts/held_out_figures.py`.
+- The error is the median relative surface error against M6. All 32 focused references pass the energy and depth checks through $T=50$. In longer runs, cases 9 and 16 first exceed the relative energy tolerance of $10^{-3}$ at $t=54.4$ and have NaNs at $t=55.2$.
+- Both held-out panels use a single runtime per method for M1–M6 and the learned surrogate. We divide each of the four original Ada benchmark times by 20 and take the median across families.
+- The focused profiles show the largest crest relative to initial significant wave height in each depth group through $T=50$. We select the case and saved time using M6 alone. The hump example ranks 17th of 32 by terminal surface error. Both styles read the same snapshots through `scripts/held_out_figures.py`.
 - The Tanaka translation plot compares $G_0 + G_1$ with M6 for a single wave. The Fourier mode-share figure is archived in `temp-paper-plots/chenliu/`.
 - The two mode-balance figures (manuscript Figures 6–7) have no counterpart in `final-paper-plots/`. They follow one Benjamin–Feir run and one two-way JONSWAP/TMA sea at order six. They keep the 6.5 in layout drawn for the manuscript, with bold panel letters.
 
 ## Accuracy, runtime and Hamiltonian drift
 
-The three figures read the [rescored histories](../scripts/README.md#fb384-training-and-evaluation) from `outputs/fb384_projected/epoch10/activation_precision/test_panel_s004_1024_T200/`. Each method uses its own fixed set of completed trajectories throughout. M1 completed 1,020 of the 1,024 Stokes cases. The runtime plot reports median relative surface error at $T=200$. The time histories show mean relative surface error and mean absolute relative Hamiltonian drift. We use M6 with eightfold padding to compute the reference surface and evaluate the Hamiltonian on each trajectory. Drift is relative to that trajectory’s initial energy.
+In every accuracy–runtime panel, the filled dot labeled $M=6$ marks the measured reference runtime on the horizontal axis. M6 supplies the reference, so its error against itself is zero and has no position on the logarithmic error axis.
+
+The three figures read the [rescored histories](../scripts/README.md#fb384-training-and-evaluation) from `outputs/fb384_projected/epoch10/activation_precision/test_panel_s004_1024_T200/`. Each method uses its own fixed set of completed trajectories throughout. M1 completed 1,020 of the 1,024 Stokes cases. The runtime plot reports median relative surface error at $T=200$. The time histories show mean relative surface error and mean absolute relative Hamiltonian drift. We use M6 to compute the reference surface and evaluate the Hamiltonian on each trajectory. Drift is relative to that trajectory’s initial energy.
 
 The horizontal coordinates use the same projected EMA and CUDA kernel as the histories. Each is the median of three warm runs on one separate case per family. To collect the timings, set `CUDA_VISIBLE_DEVICES` to the UUID of one idle RTX 6000 Ada and run
 
@@ -167,21 +169,18 @@ uv run --no-sync final-paper-plots-chenliu/build.py
 
 The three pages of `long-time-comparisons.pdf` use the projected epoch-10 EMA. Each family has 1,024 initial conditions.
 
-The first page covers the 307 cases in which the surrogate became nonfinite by $T=1000$ (284 Stokes, 21 Tanaka and two Benjamin–Feir). Last finite time is the last saved time before either $\eta$ or $\xi$ contains a NaN or infinity. Observations are 0.8 time units apart. This selection cannot measure failure rates across the whole panel.
-
-- Page one shows how many of these trajectories remain finite through each observation over $0 \le t \le 1000$. The seven curves compare the surrogate with Craig–Sulem orders 1–6 on the same initial conditions.
+- Page one shows the percentage of all 4,096 test cases for which both $\eta$ and $\xi$ remain finite through each observation, spaced 0.8 time units apart. A case leaves a method's curve at the first NaN or infinity for that method. At $T=1000$, the surrogate retains 3,789 cases and M1–M6 retain 3,808, 3,735, 3,672, 3,740, 3,644 and 3,619, respectively.
 - Page two measures relative surface error against M6 on the intersection of cases passing all methods' checks through $T=1000$. This leaves 607 Stokes, 991 Tanaka, 929 Benjamin–Feir and 1,024 JONSWAP/TMA cases. M6 also requires finite Neumann data and relative Hamiltonian drift at most $10^{-3}$. Runtime in milliseconds per 1,000 steps is the median of three warm 20,000-step RTX 6000 Ada measurements divided by 20.
 - Page three shows survival rates by method. Each bar gives the percentage of all 1,024 initial conditions in that family for which both fields remain finite and depth stays positive at every saved time through $T=1000$.
 
 For the manuscript, include `last-finite-times.tex` at full text width (6.5 inches). The snippet uses `graphicx` and reads `last-finite-times.pdf` from the graphics search path.
 
-The surrogate and M6 times come directly from saved fields. For 1,480 earlier M1–M5 failures the archive combined loss of positive depth and loss of finiteness in one flag. We estimated these endpoints by replaying the final segment from the preceding checkpoint on CPU. The first failed check shifted in 43 M1 cases and one M3 case. Three M1 comparisons reversed relative to using the original last passing frame. All six median paired differences stayed the same. Six M1 continuations lost positive depth first. A GPU replay reproduced those depth events and found nonfinite fields one frame later.
+The surrogate and M6 times come from saved fields. Of the 530 M6 trajectories flagged by the broader reference checks, 53 remain finite. The compact M1–M5 archives combine loss of positive depth and loss of finiteness in one flag. For each of the 1,881 flagged trajectories we replayed the final segment on CPU to estimate the delay from the first failed check to the first nonfinite field. The delay was one saved interval in 35 cases and zero in the others. The first failed check shifted on replay in 49 M1, one M2 and two M3 cases. We therefore add the estimated delay to the original recorded time.
 
-With the long panel, reference tails, continuation checkpoints and Ada timings in place, run the following from the repository root. The first two commands recover the replay tables once. Use the original continuation GPU for the second command. The last command caches the full-history endpoints and writes `last-finite-times.csv` and `runtime-T1000.csv` under the panel's `continuations` directory. Add `--collect` to refresh the endpoint cache.
+With the long panel, reference tails and Ada timings in place, run the following from the repository root. The first command fills missing entries in `replay.csv`. The second caches the surrogate and M6 endpoints in `finite-frames.csv` and writes `runtime-T1000.csv` in the panel's `continuations` directory. Add `--collect` to refresh the endpoint cache.
 
 ```bash
 panel=outputs/fb384_projected/epoch10/activation_precision/test_panel_s004_1024_T1000
 JAX_PLATFORMS=cpu uv run --no-sync python -m scripts.replay_finite_times "$panel" --workers 31
-CUDA_VISIBLE_DEVICES=0 uv run --no-sync python -m scripts.replay_finite_times "$panel" --dry-m1
 uv run --no-sync python final-paper-plots-chenliu/long_time.py
 ```
