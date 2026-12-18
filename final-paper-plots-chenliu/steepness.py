@@ -104,10 +104,10 @@ def render(*, expanded: bool = True) -> None:
     ratios, ratio_axes = plt.subplots(2, 2, figsize=(WIDTH, 9.0), sharey=True)
     absolute, error_axes = plt.subplots(2, 2, figsize=(WIDTH, 9.0))
     series = (
-        dict(color="#979797", marker="o", mfc="white", mew=1.7, ms=6.5, lw=2.0),
-        dict(color="#585858", marker="s", mfc="white", mew=1.7, ms=6.3, lw=2.1),
-        dict(color=INK, marker="^", mfc="white", mew=1.7, ms=7, lw=2.0),
-        dict(color=BLUE, marker="*", mec="white", mew=.65, ms=14, lw=2.7, zorder=5),
+        dict(color="#979797", marker="o", mfc="white", mew=1.4, ms=5.5, lw=2.0),
+        dict(color="#585858", marker="s", mfc="white", mew=1.4, ms=5.0, lw=2.1),
+        dict(color=INK, marker="^", mfc="white", mew=1.4, ms=5.8, lw=2.0),
+        dict(color=BLUE, marker="*", mec="white", mew=.55, ms=10.5, lw=2.7, zorder=5),
     )
     for (family, title), letter, ax, err in zip(FAMILIES, "abcd", ratio_axes.flat, error_axes.flat, strict=True):
         label, bounds, limits, ticks = AXES[family]
@@ -120,10 +120,14 @@ def render(*, expanded: bool = True) -> None:
             panel.yaxis.set_minor_locator(NullLocator())
             panel.margins(y=.12)
         levels, values, points = summarize(family, expanded)
-        ax.plot(points[:, 0], points[:, 1], label="Median ratio", **series[-1])
+        # Keep all median vertices, but avoid stacking markers on the lowest Stokes levels.
+        markers = None
+        if family == "stokes":
+            markers = (points[:, 0] == points[0, 0]) | (points[:, 0] >= bounds[0])
+        ax.plot(points[:, 0], points[:, 1], markevery=markers, label="Median ratio", **series[-1])
         ax.scatter(levels, values, color=SKY, alpha=.26, s=16, linewidths=0, label="Individual wave")
-        for data, style, name in zip(points[:, 2:].T, series, ("M2", "M3", "M4", r"Surrogate $G_	heta$"), strict=True):
-            err.plot(points[:, 0], data, label=name, **style)
+        for data, style, name in zip(points[:, 2:].T, series, ("M2", "M3", "M4", r"Surrogate $G_\theta$"), strict=True):
+            err.plot(points[:, 0], data, markevery=markers, label=name, **style)
         ax.axhline(1, color=RED, ls="--", lw=1.8, label="Equal errors", zorder=1)
         for panel in (ax, err):
             panel.axvspan(*bounds, color=GREEN, lw=0, zorder=0, label="Family training range")

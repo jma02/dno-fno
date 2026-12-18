@@ -6,14 +6,15 @@
     third-order Craig--Sulem approximation at $T=200$. Each dot gives the
     ratio of the two $L^2$ errors in $\eta$ against the sixth-order
     reference for one initial condition. Values below one favor the
-    surrogate. Stars show medians over at least two cases. Shading marks
-    each family's training range. Benjamin--Feir medians pool the available
-    sideband spacings at each steepness. At $\epsilon_c=0.125$ one case
-    has $\Delta n=1$ and eight have $\Delta n=n_c/3$.
-    JONSWAP/TMA pools all directions in slope bins of width $0.01$.
-    Above the training range, the four panels contain 15, 6, 21 and 90
-    usable comparisons, respectively. All 21 Benjamin--Feir comparisons
-    there use the wider sidebands.}
+    surrogate. The blue curve connects median ratios at each steepness.
+    Shading marks each family's training range. Panel (c) pools
+    Benjamin--Feir waves over the available sideband spacings at each
+    steepness. The mix of spacings varies with steepness. Panel (d) pools
+    all propagation directions in slope bins of width $0.01$.
+    Each family adds 256 sixth-order references on either side of its
+    training range to the pilot sample. Restricting to cases where both
+    methods reach $T=200$ gives 574, 564, 1{,}086 and 673 comparisons
+    in panels (a)--(d), respectively.}
     \label{fig:steepness-m3}
 \end{figure}
 
@@ -23,11 +24,13 @@
     \caption{Median relative $L^2$ error in surface elevation at $T=200$
     against the sixth-order Craig--Sulem reference. At each steepness
     we use the same initial conditions for all four methods and show
-    medians only where at least two cases remain. Shading marks the
-    training range. Panel (c) pools Benjamin--Feir waves at each
-    steepness, with sideband spacing $\Delta n=1$ at the low end and
-    $\Delta n=n_c/3$ at the high end. The JONSWAP/TMA curves pool 161 accepted seas across all
-    27 parameter groups. Of the 199 seas drawn above the training range,
-    90 passed the adjustment and production checks.}
+    medians only where at least two cases remain. Shading marks each
+    family's training range. Panel (c) includes 32 additional
+    Benjamin--Feir waves at each of 16 steepnesses from
+    $\epsilon_c=0.055$ to $0.130$ in steps of $0.005$. Below the training
+    range the comparisons use $\Delta n=1$, and above it they use
+    $\Delta n=n_c/3$. Panel (d) pools all 27 JONSWAP/TMA parameter groups
+    in slope bins of width $0.01$. The four methods completed 574, 564,
+    1{,}085 and 673 common cases in panels (a)--(d), respectively.}
     \label{fig:error-steepness}
 \end{figure}

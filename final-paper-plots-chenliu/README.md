@@ -48,23 +48,27 @@ At $T=200$, let $e$ be the relative $L^2$ error in the surface elevation against
 `error-vs-steepness.pdf` shows median errors on the cases where all four methods and M6 succeeded.
 Both figures use the projected FB384 epoch-10 weight EMA. The shading marks the marginal training range of each family.
 
-- Stokes uses four deep-water and four finite-depth carriers at each $ka$. Tanaka uses eight single crests of varying depth, position and direction at each height-to-depth ratio.
-- Benjamin–Feir uses two sweeps. At $\Delta n=1$ the training ceiling for carriers 12–19 varies from about 0.082 to 0.084. At $\Delta n=n_c/3$ the training interval is approximately 0.118–0.130. Both sweeps hold the carrier, sidebands, perturbation ratio and translation fixed as steepness varies. Each has eight waves per level.
-- JONSWAP/TMA pools 161 accepted seas from all 27 depth, spectral and direction groups. Each sea has equal weight. The slope is the initial RMS slope of the stronger propagation direction before adjustment. The markers use median slopes and errors or ratios in bins of width 0.01. Of 199 draws above 0.06, 90 passed the adjustment and production screens. The steepest bin thus represents a selected subset.
+The figures pool the original pilot with the additional cases described below. Each comparison uses one initial condition at one steepness. Within a controlled sweep, waves at different steepnesses can share the same carrier, phase or other parameters.
 
-The curves describe accuracy conditional on completion. At each of 251 saved times both fields must be finite and water depth positive everywhere. M6 must also stay within $10^{-3}$ relative energy drift. The three controlled families use M6 with twofold padding for time stepping and eightfold padding for energy. The archived JONSWAP/TMA references use eightfold padding throughout. The renderer writes per-case errors and summary counts to `outputs/fb384_projected/epoch10/activation_precision/steepness_T200/`.
+| Family | M6 references | Below range, surrogate and M3 | In range | Above range | Total ratios | All four methods |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stokes | 575 | 264 | 40 | 270 | 574 | 574 |
+| Tanaka, single crest | 564 | 272 | 30 | 262 | 564 | 564 |
+| Benjamin–Feir | 1,101 | 272 | 550 | 264 | 1,086 | 1,085 |
+| JONSWAP/TMA | 673 | 288 | 39 | 346 | 673 | 673 |
+| Total | 2,913 | 1,096 | 659 | 1,142 | 2,897 | 2,896 |
 
-Each curve requires at least two comparisons per marker. At 0.125 the Benjamin–Feir median includes one narrow and eight wide cases. These counts and median ratios pool individual comparisons across each side of the training range.
+Of the waves that passed the M6 checks, one Stokes case failed with the surrogate. On Benjamin–Feir waves, M3 failed on 15 and M2 failed on those 15 plus one more.
 
-| Family | Below range | Median ratio | Above range | Median ratio |
-| --- | ---: | ---: | ---: | ---: |
-| Stokes | 8/8 | 70.58 | 15/16 | 0.241 |
-| Tanaka, single crest | 16/16 | 4.99 | 6/16 | 0.102 |
-| Benjamin–Feir, narrow | 16/16 | 6.69 | 0/16 | — |
-| Benjamin–Feir, wide | — | — | 21/24 | 0.039 |
-| JONSWAP/TMA | 32/32 | 0.708 | 90/199 | 0.058 |
+- Stokes spans both deep and finite water. Tanaka uses single crests with varying depth, position and propagation direction.
+- Benjamin–Feir medians pool completed cases at each carrier steepness. The green band spans the whole family. Each carrier and sideband pair has a narrower training interval. For instance, at $\Delta n=1$ the training ceiling for carriers 12–19 varies from about 0.082 to 0.084. At $\Delta n=n_c/3$ the interval is approximately 0.118–0.130. Six pilot waves inside the green band are outside their own mode-specific training intervals.
+- JONSWAP/TMA pools all 27 depth, spectral and direction groups. Each sea has equal weight. The slope is the initial RMS slope of the stronger propagation direction before adjustment. The markers use median slopes and errors or ratios in bins of width 0.01.
 
-Denominators include the seas rejected during dataset generation. Of the 24 wide-sideband cases above the training range, 23 passed the M6 checks and the surrogate completed all 23. M2 and M3 lost the same two cases at 0.15. Above the training limit, the Tanaka curves have four cases at 0.48 and two at 0.51.
+The curves describe accuracy conditional on completion. At each of 251 saved times both fields must be finite and water depth positive everywhere. M6 must also stay within $10^{-3}$ relative energy drift. The M6 solver uses twofold padding for time stepping and eightfold padding for energy, except for the archived JONSWAP/TMA pilot references which use eightfold padding throughout. The renderer writes per-case errors and summary counts to `outputs/fb384_projected/epoch10/activation_precision/steepness_T200/`. The `paired` column counts finite surrogate/M3 ratios, and `all_methods` counts the common cases for the absolute errors. Both curves require at least two cases per median.
+
+### Pilot runs
+
+The pilot contributed 63 Stokes, 52 single-crest Tanaka, 75 Benjamin–Feir and 161 JONSWAP/TMA comparisons. Of the 199 pilot sea draws above the training range, 90 passed the adjustment and production screens.
 
 To rebuild the panels, start with the projected EMA, optimized CUDA library and the two slope pilots. The pilot commands use the default settings for `outputs/jonswap_slope_pilot_20261114_b` and `--seed 20261115 --per-bin 2 --edges .065 .07 .075 .08` for `outputs/jonswap_slope_pilot_steep_20261114` with `scripts/jonswap_slope_pilot.py`.
 
@@ -89,7 +93,18 @@ For each family we draw 256 new cases below the training range and 256 above it.
 
 When a reference fails we draw additional cases at the same steepness or in the same slope bin. Only M6 determines eligibility. The first successful references in draw order fill the deficit, so carrier and depth distributions can change with steepness. Failed surrogate or Craig–Sulem runs stay in the case files. The summary rows `new_below` and `new_above` isolate the expansion. The figures pool it with the pilot.
 
-The additional Benjamin–Feir controls span 0.055 to 0.130 in steps of 0.005. For each steepness we distribute 32 waves as evenly as possible over the carrier and sideband combinations allowed by the training sampler. These 512 in-range draws are separate from the 512 out-of-range reference cases.
+The first 512 draws per family yielded 488 Stokes, 380 Tanaka and 500 Benjamin–Feir references. Of the additional draws at the affected steepnesses, 29 of 39 Stokes, 160 of 309 Tanaka and 17 of 19 Benjamin–Feir passed. We retained 24, 132 and 12 in draw order within each level. For JONSWAP/TMA, 536 of 544 seas passed adjustment and production. All 512 selected seas passed M6. The case files include the first draws and retained replacements, so their row counts omit discarded draws.
+
+The additional Benjamin–Feir controls span 0.055 to 0.130 in steps of 0.005. At each steepness we distribute 32 waves as evenly as possible across the carrier and sideband combinations allowed by the training sampler. The controls cover all 66 combinations across the full sweep. All 512 in-range draws completed with every method. They are separate from the 512 out-of-range reference cases.
+
+The following results isolate the 512 new out-of-range references per family. Wins count cases with lower surrogate error than M3 among the available comparisons. Each ratio is the median of the casewise surrogate error divided by M3 error.
+
+| Family | Below range, wins / comparisons | Median ratio | Above range, wins / comparisons | Median ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Stokes | 0 / 256 | 60.35 | 236 / 255 | 0.192 |
+| Tanaka, single crest | 16 / 256 | 2.951 | 256 / 256 | 0.117 |
+| Benjamin–Feir | 0 / 256 | 4.456 | 243 / 243 | 0.0324 |
+| JONSWAP/TMA | 161 / 256 | 0.708 | 256 / 256 | 0.0708 |
 
 After building the pilot, run these commands from the repository root with the same CUDA library. The reference workers can run concurrently.
 
