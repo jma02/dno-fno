@@ -2,7 +2,7 @@
 
 The two wave-example figures use distinct selections of eight profiles. Each renderer reads its own archived `profiles/wave-profile-examples-data.npz` so both figures retain their original curves and labels.
 
-[Browse all 20 figures](all-figures.pdf) using the PDF bookmarks. Each figure also has a vector PDF and a 300 dpi PNG. The filenames mirror `final-paper-plots/`. Typography, line weights, and colors follow [Chen Liu’s scientific figure guide](https://github.com/ChenLiu-1996/figures4papers/tree/main/scientific-figure-making).
+[Browse all 21 figures](all-figures.pdf) using the PDF bookmarks. Each figure also has a vector PDF and a 300 dpi PNG. The filenames mirror `final-paper-plots/`. Typography, line weights, and colors follow [Chen Liu’s scientific figure guide](https://github.com/ChenLiu-1996/figures4papers/tree/main/scientific-figure-making).
 
 From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.py`. The build reads local data from `outputs/`. The translation plot uses Tanaka case 3686647 from the Ada timing archive in `outputs/steep_stokes_figures_20261105/reference_T200/`. It recomputes the first-order Tanaka trajectory and the two mode-balance simulations on CPU.
 
@@ -39,6 +39,48 @@ To rebuild these three figures and refresh the gallery from the repository root,
 
 ```bash
 PYTHONPATH=final-paper-plots-chenliu uv run --no-sync python -c 'from build import runtime, histories, gallery; runtime(); histories(); gallery()'
+```
+
+## Steepness outside the training range
+
+At $T=200$, let $e$ be the relative $L^2$ error in the surface elevation against M6.
+`steepness-vs-M3.pdf` shows individual $e_{G_\theta}/e_{M3}$ values and their median at each steepness. Values below one favor the surrogate.
+`error-vs-steepness.pdf` shows median errors on the cases where all four methods and M6 succeeded.
+Both figures use the projected FB384 epoch-10 weight EMA. The shading marks the marginal training range of each family.
+
+- Stokes uses four deep-water and four finite-depth carriers at each $ka$. Tanaka uses eight single crests of varying depth, position and direction at each height-to-depth ratio.
+- Benjamin–Feir uses two sweeps. At $\Delta n=1$ the training ceiling for carriers 12–19 varies from about 0.082 to 0.084. At $\Delta n=n_c/3$ the training interval is approximately 0.118–0.130. Both sweeps hold the carrier, sidebands, perturbation ratio and translation fixed as steepness varies. Each has eight waves per level.
+- JONSWAP/TMA pools 161 accepted seas from all 27 depth, spectral and direction groups. Each sea has equal weight. The slope is the initial RMS slope of the stronger propagation direction before adjustment. The markers use median slopes and errors or ratios in bins of width 0.01. Of 199 draws above 0.06, 90 passed the adjustment and production screens. The steepest bin thus represents a selected subset.
+
+The curves describe accuracy conditional on completion. At each of 251 saved times both fields must be finite and water depth positive everywhere. M6 must also stay within $10^{-3}$ relative energy drift. The three controlled families use M6 with twofold padding for time stepping and eightfold padding for energy. The archived JONSWAP/TMA references use eightfold padding throughout. The renderer writes per-case errors and summary counts to `outputs/fb384_projected/epoch10/activation_precision/steepness_T200/`.
+
+Each curve requires at least two comparisons per marker. The single narrow-sideband case at 0.125 appears as an individual point only. These counts and median ratios pool individual comparisons across each side of the training range.
+
+| Family | Below range | Median ratio | Above range | Median ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Stokes | 8/8 | 70.58 | 15/16 | 0.241 |
+| Tanaka, single crest | 16/16 | 4.99 | 6/16 | 0.102 |
+| Benjamin–Feir, narrow | 16/16 | 6.69 | 0/16 | — |
+| Benjamin–Feir, wide | — | — | 21/24 | 0.039 |
+| JONSWAP/TMA | 32/32 | 0.708 | 90/199 | 0.058 |
+
+Denominators include the seas rejected during dataset generation. Of the 24 wide-sideband cases above the training range, 23 passed the M6 checks and the surrogate completed all 23. M2 and M3 lost the same two cases at 0.15. Above the training limit, the Tanaka curves have four cases at 0.48 and two at 0.51.
+
+To rebuild the panels, start with the projected EMA, optimized CUDA library and the two slope pilots. The pilot commands use the default settings for `outputs/jonswap_slope_pilot_20261114_b` and `--seed 20261115 --per-bin 2 --edges .065 .07 .075 .08` for `outputs/jonswap_slope_pilot_steep_20261114` with `scripts/jonswap_slope_pilot.py`.
+
+```bash
+panel=scripts/steepness_panel.py
+uv run --no-sync python "$panel" seas
+JAX_PLATFORMS=cpu uv run --no-sync python "$panel" waves
+for worker in 0 1; do
+    JAX_PLATFORMS=cpu uv run --no-sync python "$panel" reference --worker "$worker"
+done
+export DNO_CLASSICAL_LIBRARY="$PWD/outputs/classical_optimized/activation_precision_ada.so"
+for order in 2 3 4; do
+    uv run --no-sync python "$panel" classical --order "$order"
+done
+uv run --no-sync python "$panel" model stokes tanaka benjamin_feir benjamin_feir_wide jonswap_tma
+uv run --no-sync python final-paper-plots-chenliu/steepness.py
 ```
 
 ## Held-out comparisons

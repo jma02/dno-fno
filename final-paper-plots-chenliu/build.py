@@ -10,9 +10,10 @@ os.environ["JAX_PLATFORMS"] = "cpu"
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 
 from translation import translations  # noqa: E402
-from comparisons import held_out_runtime, histories, runtime, steepness  # noqa: E402
+from comparisons import held_out_runtime, histories, runtime  # noqa: E402
 from mode_balance import mode_balance_weights  # noqa: E402
 from profiles import examples, held_out_snapshots, snapshots  # noqa: E402
+from steepness import render as steepness  # noqa: E402
 from style import FAMILIES, OUT  # noqa: E402
 
 
@@ -22,7 +23,8 @@ def gallery() -> None:
         "accuracy-vs-runtime-ood": "Focused waves and shallow-water humps · Accuracy and runtime",
         "error-vs-time": "Surface error over time",
         "hamiltonian-drift": "Hamiltonian drift",
-        "jonswap-steepness": "JONSWAP/TMA steepness",
+        "steepness-vs-M3": "Steepness · Surrogate error relative to M3",
+        "error-vs-steepness": "Steepness · Surface error",
         "mode-balance-weights-benjamin-feir": "Mode weights in a Benjamin–Feir run",
         "mode-balance-weights-two-way-sea": "Mode weights in a two-way sea",
         "tanaka_translation": "Translation of a Tanaka wave",
