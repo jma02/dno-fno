@@ -70,3 +70,23 @@ done
 uv run --no-sync final-paper-plots/accuracy_vs_runtime.py --held-out
 uv run --no-sync final-paper-plots-chenliu/build.py
 ```
+
+## Long-time comparisons
+
+The four pages of `long-time-comparisons.pdf` use the projected epoch-10 EMA. Each family has 1,024 initial conditions.
+
+The first two pages cover the 307 cases in which the surrogate became nonfinite by $T=1000$. Last finite time is the last saved frame before either $\eta$ or $\xi$ contains a NaN or infinity. Observations are 0.8 time units apart. On the first page, a point above the diagonal means the surrogate stayed finite longer. This selection cannot measure failure rates across the whole panel.
+
+- The surrogate and M6 times come directly from saved fields. For 1,480 earlier M1–M5 failures the archive combined loss of positive depth and loss of finiteness in one flag. We replayed the final segment from the preceding checkpoint on CPU. Rings mark the 43 M1 and one M3 cases where the replay first tripped the combined check at a different frame. Three M1 comparisons reversed relative to using the original last passing frame. All six median paired differences stayed the same.
+- Page two shows all 55 order and case pairs extended beyond $T=1000$. In six M1 runs, depth reached zero or below first. A GPU replay reproduced all six depth events and found nonfinite fields one frame later. The five arrows denote runs stopped while still finite at $t=197280$. The corresponding triangles on page one sit at the right margin. The labels on the right of page two give zero-based indices within each family.
+- Page three measures relative surface error against M6 on the intersection of cases passing all methods' checks through $T=1000$. This leaves 607 Stokes, 991 Tanaka, 929 Benjamin–Feir and 1,024 JONSWAP/TMA cases. M6 also requires finite Neumann data and relative Hamiltonian drift at most $10^{-3}$.
+- Page four counts trajectories with finite fields and positive depth at every saved time for each method independently. Both runtime plots divide the median of three warm 20,000-step RTX 6000 Ada measurements by 20 to report milliseconds per 1,000 steps.
+
+With the long panel, reference tails, continuation checkpoints and Ada timings in place, run the following from the repository root. The first two commands recover the replay tables once. Use the original continuation GPU for the second command. The last command caches the full-history endpoints and writes `last-finite-times.csv` and `runtime-T1000.csv` under the panel's `continuations` directory. Add `--collect` to refresh the endpoint cache.
+
+```bash
+panel=outputs/fb384_projected/epoch10/activation_precision/test_panel_s004_1024_T1000
+JAX_PLATFORMS=cpu uv run --no-sync python -m scripts.replay_finite_times "$panel" --workers 31
+CUDA_VISIBLE_DEVICES=0 uv run --no-sync python -m scripts.replay_finite_times "$panel" --dry-m1
+uv run --no-sync python final-paper-plots-chenliu/long_time.py
+```
