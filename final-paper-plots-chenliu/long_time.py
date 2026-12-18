@@ -7,13 +7,15 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from matplotlib.axes import Axes
 from pypdf import PdfWriter
 
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 
 from comparisons import PROJECTED_RUN, runtime_legend, runtime_panel  # noqa: E402
 from scripts.held_out_figures import runtime_seconds  # noqa: E402
-from style import BLUE, DATA, FAMILIES, GRAY, LIGHT, OUT, RED, TEAL, WIDTH, panel_title, plt, save  # noqa: E402
+from mode_balance import RC  # noqa: E402
+from style import BLUE, DATA, FAMILIES, GRAY, LIGHT, OUT, WIDTH, panel_title, plt, save  # noqa: E402
 
 PANEL = PROJECTED_RUN / "test_panel_s004_1024_T1000"
 FOLLOW = PANEL / "continuations"
@@ -121,12 +123,23 @@ def runtime_figures() -> None:
         writer.writerows(rows)
 
 
+def survival(ax: Axes, model: np.ndarray, series: np.ndarray, frames: np.ndarray, label: str) -> None:
+    """Count trajectories finite through each observation, including their last finite frame."""
+    times = frames * 4 / 5
+    for ends, color, name, line, width in (
+        (model, BLUE, r"Learned surrogate $G_\theta$", "-", 1.55),
+        (series, GRAY, label, "--", 1.25),
+    ):
+        counts = len(ends) - np.searchsorted(np.sort(ends), frames)
+        ax.step(times, counts, where="post", color=color, label=name, ls=line, lw=width)
+    ax.set_xlim(times[0], times[-1])
+
+
 def finite_figures() -> None:
     """Pair all six CS orders with each failed surrogate. Keep unfinished pairs as bounds."""
     with (FOLLOW / "fields.csv").open() as file:
         cases = list(csv.DictReader(file))
     keys = [(r["family"], int(r["simulation_id"])) for r in cases]
-    families = np.array([key[0] for key in keys])
     model = np.array([int(r["model_last_finite_frame"]) for r in cases])
     cs = np.empty((6, len(keys)), int)
     cs[5] = [int(r["M6_last_finite_frame"]) for r in cases]
@@ -181,68 +194,37 @@ def finite_figures() -> None:
     if replays:
         raise ValueError(f"Unpaired replays: {list(replays)}")
 
-    y, x = model * 4 / 5, cs * 4 / 5
-    fig, axes = plt.subplots(2, 3, figsize=(WIDTH, 8.2), sharey=True)
-    fig.subplots_adjust(left=0.098, right=0.982, bottom=0.116, top=0.85, wspace=0.14, hspace=0.37)
-    for i, ax in enumerate(axes.flat):
-        panel_title(ax, "abcdef"[i], f"$M={i+1}$")
-        high = 3450 if i == 0 else 1600
-        ticks = [0, 1000, 2000, 3000] if i == 0 else [200, 600, 1000, 1400]
-        ax.set(xlim=(0 if i == 0 else 150, high), ylim=(180, 1060), xticks=ticks, yticks=np.arange(200, 1001, 200))
-        ax.plot([0, 1100], [0, 1100], "--", color=GRAY, lw=1.5, zorder=0, label="Equal time")
-        for (family, name), color, marker, size in zip(FAMILIES[:3], (BLUE, TEAL, RED), ("o", "^", "D"),
-                                                        (21, 45, 48), strict=True):
-            group = families == family
-            mask = group & ~censored[i]
-            ax.scatter(x[i, mask], y[mask], c=color, edgecolors="white", linewidths=0.35, s=size, marker=marker,
-                       alpha=0.7 if family == "stokes" else 1, label=f"{name} ({group.sum()})")
-        ax.scatter(x[i, shifted[i]], y[shifted[i]], s=43, facecolors="none", edgecolors=GRAY, lw=1,
-                   label="Shifted on replay")
-        if censored[i].any():
-            times = y[censored[i]]
-            ax.plot(np.full_like(times, high - 80), times, ">", color=BLUE, ms=6, mec="white", mew=0.5)
-            ax.text(0.97, 0.17, f"{len(times)} still finite\nat {x[i, censored[i]].min():,.0f}",
-                    transform=ax.transAxes, ha="right", color=BLUE, fontsize=13)
-    handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles[1:] + handles[:1], labels[1:] + labels[:1], loc="upper center", ncol=5,
-               fontsize=13, handlelength=1.5, handletextpad=0.4, markerscale=1.4, columnspacing=1.3)
-    fig.supxlabel("Last finite time of the Craig–Sulem series", y=0.016, fontsize=17)
-    fig.supylabel(r"Last finite time of the learned surrogate $G_\theta$", x=0.009, y=0.49, fontsize=17)
-    save(fig, "last-finite-times")
+    # A case with last finite frame k leaves the curve at k + 1.
+    with plt.rc_context(RC):
+        fig, axes = plt.subplots(2, 3, figsize=(6.5, 3.85), sharex=True, sharey=True)
+        fig.subplots_adjust(left=0.092, bottom=0.14, top=0.855, right=0.972, wspace=0.20, hspace=0.37)
+        for i, ax in enumerate(axes.flat):
+            survival(ax, model, cs[i], np.arange(1251), "Craig–Sulem series")
+            ax.set(ylim=(-7, 320), xticks=[0, 500, 1000], yticks=[0, 100, 200, 300])
+            ax.set_title(f"({'abcdef'[i]})   $M={i+1}$", loc="left", pad=4, fontsize=9.5)
+        fig.supylabel("Trajectories still finite", fontsize=9.5, x=0.005)
+        fig.supxlabel(r"Time $t$", fontsize=9.5, y=0.006)
+        fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="upper center", ncol=2, bbox_to_anchor=(0.535, 1.01))
 
-    fig, (left, right) = plt.subplots(1, 2, figsize=(WIDTH, 5.2), width_ratios=(2, 1))
-    fig.subplots_adjust(left=0.096, right=0.985, bottom=0.2, top=0.78, wspace=0.2)
-    panel_title(left, "a", "M1")
-    panel_title(right, "b", "M2–M4")
-    for ax, mask in ((left, extended[:1]), (right, extended[1:])):
-        ii, jj = np.nonzero(mask)
-        if ax is left:
-            perm = np.argsort(cs[0, jj], kind="stable")
-            jj = jj[perm]
-        else:
-            ii += 1
-        pos = np.arange(1, len(jj) + 1)
-        open_end = censored[ii, jj]
-        upper = np.where(open_end, 3000, x[ii, jj])
-        ax.vlines(pos, y[jj], upper, color=LIGHT, lw=1.6, zorder=0)
-        ax.plot(pos, y[jj], "o", color=BLUE, ms=5.5, label=r"Learned surrogate $G_\theta$")
-        ax.plot(pos[~open_end], upper[~open_end], "o", color=GRAY, mfc="white", ms=6, mew=1.7,
-                label="Craig–Sulem series")
-        if ax is left:
-            for k in pos[open_end]:
-                ax.annotate("", (k, 3310), (k, 2950), arrowprops=dict(arrowstyle="->", lw=1.5, color=GRAY))
-            ax.set(xlim=(0, len(jj)+1), ylim=(420, 3700), xticks=[1, 10, 20, 30, 40, 51],
-                   yticks=[500, 1000, 1500, 2000, 2500, 3000], xlabel="Case rank by M1 time")
-            ax.text(0.99, 0.96, f"{open_end.sum()} still finite at {x[ii, jj][open_end].min():,.0f}",
-                    transform=ax.transAxes, ha="right", va="top",
-                    color=GRAY, fontsize=13)
-        else:
-            ax.set(xlim=(0.5, len(jj)+0.5), ylim=(790, 1610), yticks=[800, 1000, 1200, 1400, 1600])
-            ax.set_xticks(pos, [f"M{i+1}\n{dict(FAMILIES)[families[j]]}\n{cases[j]['index']}"
-                                for i, j in zip(ii, jj, strict=True)], fontsize=12)
-    left.set_ylabel("Last finite time")
-    fig.legend(*left.get_legend_handles_labels(), loc="upper center", ncol=2)
-    save(fig, "last-finite-continuations")
+        tail = axes[0, 0].inset_axes([0.17, 0.185, 0.412, 0.286])
+        grid = np.arange(1250, 4001)
+        tail.step(grid * 4 / 5, len(keys) - np.searchsorted(np.sort(cs[0]), grid), where="post", color=GRAY, lw=0.95)
+        tail.set(xlim=(1000, 3200), ylim=(-1, 54), xticks=[1000, 3000], yticks=[0, 50])
+        tail.tick_params(length=1.8, pad=1.5, width=0.65, labelsize=6.6)
+        for spine in tail.spines.values():
+            spine.set_linewidth(0.65)
+        save(fig, "last-finite-times")
+
+        # Supplemental view of the 51 M1 continuations and their surrogate runs.
+        fig, ax = plt.subplots(figsize=(3.35, 2.32))
+        fig.subplots_adjust(left=0.167, bottom=0.205, top=0.865, right=0.974)
+        selected = extended[0]
+        survival(ax, model[selected], cs[0, selected], np.arange(625, 4001), r"CS, $M=1$")
+        ax.axvline(1000, lw=0.9, color=LIGHT, ls=":", zorder=0)
+        ax.set(ylim=(-1.5, 54), xticks=[500, 1000, 1500, 2000, 2500, 3000], yticks=[0, 10, 20, 30, 40, 50],
+               xlabel=r"Time $t$", ylabel="Trajectories still finite")
+        fig.legend(*ax.get_legend_handles_labels(), loc="upper center", ncol=2, bbox_to_anchor=(0.55, 1.035))
+        save(fig, "last-finite-continuations")
 
 
 if __name__ == "__main__":
@@ -254,7 +236,7 @@ if __name__ == "__main__":
     runtime_figures()
     with PdfWriter() as pdf:
         for stem, title in (("last-finite-times", "Last finite times by CS order"),
-                            ("last-finite-continuations", "CS continuations beyond T = 1000"),
+                            ("last-finite-continuations", "M1 continuations beyond T = 1000"),
                             ("accuracy-vs-runtime-T1000", "Accuracy and runtime at T = 1000"),
                             ("completion-vs-runtime-T1000", "Completion and runtime at T = 1000")):
             pdf.append(OUT / f"{stem}.pdf", outline_item=title)

@@ -1,0 +1,15 @@
+% Requires graphicx. Place last-finite-times.pdf on the graphics search path.
+\begin{figure}[tbp]
+    \centering
+    \includegraphics[width=\linewidth]{last-finite-times.pdf}
+    \caption{Number of trajectories for which both $\eta$ and $\xi$ remain
+    finite through time $t$, sampled every $0.8$ time units. Each panel
+    compares the learned surrogate $G_\theta$ with the Craig--Sulem series
+    of order $M$ on the same 307 initial conditions for which the surrogate
+    became nonfinite by $t=1000$. For $M=1,\ldots,5$ we estimated failure
+    times up to $t=1000$ by replaying each failed trajectory from its last
+    saved checkpoint. The inset in (a) follows the 51 first-order
+    trajectories that remained finite at $t=1000$. Five were still finite
+    when integration stopped at $t=197{,}280$.}
+    \label{fig:last-finite-times}
+\end{figure}
