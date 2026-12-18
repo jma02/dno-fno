@@ -3,11 +3,11 @@
     \centering
     \includegraphics[width=\linewidth]{last-finite-times.pdf}
     \caption{Number of trajectories for which both $\eta$ and $\xi$ remain
-    finite through time $t$, sampled every $0.8$ time units. Each panel
-    compares the learned surrogate $G_\theta$ with the Craig--Sulem series
-    of order $M$ on the same 307 initial conditions for which the surrogate
-    became nonfinite by $t=1000$. For $M=1,\ldots,5$ we estimated failure
-    times up to $t=1000$ by replaying each failed trajectory from its last
-    saved checkpoint.}
+    finite through time $t$, sampled every $0.8$ time units. All curves
+    use the same 307 initial conditions for which the learned surrogate
+    $G_\theta$ became nonfinite by $t=1000$. Here $M$ denotes the
+    truncation order of the Craig--Sulem series. For $M=1,\ldots,5$ we
+    estimated failure times by replaying each failed trajectory from
+    its last saved checkpoint.}
     \label{fig:last-finite-times}
 \end{figure}

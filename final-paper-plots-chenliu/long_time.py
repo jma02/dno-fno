@@ -14,7 +14,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 from comparisons import PROJECTED_RUN, runtime_legend, runtime_panel  # noqa: E402
 from scripts.held_out_figures import runtime_seconds  # noqa: E402
 from mode_balance import RC  # noqa: E402
-from style import BLUE, DATA, FAMILIES, GRAY, OUT, WIDTH, panel_title, plt, save  # noqa: E402
+from style import BLUE, DATA, FAMILIES, GRAY, OUT, RED, WIDTH, panel_title, plt, save  # noqa: E402
 
 PANEL = PROJECTED_RUN / "test_panel_s004_1024_T1000"
 FOLLOW = PANEL / "continuations"
@@ -182,24 +182,28 @@ def finite_figures() -> None:
 
     # A case with last finite frame k leaves the curve at k + 1.
     with plt.rc_context(RC):
-        fig, axes = plt.subplots(2, 3, figsize=(6.5, 3.85), sharex=True, sharey=True)
-        fig.subplots_adjust(left=0.092, bottom=0.14, top=0.855, right=0.972, wspace=0.20, hspace=0.37)
+        fig, ax = plt.subplots(figsize=(6.5, 3.55))
+        fig.subplots_adjust(left=0.104, right=0.969, top=0.975, bottom=0.154)
         frames = np.arange(1251)
         times = frames * 4 / 5
-        for i, ax in enumerate(axes.flat):
-            for ends, color, name, line, width in (
-                (model, BLUE, r"Learned surrogate $G_\theta$", "-", 1.55),
-                (cs[i], GRAY, "Craig–Sulem series", "--", 1.25),
-            ):
-                counts = len(ends) - np.searchsorted(np.sort(ends), frames)
-                ax.step(times, counts, where="post", color=color, label=name, ls=line, lw=width)
-            ax.set_xlim(times[0], times[-1])
-            ax.set(ylim=(-7, 320), xticks=[0, 500, 1000], yticks=[0, 100, 200, 300])
-            ax.set_title(f"({'abcdef'[i]})   $M={i+1}$", loc="left", pad=4, fontsize=9.5)
-        fig.supylabel("Trajectories still finite", fontsize=9.5, x=0.005)
-        fig.supxlabel(r"Time $t$", fontsize=9.5, y=0.006)
-        fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="upper center", ncol=2, bbox_to_anchor=(0.535, 1.01))
-
+        # Stagger symbols on the closely spaced CS curves. Draw the shared surrogate on top.
+        styles = (
+            ("#347957", "-", ""),
+            ("#178C92", "-", "s"),
+            ("#775387", "-.", ""),
+            ("#B36D0D", "-", "^"),
+            (RED, "-", "o"),
+            (GRAY, "--", ""),
+        )
+        ax.step(times, len(keys) - np.searchsorted(np.sort(model), frames), where="post",
+                label=r"Learned surrogate $G_\theta$", color=BLUE, lw=1.85, zorder=3)
+        for order, (ends, (color, line, marker)) in enumerate(zip(cs, styles, strict=True), 1):
+            counts = len(keys) - np.searchsorted(np.sort(ends), frames)
+            ax.step(times, counts, where="post", label=f"$M={order}$", color=color, ls=line, lw=1.22,
+                    marker=marker, ms=3.5, mfc="white", mew=0.85, markevery=(330 + 19 * order, 122))
+        ax.set(xlim=(0, 1000), ylim=(-5, 319), xticks=np.arange(0, 1001, 200), yticks=np.arange(0, 301, 50),
+               xlabel=r"Time $t$", ylabel="Trajectories still finite")
+        ax.legend(loc="upper right", handlelength=2.3, handletextpad=0.55, labelspacing=0.52, fontsize=9.3)
         save(fig, "last-finite-times")
 
 
