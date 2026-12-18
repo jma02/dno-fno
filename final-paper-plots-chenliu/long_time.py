@@ -15,7 +15,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 from comparisons import PROJECTED_RUN, runtime_legend, runtime_panel  # noqa: E402
 from scripts.held_out_figures import runtime_seconds  # noqa: E402
 from mode_balance import RC  # noqa: E402
-from style import BLUE, DATA, FAMILIES, GRAY, OUT, RED, WIDTH, panel_title, plt, save  # noqa: E402
+from style import BLUE, DATA, FAMILIES, GRAY, GREEN, OUT, RED, WIDTH, panel_title, plt, save  # noqa: E402
 
 PANEL = PROJECTED_RUN / "test_panel_s004_1024_T1000"
 FOLLOW = PANEL / "continuations"
@@ -157,6 +157,9 @@ def finite_figures() -> None:
         fig.subplots_adjust(left=0.117, right=0.969, top=0.975, bottom=0.154)
         frames = np.arange(1251)
         times = frames * 4 / 5
+        ax.axvspan(0, 200, color=GREEN, lw=0, zorder=0)
+        ax.text(100, .5, "Surrogate tuning\nhorizon $T=200$", transform=ax.get_xaxis_transform(),
+                ha="center", va="center", fontsize=9, color="#24583E", linespacing=1.3)
 
         def fraction_finite(ends: np.ndarray) -> np.ndarray:
             return (len(ends) - np.searchsorted(np.sort(ends), frames)) / len(ends)
@@ -178,7 +181,8 @@ def finite_figures() -> None:
         ax.set(xlim=(0, 1000), ylim=(.875, 1.005), xticks=np.arange(0, 1001, 200), yticks=np.arange(88, 101, 2) / 100,
                xlabel=r"Time $t$", ylabel="Trajectories still finite")
         ax.yaxis.set_major_formatter("{x:.0%}")
-        ax.legend(loc="lower left", handlelength=2.3, handletextpad=0.55, labelspacing=0.52, fontsize=9.3)
+        ax.legend(loc="lower left", bbox_to_anchor=(.2, 0), handlelength=2.3, handletextpad=0.55,
+                  labelspacing=0.42, fontsize=8.7)
         save(fig, "last-finite-times")
 
 

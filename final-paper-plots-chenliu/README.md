@@ -190,7 +190,7 @@ uv run --no-sync final-paper-plots-chenliu/build.py
 
 The three pages of `long-time-comparisons.pdf` use the projected epoch-10 EMA. Each family has 1,024 initial conditions.
 
-- Page one shows the percentage of all 4,096 test cases for which both $\eta$ and $\xi$ remain finite through each observation, spaced 0.8 time units apart. A case leaves a method's curve at the first NaN or infinity for that method. At $T=1000$, the surrogate retains 3,789 cases and M1–M6 retain 3,808, 3,735, 3,672, 3,740, 3,644 and 3,619, respectively.
+- Page one shows the percentage of all 4,096 test cases for which both $\eta$ and $\xi$ remain finite through each observation, spaced 0.8 time units apart. The green band spans the rollouts used to tune the surrogate, scored at $T=200$. Training snapshot times vary by family. A case leaves a method's curve at the first NaN or infinity for that method. At $T=1000$, the surrogate retains 3,789 cases and M1–M6 retain 3,808, 3,735, 3,672, 3,740, 3,644 and 3,619, respectively.
 - Page two measures relative surface error against M6 on the intersection of cases passing all methods' checks through $T=1000$. This leaves 607 Stokes, 991 Tanaka, 929 Benjamin–Feir and 1,024 JONSWAP/TMA cases. M6 also requires finite Neumann data and relative Hamiltonian drift at most $10^{-3}$. Runtime in milliseconds per 1,000 steps is the median of three warm 20,000-step RTX 6000 Ada measurements divided by 20.
 - Page three shows survival rates by method. Each bar gives the percentage of all 1,024 initial conditions in that family for which both fields remain finite and depth stays positive at every saved time through $T=1000$.
 
