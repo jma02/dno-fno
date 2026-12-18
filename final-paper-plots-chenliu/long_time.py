@@ -63,7 +63,7 @@ def collect_fields() -> None:
 def runtime_figures() -> None:
     """Use the common cases for accuracy and the full family for survival."""
     accuracy, err_axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
-    survival, rate_axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharey=True)
+    survival, rate_axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5))
     cs_color = "#828282"
     rows = []
     for i, (family, title) in enumerate(FAMILIES):
@@ -96,7 +96,15 @@ def runtime_figures() -> None:
                               padding=4, fontsize=13, bbox=dict(facecolor="white", edgecolor="none", pad=1))
         labels[-1].set_color(BLUE)
         ax.get_xticklabels()[-1].set_color(BLUE)
-        ax.set(ylim=(0, 1.13), yticks=np.linspace(0, 1, 5))
+        low, high, step = {
+            "stokes": (60, 80, 5),
+            "tanaka": (95, 100, 1),
+            "benjamin_feir": (90, 100, 2),
+            "jonswap_tma": (0, 100, 25),
+        }[family]
+        # Leave space for labels above bars that reach the top tick.
+        top = max(high / 100, rates.max() + .13 * (high - low) / 100)
+        ax.set(ylim=(low / 100, top), yticks=np.arange(low, high + 1, step) / 100)
         ax.yaxis.set_major_formatter("{x:.0%}")
         ax.tick_params(axis="x", length=0, pad=7)
         ax.set_axisbelow(True)
@@ -110,7 +118,7 @@ def runtime_figures() -> None:
     accuracy.supylabel(r"Median relative $L^2$ error in $\eta$ at $T=1000$", x=0.012, y=0.49, fontsize=17)
     save(accuracy, "accuracy-vs-runtime-T1000")
 
-    survival.subplots_adjust(left=.11, right=.986, top=.86, bottom=.065, hspace=.36, wspace=.10)
+    survival.subplots_adjust(left=.11, right=.986, top=.86, bottom=.065, hspace=.36, wspace=.22)
     survival.legend(handles=[Patch(color=cs_color, label="Craig–Sulem series"),
                              Patch(color=BLUE, label=r"Learned surrogate $G_\theta$")],
                     loc="upper center", ncol=2, bbox_to_anchor=(.5, .993))
