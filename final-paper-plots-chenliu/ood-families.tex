@@ -1,0 +1,15 @@
+% Requires graphicx. Put the directory containing profiles/ on the graphics search path.
+\begin{figure}[tbp]
+    \centering
+    \includegraphics[width=\linewidth]{profiles/ood-families.pdf}
+    \caption{Surface elevation for two wave families absent from training.
+    Panels (a) and (b) show the largest crest relative to the initial
+    significant wave height $H_s=4\,\mathrm{std}_x(\eta(x,0))$ among
+    16 focused waves in each depth regime. The $M=6$ reference reaches
+    $1.89H_s$ at $t=37.2$ in finite depth and $2.36H_s$ at $t=38.4$ in deep water.
+    The Gaussian hump in (c) ranks 17th of 32 in order of increasing
+    terminal relative $L_2$ error. Each row uses a fixed vertical scale.
+    Labels give the water depth $h$ and relative errors
+    $L_p=\|\eta_\theta-\eta\|_p/\|\eta\|_p$ over the full grid for $p=2,\infty$.}
+    \label{fig:ood-families}
+\end{figure}

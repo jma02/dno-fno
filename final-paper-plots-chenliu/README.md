@@ -2,7 +2,7 @@
 
 The two wave-example figures use distinct selections of eight profiles. Each renderer reads its own archived `profiles/wave-profile-examples-data.npz` so both figures retain their original curves and labels.
 
-[Browse all 14 figures](all-figures.pdf) using the PDF bookmarks. Each figure also has a vector PDF and a 300 dpi PNG. The filenames mirror `final-paper-plots/`. Typography, line weights, and colors follow [Chen Liu’s scientific figure guide](https://github.com/ChenLiu-1996/figures4papers/tree/main/scientific-figure-making).
+[Browse all 12 figures](all-figures.pdf) using the PDF bookmarks. Each figure also has a vector PDF and a 300 dpi PNG. The filenames mirror `final-paper-plots/`. Typography, line weights, and colors follow [Chen Liu’s scientific figure guide](https://github.com/ChenLiu-1996/figures4papers/tree/main/scientific-figure-making).
 
 From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.py`. The build reads local data from `outputs/`. The translation plot uses Tanaka case 3686647 from the Ada timing archive in `outputs/steep_stokes_figures_20261105/reference_T200/`. It recomputes the first-order Tanaka trajectory and the two mode-balance simulations on CPU.
 
@@ -10,7 +10,6 @@ From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.
 - The held-out comparison pools the 16 finite-depth and 16 deep-water focused groups at $T=50$. Six of the 32 groups reach a crest of at least $1.25H_s$ by then, where $H_s$ is four times the initial standard deviation of the surface. The second panel shows 32 shallow-water Gaussian humps at $T=200$.
 - The error is the median relative surface error against M6. All 32 focused references pass the energy and depth checks through $T=50$. In longer runs, cases 9 and 16 first exceed the relative energy tolerance of $10^{-3}$ at $t=54.4$ and have NaNs at $t=55.2$.
 - Both held-out panels use a single runtime per method for M1–M6 and the learned surrogate. We divide each of the four original Ada benchmark times by 20 and take the median across families.
-- The focused profiles show the largest crest relative to initial significant wave height in each depth group through $T=50$. We select the case and saved time using M6 alone. The hump example ranks 17th of 32 by terminal surface error. Both styles read the same snapshots through `scripts/held_out_figures.py`.
 - The Tanaka translation plot compares $G_0 + G_1$ with M6 for a single wave. The Fourier mode-share figure is archived in `temp-paper-plots/chenliu/`.
 - The two mode-balance figures (manuscript Figures 6–7) have no counterpart in `final-paper-plots/`. They follow one Benjamin–Feir run and one two-way JONSWAP/TMA sea at order six. They keep the 6.5 in layout drawn for the manuscript, with bold panel letters.
 
@@ -26,6 +25,16 @@ The [four-family figure](profiles/four-families.pdf) compares M6 and the project
 | JONSWAP/TMA | 0, 80, 101.6, 200 | Highest crest at 101.6 |
 
 To regenerate the trajectories, run `uv run --no-sync final-paper-plots/profile_snapshots.py --gpu 0 --severe` before building the gallery. The [LaTeX snippet](four-families.tex) includes the figure at manuscript width.
+
+The [held-out figure](profiles/ood-families.pdf) and its [LaTeX caption](ood-families.tex) use the same layout. For focused waves, M6 determines the largest crest relative to the initial $H_s$ among 16 cases in each depth regime. The Gaussian hump ranks 17th of 32 by increasing terminal relative $L_2$ error.
+
+| Example | Times |
+| --- | --- |
+| Focused waves (finite depth) | 0, 20, 37.2, 50 |
+| Focused waves (deep water) | 0, 20, 38.4, 50 |
+| Gaussian hump (shallow water) | 0, 2.4, 40, 200 |
+
+The [full-page archive](profiles/old-full-page-profiles/) holds the 11 earlier six-panel comparisons in PDF and PNG. The gallery build leaves them untouched.
 
 ## Accuracy, runtime and Hamiltonian drift
 

@@ -29,10 +29,8 @@ def gallery() -> None:
         "mode-balance-weights-two-way-sea": "Mode weights in a two-way sea",
         "tanaka_translation": "Translation of a Tanaka wave",
         "profiles/wave-profile-examples": "Wave families",
-        "profiles/focused-profiles-finite": "Focused wave group · Finite depth",
-        "profiles/focused-profiles-deep": "Focused wave group · Deep water",
-        "profiles/hump-profiles-shallow": "Gaussian hump · Shallow water",
         "profiles/four-families": "Surface profiles at four times per wave family",
+        "profiles/ood-families": "Surface profiles of focused wave groups and a shallow-water hump",
     }
     with PdfWriter() as pdf:
         for stem, title in pages.items():
@@ -46,7 +44,7 @@ if __name__ == "__main__":
     histories()
     steepness()
     examples()
-    snapshots(True)
+    snapshots()
     held_out_snapshots()
     translations()
     mode_balance_weights()

@@ -98,8 +98,10 @@ def profile_cases(family: str) -> dict[str, int]:
     return cases
 
 
-def profile_snapshots(family: str) -> dict[str, tuple[dict[str, Any], np.ndarray, np.ndarray, np.ndarray]]:
-    """Six matching times, M6 surfaces and epoch-10 predictions per depth group."""
+def profile_snapshots(
+    family: str, *, compact: bool = False,
+) -> dict[str, tuple[dict[str, Any], np.ndarray, np.ndarray, np.ndarray]]:
+    """Saved times, M6 surfaces and epoch-10 predictions per depth group."""
     panel = FOCUSED if family == "focused" else HUMP
     source = json.loads((panel / f"{family}_summary.json").read_text())["evaluation_source"]
     snapshots = {}
@@ -117,8 +119,9 @@ def profile_snapshots(family: str) -> dict[str, tuple[dict[str, Any], np.ndarray
                     rf"M6 reaches ${ratio:.2f}$ times the initial $H_s$, "
                     rf"the highest ratio among the 16 cases in this depth range through $T=50$."
                 )
-                frames = [0, 25, 50, 75, crest, len(times) - 1]
+                frames = [0, 50, crest, -1] if compact else [0, 25, 50, 75, crest, -1]
             else:
-                frames = [0, 5, 15, 50, 150, len(times) - 1]
+                # At t=2.4 both outgoing crests are still clear of the periodic boundary.
+                frames = [0, 3, 50, -1] if compact else [0, 5, 15, 50, 150, -1]
             snapshots[group] = params, times[frames], truth[frames, case], cache[group][frames]
     return snapshots
