@@ -74,13 +74,25 @@ def sample_jonswap_tma_simulation(
 ) -> JonswapTmaSample:
     """Sample parameters and both phase arrays from one JONSWAP/TMA group."""
 
-    depth_regime, peak_enhancement, right_moving_fraction = JONSWAP_TMA_PARAMETER_GROUPS[
-        parameter_group_id
-    ]
     rng = np.random.Generator(
         np.random.PCG64((seed, PhysicalFamilyId.JONSWAP_TMA, attempt_number))
     )
-    slope = float(rng.uniform(*SLOPE_BOUNDS))
+    return sample_jonswap_tma_at_slope(
+        parameter_group_id, float(rng.uniform(*SLOPE_BOUNDS)), rng=rng, band=band
+    )
+
+
+def sample_jonswap_tma_at_slope(
+    parameter_group_id: str,
+    slope: float,
+    *,
+    rng: np.random.Generator,
+    band: ResolvedBand,
+) -> JonswapTmaSample:
+    """Redraw peak and depth at a fixed slope until the sea fits the band."""
+    depth_regime, peak_enhancement, right_moving_fraction = JONSWAP_TMA_PARAMETER_GROUPS[
+        parameter_group_id
+    ]
     depth_bounds = FINITE_DEPTH_BOUNDS if depth_regime == "finite" else DEEP_DEPTH_BOUNDS
     while True:
         if depth_regime == "shallow":

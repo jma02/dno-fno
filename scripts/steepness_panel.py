@@ -90,7 +90,7 @@ def prepare_seas() -> None:
     np.savez(OUT / "jonswap_tma.npz", allow_pickle=False, **{k: np.concatenate([c[k] for c in chunks]) for k in chunks[0]})
 
 
-def reference(families: list[str], worker: int) -> None:
+def reference(families: list[str], worker: int, *, out: Path = OUT) -> None:
     """One CPU socket per half-panel. Save the terminal M6 state and peak drift."""
     from concurrent.futures import ThreadPoolExecutor
     from solver.solvers.dno_series_jax import dno_series_eval
@@ -109,24 +109,29 @@ def reference(families: list[str], worker: int) -> None:
 
     with ThreadPoolExecutor(max_workers=32) as pool:
         for family in families:
-            with np.load(OUT / f"{family}.npz") as data:
+            with np.load(out / f"{family}.npz") as data:
                 e, x, h = (np.array_split(data[k], 2)[worker] for k in ("eta", "xi", "depths"))
             start = time.monotonic()
             print(f"{family} M6 starting {len(h)} cases", flush=True)
             results = pool.map(lambda a, b, d: jax.block_until_ready(solve(a, b, d)), e, x, h[:, None])
-            terminal, drift, valid = map(np.asarray, zip(*results, strict=True))
-            np.savez(OUT / f"{family}_M6_{worker}.npz", terminal=terminal, drift=drift, valid=valid)
+            terminal = np.empty_like(e)
+            drift, valid = np.empty(len(h)), np.empty(len(h), dtype=bool)
+            for i, result in enumerate(results):
+                terminal[i], drift[i], valid[i] = result
+                if (i + 1) % 32 == 0 and i + 1 < len(h):
+                    print(f"{family} M6 {i+1}/{len(h)} in {time.monotonic()-start:.1f}s", flush=True)
+            np.savez(out / f"{family}_M6_{worker}.npz", terminal=terminal, drift=drift, valid=valid)
             print(f"{family} M6 {valid.sum()}/{len(h)} in {time.monotonic()-start:.1f}s", flush=True)
 
 
-def classical(families: list[str], order: int) -> None:
+def classical(families: list[str], order: int, *, out: Path = OUT) -> None:
     """Use the paper's lagged CUDA solver with ten saved intervals per launch."""
     from scripts.classical_batched import batched_rollout
 
     solve = jax.jit(partial(batched_rollout, substeps=80, order=order, filter_fraction=0.25, lagged=True))
     cases = []
     for family in families:
-        with np.load(OUT / f"{family}.npz") as data:
+        with np.load(out / f"{family}.npz") as data:
             cases.append((data["eta"], data["xi"], data["depths"]))
     e, x, h = (jnp.asarray(np.concatenate(a)) for a in zip(*cases, strict=True))
     valid = jnp.ones(len(h), dtype=bool)
@@ -141,10 +146,10 @@ def classical(families: list[str], order: int) -> None:
     ends = np.cumsum([len(case[2]) for case in cases])
     for family, terminal, ok in zip(families, np.split(np.asarray(e), ends[:-1]),
                                     np.split(np.asarray(valid), ends[:-1]), strict=True):
-        np.savez(OUT / f"{family}_M{order}.npz", terminal=terminal, valid=ok)
+        np.savez(out / f"{family}_M{order}.npz", terminal=terminal, valid=ok)
 
 
-def model(families: list[str]) -> None:
+def model(families: list[str], *, out: Path = OUT) -> None:
     from scripts.benchmark_classical import classical_hat
     from scripts.classical_optimized import hero_network, optimized_rollout, pad_trunk
     from solver.evals.model_rollout import load_run
@@ -163,7 +168,7 @@ def model(families: list[str]) -> None:
         return fields["eta"][:, 0], fields["xi"][:, 0]
 
     for family in families:
-        with np.load(OUT / f"{family}.npz") as data:
+        with np.load(out / f"{family}.npz") as data:
             e, x, h = data["eta"], data["xi"], data["depths"]
         valid = np.empty(len(h), dtype=bool)
         terminal = np.empty_like(e)
@@ -175,7 +180,7 @@ def model(families: list[str]) -> None:
             terminal[i] = eta[-1]
             if i == 0 or (i + 1) % 10 == 0 or i + 1 == len(h):
                 print(f"{family} EMA {i+1}/{len(h)} in {time.monotonic()-start:.1f}s", flush=True)
-        np.savez(OUT / f"{family}_ema.npz", terminal=terminal, valid=valid)
+        np.savez(out / f"{family}_ema.npz", terminal=terminal, valid=valid)
 
 
 if __name__ == "__main__":
