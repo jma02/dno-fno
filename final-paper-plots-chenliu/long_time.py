@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from matplotlib.patches import Patch
 from pypdf import PdfWriter
 
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
@@ -60,9 +61,10 @@ def collect_fields() -> None:
 
 
 def runtime_figures() -> None:
-    """Same ICs for all six errors, full denominator for completion."""
+    """Use the common cases for accuracy and the full family for survival."""
     accuracy, err_axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
-    completion, count_axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
+    survival, rate_axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharey=True)
+    cs_color = "#828282"
     rows = []
     for i, (family, title) in enumerate(FAMILIES):
         timing = json.loads((PROJECTED_RUN / "ada_timing_T200" / f"ada_{family}.json").read_text())
@@ -86,36 +88,34 @@ def runtime_figures() -> None:
         runtime_panel(ax, letter, title, costs, samples)
         ax.set_ylim(medians.min() / 3, medians.max() * 6)
 
-        ax = count_axes.flat[i]
+        ax = rate_axes.flat[i]
         panel_title(ax, letter, title)
-        ax.plot(wall[:-1], counts[:-1], "-o", lw=2.6, color=GRAY, ms=7.5, mfc="white", mew=2.2)
-        ax.plot(wall[-1], counts[-1], "*", color=BLUE, ms=18, mec="white", mew=0.8, zorder=4)
-        # Keep order labels clear of both the line and the nearby star.
-        offsets = (
-            ((0, 10), (-7, -23), (0, -22), (0, 10), (0, -22)),
-            ((0, -22), (25, -5), (0, 10), (0, 10), (0, -22)),
-            ((0, 10), (25, -4), (0, -21), (0, 10), (0, -22)),
-            ((-6, 11), (7, 11), (2, 11), (0, 11), (0, 11)),
-        )[i]
-        for m, offset in enumerate(offsets):
-            ax.annotate(f"$M={m+1}$", (wall[m], counts[m]), xytext=offset, textcoords="offset points",
-                        fontsize=14, color=GRAY, ha="center")
-        ax.annotate(f"{counts[-1]:,}", (wall[-1], counts[-1]), xytext=(0, -25 if i == 3 else 14),
-                    textcoords="offset points", ha="center", color=BLUE)
-        low, high, step = ((600, 810, 50), (992, 1007, 4), (955, 1035, 15), (1020, 1028, 4))[i]
-        ax.set(ylim=(low, high), yticks=np.arange(low, min(high, 1024) + 1, step))
-        ax.yaxis.set_major_formatter("{x:,.0f}")
-    for fig, axes, label, name in (
-        (accuracy, err_axes, r"Median relative $L^2$ error in $\eta$ at $T=1000$", "accuracy"),
-        (completion, count_axes, r"Trajectories reaching $T=1000$ out of 1,024", "completion"),
-    ):
-        fig.subplots_adjust(left=0.103, right=0.985, top=0.86, bottom=0.112, hspace=0.32, wspace=0.21)
-        for ax in axes.flat:
-            ax.set(xlim=(57, 167), xticks=np.arange(60, 161, 20))
-        runtime_legend(fig, show_m6=False)
-        fig.supxlabel("RTX 6000 Ada benchmark (ms per 1,000 steps)", y=0.018, fontsize=17)
-        fig.supylabel(label, x=0.012, y=0.49, fontsize=17)
-        save(fig, f"{name}-vs-runtime-T1000")
+        rates = counts / len(scores[-1]["simulation_ids"])
+        bars = ax.bar([*METHODS[:-1], r"$G_\theta$"], rates, width=.68, color=[cs_color] * 5 + [BLUE])
+        labels = ax.bar_label(bars, labels=[f"{r:.2%}" if r < 1 else "100%" for r in rates],
+                              padding=4, fontsize=13, bbox=dict(facecolor="white", edgecolor="none", pad=1))
+        labels[-1].set_color(BLUE)
+        ax.get_xticklabels()[-1].set_color(BLUE)
+        ax.set(ylim=(0, 1.13), yticks=np.linspace(0, 1, 5))
+        ax.yaxis.set_major_formatter("{x:.0%}")
+        ax.tick_params(axis="x", length=0, pad=7)
+        ax.set_axisbelow(True)
+        ax.grid(axis="y", color="#E5E5E5", linewidth=.8)
+
+    accuracy.subplots_adjust(left=0.103, right=0.985, top=0.86, bottom=0.112, hspace=0.32, wspace=0.21)
+    for ax in err_axes.flat:
+        ax.set(xlim=(57, 167), xticks=np.arange(60, 161, 20))
+    runtime_legend(accuracy, show_m6=False)
+    accuracy.supxlabel("RTX 6000 Ada benchmark (ms per 1,000 steps)", y=0.018, fontsize=17)
+    accuracy.supylabel(r"Median relative $L^2$ error in $\eta$ at $T=1000$", x=0.012, y=0.49, fontsize=17)
+    save(accuracy, "accuracy-vs-runtime-T1000")
+
+    survival.subplots_adjust(left=.11, right=.986, top=.86, bottom=.065, hspace=.36, wspace=.10)
+    survival.legend(handles=[Patch(color=cs_color, label="Craig–Sulem series"),
+                             Patch(color=BLUE, label=r"Learned surrogate $G_\theta$")],
+                    loc="upper center", ncol=2, bbox_to_anchor=(.5, .993))
+    survival.supylabel(r"Survival rate at $T=1000$", x=.012, y=.47, fontsize=17)
+    save(survival, "completion-vs-runtime-T1000")
     with (FOLLOW / "runtime-T1000.csv").open("w") as file:
         writer = csv.writer(file)
         writer.writerow(["family", "method", "ms_per_1000_steps", "completed", "common_cases", "median_eta_error"])
@@ -217,6 +217,6 @@ if __name__ == "__main__":
     with PdfWriter() as pdf:
         for stem, title in (("last-finite-times", "Last finite times by CS order"),
                             ("accuracy-vs-runtime-T1000", "Accuracy and runtime at T = 1000"),
-                            ("completion-vs-runtime-T1000", "Completion and runtime at T = 1000")):
+                            ("completion-vs-runtime-T1000", "Survival rate at T = 1000")):
             pdf.append(OUT / f"{stem}.pdf", outline_item=title)
         pdf.write(OUT / "long-time-comparisons.pdf")

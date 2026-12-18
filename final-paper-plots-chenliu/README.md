@@ -170,8 +170,8 @@ The three pages of `long-time-comparisons.pdf` use the projected epoch-10 EMA. E
 The first page covers the 307 cases in which the surrogate became nonfinite by $T=1000$ (284 Stokes, 21 Tanaka and two Benjamin–Feir). Last finite time is the last saved time before either $\eta$ or $\xi$ contains a NaN or infinity. Observations are 0.8 time units apart. This selection cannot measure failure rates across the whole panel.
 
 - Page one shows how many of these trajectories remain finite through each observation over $0 \le t \le 1000$. The seven curves compare the surrogate with Craig–Sulem orders 1–6 on the same initial conditions.
-- Page two measures relative surface error against M6 on the intersection of cases passing all methods' checks through $T=1000$. This leaves 607 Stokes, 991 Tanaka, 929 Benjamin–Feir and 1,024 JONSWAP/TMA cases. M6 also requires finite Neumann data and relative Hamiltonian drift at most $10^{-3}$.
-- Page three counts trajectories with finite fields and positive depth at every saved time for each method independently. Both runtime plots divide the median of three warm 20,000-step RTX 6000 Ada measurements by 20 to report milliseconds per 1,000 steps.
+- Page two measures relative surface error against M6 on the intersection of cases passing all methods' checks through $T=1000$. This leaves 607 Stokes, 991 Tanaka, 929 Benjamin–Feir and 1,024 JONSWAP/TMA cases. M6 also requires finite Neumann data and relative Hamiltonian drift at most $10^{-3}$. Runtime in milliseconds per 1,000 steps is the median of three warm 20,000-step RTX 6000 Ada measurements divided by 20.
+- Page three shows survival rates by method. Each bar gives the percentage of all 1,024 initial conditions in that family for which both fields remain finite and depth stays positive at every saved time through $T=1000$.
 
 For the manuscript, include `last-finite-times.tex` at full text width (6.5 inches). The snippet uses `graphicx` and reads `last-finite-times.pdf` from the graphics search path.
 
