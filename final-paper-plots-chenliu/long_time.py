@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from matplotlib.axes import Axes
 from pypdf import PdfWriter
 
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
@@ -15,7 +14,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 from comparisons import PROJECTED_RUN, runtime_legend, runtime_panel  # noqa: E402
 from scripts.held_out_figures import runtime_seconds  # noqa: E402
 from mode_balance import RC  # noqa: E402
-from style import BLUE, DATA, FAMILIES, GRAY, LIGHT, OUT, WIDTH, panel_title, plt, save  # noqa: E402
+from style import BLUE, DATA, FAMILIES, GRAY, OUT, WIDTH, panel_title, plt, save  # noqa: E402
 
 PANEL = PROJECTED_RUN / "test_panel_s004_1024_T1000"
 FOLLOW = PANEL / "continuations"
@@ -123,18 +122,6 @@ def runtime_figures() -> None:
         writer.writerows(rows)
 
 
-def survival(ax: Axes, model: np.ndarray, series: np.ndarray, frames: np.ndarray, label: str) -> None:
-    """Count trajectories finite through each observation, including their last finite frame."""
-    times = frames * 4 / 5
-    for ends, color, name, line, width in (
-        (model, BLUE, r"Learned surrogate $G_\theta$", "-", 1.55),
-        (series, GRAY, label, "--", 1.25),
-    ):
-        counts = len(ends) - np.searchsorted(np.sort(ends), frames)
-        ax.step(times, counts, where="post", color=color, label=name, ls=line, lw=width)
-    ax.set_xlim(times[0], times[-1])
-
-
 def finite_figures() -> None:
     """Pair all six CS orders with each failed surrogate. Keep unfinished pairs as bounds."""
     with (FOLLOW / "fields.csv").open() as file:
@@ -145,7 +132,6 @@ def finite_figures() -> None:
     cs[5] = [int(r["M6_last_finite_frame"]) for r in cases]
     censored = np.zeros_like(cs, bool)
     shifted = np.zeros_like(cs, bool)
-    extended = np.zeros_like(cs, bool)
     replays = {}
     for name in ("replay", "dry-m1"):
         with (FOLLOW / f"{name}.csv").open() as file:
@@ -171,17 +157,17 @@ def finite_figures() -> None:
                 source = "saved fields"
                 archived = replayed = 0
                 reason = ""
-                if key in continuations:
-                    extended[i, j] = True
+                extended = key in continuations
+                if extended:
                     archived, reason, stop = continuations[key]
                     censored[i, j] = archived < 0
                     cs[i, j] = stop if archived < 0 else archived - 1
                     source = "stopped" if archived < 0 else "continuation"
-                if i < 5 and (not extended[i, j] or reason == "dry"):
+                if i < 5 and (not extended or reason == "dry"):
                     archived, replayed, nonfinite = replays.pop(key)
                     shifted[i, j] = archived != replayed
                     cs[i, j] = nonfinite - 1
-                    source = "GPU replay" if extended[i, j] else "CPU replay"
+                    source = "GPU replay" if extended else "CPU replay"
                 t = cs[i, j] * 4 / 5
                 writer.writerow([i + 1, family, cases[j]["index"], sid, model[j] * 4 / 5,
                                  "" if censored[i, j] else t, t,
@@ -198,33 +184,23 @@ def finite_figures() -> None:
     with plt.rc_context(RC):
         fig, axes = plt.subplots(2, 3, figsize=(6.5, 3.85), sharex=True, sharey=True)
         fig.subplots_adjust(left=0.092, bottom=0.14, top=0.855, right=0.972, wspace=0.20, hspace=0.37)
+        frames = np.arange(1251)
+        times = frames * 4 / 5
         for i, ax in enumerate(axes.flat):
-            survival(ax, model, cs[i], np.arange(1251), "Craig–Sulem series")
+            for ends, color, name, line, width in (
+                (model, BLUE, r"Learned surrogate $G_\theta$", "-", 1.55),
+                (cs[i], GRAY, "Craig–Sulem series", "--", 1.25),
+            ):
+                counts = len(ends) - np.searchsorted(np.sort(ends), frames)
+                ax.step(times, counts, where="post", color=color, label=name, ls=line, lw=width)
+            ax.set_xlim(times[0], times[-1])
             ax.set(ylim=(-7, 320), xticks=[0, 500, 1000], yticks=[0, 100, 200, 300])
             ax.set_title(f"({'abcdef'[i]})   $M={i+1}$", loc="left", pad=4, fontsize=9.5)
         fig.supylabel("Trajectories still finite", fontsize=9.5, x=0.005)
         fig.supxlabel(r"Time $t$", fontsize=9.5, y=0.006)
         fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="upper center", ncol=2, bbox_to_anchor=(0.535, 1.01))
 
-        tail = axes[0, 0].inset_axes([0.17, 0.185, 0.412, 0.286])
-        grid = np.arange(1250, 4001)
-        tail.step(grid * 4 / 5, len(keys) - np.searchsorted(np.sort(cs[0]), grid), where="post", color=GRAY, lw=0.95)
-        tail.set(xlim=(1000, 3200), ylim=(-1, 54), xticks=[1000, 3000], yticks=[0, 50])
-        tail.tick_params(length=1.8, pad=1.5, width=0.65, labelsize=6.6)
-        for spine in tail.spines.values():
-            spine.set_linewidth(0.65)
         save(fig, "last-finite-times")
-
-        # Supplemental view of the 51 M1 continuations and their surrogate runs.
-        fig, ax = plt.subplots(figsize=(3.35, 2.32))
-        fig.subplots_adjust(left=0.167, bottom=0.205, top=0.865, right=0.974)
-        selected = extended[0]
-        survival(ax, model[selected], cs[0, selected], np.arange(625, 4001), r"CS, $M=1$")
-        ax.axvline(1000, lw=0.9, color=LIGHT, ls=":", zorder=0)
-        ax.set(ylim=(-1.5, 54), xticks=[500, 1000, 1500, 2000, 2500, 3000], yticks=[0, 10, 20, 30, 40, 50],
-               xlabel=r"Time $t$", ylabel="Trajectories still finite")
-        fig.legend(*ax.get_legend_handles_labels(), loc="upper center", ncol=2, bbox_to_anchor=(0.55, 1.035))
-        save(fig, "last-finite-continuations")
 
 
 if __name__ == "__main__":
@@ -236,7 +212,6 @@ if __name__ == "__main__":
     runtime_figures()
     with PdfWriter() as pdf:
         for stem, title in (("last-finite-times", "Last finite times by CS order"),
-                            ("last-finite-continuations", "M1 continuations beyond T = 1000"),
                             ("accuracy-vs-runtime-T1000", "Accuracy and runtime at T = 1000"),
                             ("completion-vs-runtime-T1000", "Completion and runtime at T = 1000")):
             pdf.append(OUT / f"{stem}.pdf", outline_item=title)
