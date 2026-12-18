@@ -2,7 +2,7 @@
 
 The two wave-example figures use distinct selections of eight profiles. Each renderer reads its own archived `profiles/wave-profile-examples-data.npz` so both figures retain their original curves and labels.
 
-[Browse all 21 figures](all-figures.pdf) using the PDF bookmarks. Each figure also has a vector PDF and a 300 dpi PNG. The filenames mirror `final-paper-plots/`. Typography, line weights, and colors follow [Chen Liu’s scientific figure guide](https://github.com/ChenLiu-1996/figures4papers/tree/main/scientific-figure-making).
+[Browse all 22 figures](all-figures.pdf) using the PDF bookmarks. Each figure also has a vector PDF and a 300 dpi PNG. The filenames mirror `final-paper-plots/`. Typography, line weights, and colors follow [Chen Liu’s scientific figure guide](https://github.com/ChenLiu-1996/figures4papers/tree/main/scientific-figure-making).
 
 From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.py`. The build reads local data from `outputs/`. The translation plot uses Tanaka case 3686647 from the Ada timing archive in `outputs/steep_stokes_figures_20261105/reference_T200/`. It recomputes the first-order Tanaka trajectory and the two mode-balance simulations on CPU.
 
@@ -14,6 +14,10 @@ From the repository root, run `uv run --no-sync final-paper-plots-chenliu/build.
 - The focused profiles show the largest crest relative to initial significant wave height in each depth group through $T=50$. We select the case and saved time using M6 alone. The hump example ranks 17th of 32 by terminal surface error. Both styles read the same snapshots through `scripts/held_out_figures.py`.
 - The Tanaka translation plot compares $G_0 + G_1$ with M6 for a single wave. The Fourier mode-share figure is archived in `temp-paper-plots/chenliu/`.
 - The two mode-balance figures (manuscript Figures 6–7) have no counterpart in `final-paper-plots/`. They follow one Benjamin–Feir run and one two-way JONSWAP/TMA sea at order six. They keep the 6.5 in layout drawn for the manuscript, with bold panel letters.
+
+## Compact wave profiles
+
+The [four-family overview](profiles/four-families.pdf) shows the initial state, a selected event and the final state at $t=200$ for each severe case. The four six-snapshot figures retain the intermediate times and zooms. The upper right of each panel after $t=0$ gives the relative errors $L_p=\|\eta_\theta-\eta\|_p/\|\eta\|_p$ for $p=2,\infty$, evaluated on all 1,024 grid points against M6 at that time. The inset label $\Delta$ gives the absolute gap after Fourier interpolation near the largest grid error.
 
 ## Accuracy, runtime and Hamiltonian drift
 

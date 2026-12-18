@@ -32,6 +32,7 @@ def gallery() -> None:
         "profiles/focused-profiles-finite": "Focused wave group · Finite depth",
         "profiles/focused-profiles-deep": "Focused wave group · Deep water",
         "profiles/hump-profiles-shallow": "Gaussian hump · Shallow water",
+        "profiles/four-families": "Four wave families at initial, event and final times",
     }
     for suffix, group in (("-severe", "Severe"), ("", "Near-median error")):
         for name, family in FAMILIES:
