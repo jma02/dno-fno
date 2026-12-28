@@ -1,5 +1,9 @@
 # Paper figures
 
+**Laboratory comparison.** The [HEADSOL handoff](head-on-collision-handoff.md)
+includes the six-panel collision figure, LaTeX caption, all 16 frames,
+per-frame errors and suggested manuscript text.
+
 The two wave-example figures use distinct selections of eight profiles. Each renderer reads its own archived `profiles/wave-profile-examples-data.npz` so both figures retain their original curves and labels.
 
 [Browse all 12 figures](all-figures.pdf) using the PDF bookmarks. Each figure also has a vector PDF and a 300 dpi PNG. The filenames mirror `final-paper-plots/`. Typography, line weights, and colors follow [Chen Liu’s scientific figure guide](https://github.com/ChenLiu-1996/figures4papers/tree/main/scientific-figure-making).

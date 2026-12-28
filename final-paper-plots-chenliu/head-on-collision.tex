@@ -1,0 +1,28 @@
+% Requires graphicx. Put the directory containing profiles/ on the graphics search path.
+% See head-on-collision-handoff.md for the results, scoring convention and attribution note.
+%
+% Methods notes for the manuscript
+% Both solvers use h = g = 1 on a 64-depth periodic interval (320 cm),
+% 1024 grid points, Fourier modes through 128, and the same GL2 schedule.
+% Initial velocity potentials come from the two traveling Tanaka solutions.
+% We assume still water far from the waves and remove the uniform current
+% introduced by periodizing the potential using its initial far-field slope.
+% No measurements after (a) enter either simulation.
+% Over the remaining 15 frames and 160 positions, both models give an RMS
+% discrepancy of 0.508 mm from the laboratory and 0.122 micrometers from
+% each other. At the sensor locations in (d) both predict a maximum of
+% 2.429 cm at 180 cm. The measured maximum is 2.642 cm at 179 cm.
+\begin{figure}[tbp]
+    \centering
+    \includegraphics[width=\linewidth]{profiles/head-on-collision.pdf}
+    \caption{Head-on collision of two solitary waves in $5$\,cm of water.
+    Circles show laboratory measurements at $1$\,cm intervals. The sixth-order
+    Craig--Sulem and neural surrogate profiles overlap at this scale.
+    We initialized both simulations with two incoming Tanaka waves using
+    the crest heights and positions measured in (a), $1.063$\,cm at
+    $x=126$\,cm and $1.217$\,cm at $x=235$\,cm.
+    We report laboratory time in seconds and dimensionless
+    time $t^*=(t_{\rm lab}-18.29993\,{\rm s})\sqrt{g/h}$.
+    Panel (d) shows the largest measured crest among the 16 frames.}
+    \label{fig:head-on-collision}
+\end{figure}
