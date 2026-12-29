@@ -8,12 +8,13 @@ from pathlib import Path
 
 import numpy as np
 from matplotlib.patches import Patch
+from matplotlib.ticker import LogLocator
 from pypdf import PdfWriter
 
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 
-from comparisons import PROJECTED_RUN, runtime_legend, runtime_panel  # noqa: E402
-from scripts.held_out_figures import runtime_seconds  # noqa: E402
+from comparisons import MODEL, PROJECTED_PANEL, PROJECTED_RUN, runtime_legend, runtime_panel  # noqa: E402
+from scripts.held_out_figures import runtime_seconds, test_errors  # noqa: E402
 from mode_balance import RC  # noqa: E402
 from style import BLUE, DATA, FAMILIES, GRAY, GREEN, OUT, RED, WIDTH, panel_title, plt, save  # noqa: E402
 
@@ -69,12 +70,14 @@ def runtime_figures(cases: list[dict[str, str]]) -> None:
     methods = (*CS_ORDERS, "model")
     accuracy, err_axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5), sharex=True)
     survival, rate_axes = plt.subplots(2, 2, figsize=(WIDTH, 8.5))
+    horizons, horizon_axes = plt.subplots(4, 2, figsize=(WIDTH, 9.3), sharex=True, sharey="row")
     cs_color = "#828282"
     rows = []
     for i, (family, title) in enumerate(FAMILIES):
         timing = json.loads((PROJECTED_RUN / "ada_timing_T200" / f"ada_{family}.json").read_text())
         steps = timing["families"][family]["steps"]
-        costs = {k: s * 1e6 / steps for k, s in runtime_seconds(timing, family).items()}
+        seconds = runtime_seconds(timing, family)
+        costs = {k: s * 1e6 / steps for k, s in seconds.items()}
         scores = [json.loads(((PANEL if name == "model" else PANEL / name) / "scores_pad2" /
                               f"{family}.json").read_text()) for name in comparisons]
         for score in scores[:-1]:
@@ -88,6 +91,15 @@ def runtime_figures(cases: list[dict[str, str]]) -> None:
         ax = err_axes.flat[i]
         runtime_panel(ax, letter, title, costs, samples)
         ax.set_ylim(medians.min() / 3, medians.max() * 6)
+
+        # The timed runs take the 20,000 steps to T=200, so both columns share one runtime axis.
+        short = test_errors(family, PROJECTED_PANEL, model=MODEL)
+        both = np.concatenate([np.nanmedian(short, axis=1), medians])
+        for ax, values in zip(horizon_axes[i], (short, samples), strict=True):
+            runtime_panel(ax, letter, title, seconds, values, compact=True)
+            ax.yaxis.set_major_locator(LogLocator(base=100, numticks=6))
+            ax.set_ylim(both.min() / 9, both.max() * 9)
+        horizon_axes[i, 1].set_title("", loc="left")
 
         ax = rate_axes.flat[i]
         panel_title(ax, letter, title)
@@ -122,6 +134,15 @@ def runtime_figures(cases: list[dict[str, str]]) -> None:
     accuracy.supxlabel("RTX 6000 Ada benchmark (ms per 1,000 steps)", y=0.018, fontsize=17)
     accuracy.supylabel(r"Median relative $L^2$ error in $\eta$ at $T=1000$", x=0.012, y=0.49, fontsize=17)
     save(accuracy, "accuracy-vs-runtime-T1000")
+
+    horizons.subplots_adjust(left=0.088, right=0.99, top=0.875, bottom=0.085, hspace=0.36, wspace=0.06)
+    for ax, horizon in zip(horizon_axes[0], (200, 1000), strict=True):
+        ax.set(xlim=(0.8, 3.8), xticks=np.arange(1, 3.8, 0.5))
+        ax.text(0.5, 1.24, f"$T={horizon}$", transform=ax.transAxes, ha="center", va="bottom", fontsize=18)
+    runtime_legend(horizons)
+    horizons.supxlabel("Wall-clock seconds per 20,000 steps on RTX 6000 Ada", y=0.012, fontsize=17)
+    horizons.supylabel("Median relative $L$² error in $\\eta$", x=0.006, y=0.48, fontsize=17)
+    save(horizons, "accuracy-vs-runtime-two-horizons")
 
     survival.subplots_adjust(left=.11, right=.986, top=.86, bottom=.065, hspace=.36, wspace=.22)
     survival.legend(handles=[Patch(color=cs_color, label="Craig–Sulem series"),

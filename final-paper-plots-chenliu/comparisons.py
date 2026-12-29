@@ -33,7 +33,8 @@ def log_axis(ax: Axes) -> None:
     ax.yaxis.set_minor_locator(NullLocator())
 
 
-def runtime_panel(ax: Axes, letter: str, title: str, seconds: dict[str, float], samples: np.ndarray) -> None:
+def runtime_panel(ax: Axes, letter: str, title: str, seconds: dict[str, float], samples: np.ndarray,
+                  *, compact: bool = False) -> None:
     """Compare M1–M5 and the surrogate against the M6 reference."""
     orders = range(1, 6)
     errors = np.nanmedian(samples[:5], axis=1)
@@ -47,8 +48,10 @@ def runtime_panel(ax: Axes, letter: str, title: str, seconds: dict[str, float], 
         ax.annotate(f"$M={m}$", (t, e), xytext=(-10, -3) if m == 2 else (8, 6), textcoords="offset points",
                     ha="right" if m == 2 else "left", color=GRAY, fontsize=14)
     ax.plot(seconds["model"], model_error, "*", color=BLUE, ms=18, mec="white", mew=0.8, zorder=4)
+    # Compact panels have no room below the star.
+    offset, ha, va, size = ((-11, -1), "right", "center", 15) if compact else ((0, -12), "center", "top", 16)
     ax.annotate(f"${scientific(model_error)}$", (seconds["model"], model_error),
-                xytext=(0, -12), textcoords="offset points", ha="center", va="top", color=BLUE)
+                xytext=offset, textcoords="offset points", ha=ha, va=va, color=BLUE, fontsize=size)
     # M6 supplies the reference, so its dot has only a runtime coordinate.
     ax.plot(seconds["M6"], 0, "o", transform=ax.get_xaxis_transform(), clip_on=False,
             color=GRAY, ms=11, mec="white", mew=1.35, zorder=5)
